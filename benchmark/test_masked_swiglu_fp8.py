@@ -15,38 +15,45 @@
 import pytest
 import torch
 
-from tests._glm53_fp8_moe import FP8, musa_ops
+from flaggems_sglang.reference import get_reference
+from tests._glm53_fp8_moe import musa_ops
 
-from ._glm53_fp8_moe import measure
+from ._glm53_fp8_moe import bind_candidate, case_plan, graph_benchmark
+from .cases import single_input_builder
+
+
+def _inputs(shape, dtype, device):
+    experts, tokens, hidden = shape
+    generator = torch.Generator(device=device).manual_seed(136)
+    data = torch.randn(
+        (experts, tokens, 2 * hidden),
+        dtype=dtype,
+        device=device,
+        generator=generator,
+    )
+    status = torch.empty(1, dtype=torch.int32, device=device)
+    yield data, torch.full(
+        (experts,), tokens, dtype=torch.int32, device=device
+    ), {"swiglu_limit": 10.0, "validation_status": status}
+
+
+def _reference(data, active, *, swiglu_limit, validation_status):
+    return get_reference("masked_swiglu_fp8")(
+        data, active, swiglu_limit=swiglu_limit
+    )
 
 
 @pytest.mark.masked_swiglu_fp8
-@pytest.mark.parametrize("shape", [(36, 64, 2048), (36, 320, 2048)])
-def test_perf_masked_swiglu_fp8(shape):
-    (op,) = musa_ops("masked_swiglu_fp8")
-    experts, tokens, hidden = shape
-    torch.manual_seed(136)
-    data = torch.randn(
-        (experts, tokens, 2 * hidden), dtype=torch.bfloat16, device="musa"
+def test_perf_masked_swiglu_fp8():
+    bench = graph_benchmark(
+        op_name="masked_swiglu_fp8",
+        torch_op=_reference,
+        case_fn=case_plan,
+        build_inputs_fn=single_input_builder(_inputs),
+        dtypes=[torch.bfloat16],
+        shapes=[(36, 64, 2048), (36, 320, 2048)],
+        shape_desc="experts, tokens, hidden",
     )
-    active = torch.full((experts,), tokens, dtype=torch.int32, device="musa")
-
-    def torch_swiglu_then_quantize():
-        gate, up = data.float().chunk(2, dim=-1)
-        gate = gate.clamp(max=10)
-        values = (gate * gate.sigmoid() * up.clamp(-10, 10)).bfloat16().float()
-        groups = values.view(experts, tokens, hidden // 128, 128)
-        scales = groups.abs().amax(-1).clamp_min(1.0e-10) / 448
-        data_fp8 = (groups * scales.reciprocal()[..., None]).clamp(-448, 448)
-        return data_fp8.view_as(values).to(FP8), scales.transpose(
-            -1, -2
-        ).contiguous().transpose(-1, -2)
-
-    def fused():
-        return op(data, active, swiglu_limit=10.0)
-
-    measure(
-        shape,
-        {"torch": torch_swiglu_then_quantize, "fused": fused},
-        graph=True,
-    )
+    if bind_candidate():
+        bench.set_gems(musa_ops("masked_swiglu_fp8")[0])
+    bench.run()

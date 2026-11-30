@@ -15,7 +15,9 @@
 import pytest
 import torch
 
+from flaggems_sglang.reference import get_reference
 from tests._glm53_fp8_moe import (
+    EXPERTS,
     FP8,
     GROUP,
     HIDDEN,
@@ -23,64 +25,107 @@ from tests._glm53_fp8_moe import (
     TOP_K,
     musa_ops,
     routing,
-    sparse_projection,
 )
 
-from ._glm53_fp8_moe import measure
+from ._glm53_fp8_moe import (
+    bind_candidate,
+    case_plan,
+    expert_routes,
+    graph_benchmark,
+)
+from .cases import single_input_builder
+
+
+def _inputs(shape, dtype, device):
+    rows, down = shape
+    width = INNER if down else HIDDEN
+    top_k = 1 if down else TOP_K
+    count = rows * TOP_K if down else rows
+    gen = torch.Generator(device=device).manual_seed(136)
+    weight = torch.randn(
+        (EXPERTS, HIDDEN, width), dtype=dtype, device=device, generator=gen
+    ).to(FP8)
+    scale_w = (
+        torch.rand(
+            (EXPERTS, HIDDEN // GROUP, width // GROUP),
+            device=device,
+            generator=gen,
+        )
+        .mul_(0.0625)
+        .add_(0.0078125)
+    )
+    x = torch.randn((count, width), dtype=dtype, device=device, generator=gen)
+    scale = (
+        None
+        if down
+        else torch.full((count, width // GROUP), 0.125, device=device)
+    )
+    if not down:
+        x = x.to(FP8)
+    ids, probabilities = routing(rows)
+    routes = expert_routes(ids, EXPERTS, device)
+    ids, probabilities = ids.to(device), probabilities.to(device)
+    yield x, scale, weight, scale_w, ids, probabilities, (
+        routes,
+        top_k,
+        bool(down),
+    )
+
+
+def _reference(x, scale, weight, scale_w, ids, probabilities, info):
+    routes, top_k, _ = info
+    return get_reference("fp8_prefill_moe_plan")(
+        x, scale, weight, scale_w, routes, top_k, probabilities
+    )
+
+
+def _candidate():
+    make, run = musa_ops("fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan")
+    pytest.importorskip("triton.experimental.tle.language")
+    bound = None
+
+    def call(x, scale, weight, scale_w, ids, probabilities, info):
+        nonlocal bound
+        _, top_k, down = info
+        if bound is None or bound[0] is not x:
+            result = make(
+                x,
+                weight,
+                scale,
+                scale_w,
+                ids,
+                probabilities,
+                top_k=top_k,
+                mul_routed_weight=down,
+            )
+            if result is None:
+                raise RuntimeError(
+                    "Projection Graph plan unsupported for selected workload"
+                )
+            plan, _ = result
+            out = torch.empty(
+                (ids.numel(), HIDDEN), dtype=torch.bfloat16, device=x.device
+            )
+            bound = x, plan, out
+        _, plan, out = bound
+        run(plan, x, scale, ids, probabilities, out)
+        return out
+
+    return call
 
 
 @pytest.mark.fp8_prefill_moe_plan
-@pytest.mark.parametrize(
-    "rows,down",
-    [
-        (512, False),
-        (1024, False),
-        (2048, False),
-        (4096, False),
-        (1024, True),
-        (2048, True),
-        (4096, True),
-    ],
-)
-def test_perf_fp8_prefill_moe_plan(rows, down):
-    make_plan, run = musa_ops(
-        "fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan"
+def test_perf_fp8_prefill_moe_plan():
+    bench = graph_benchmark(
+        op_name="fp8_prefill_moe_plan",
+        torch_op=_reference,
+        case_fn=case_plan,
+        build_inputs_fn=single_input_builder(_inputs),
+        dtypes=[torch.bfloat16],
+        shapes=[(512, 0), (1024, 1), (4096, 0), (4096, 1)],
+        more_shapes=[(1024, 0), (2048, 0), (2048, 1)],
+        shape_desc="rows, down",
     )
-    pytest.importorskip("triton.experimental.tle.language")
-    width = INNER if down else HIDDEN
-    count = rows * TOP_K if down else rows
-    device = torch.device("musa")
-    weight, weight_scale, _ = sparse_projection(width, device)
-    activation = torch.randn(
-        (count, width), dtype=torch.bfloat16, device=device
-    )
-    if down:
-        scale = None
-    else:
-        activation = activation.to(FP8)
-        scale = torch.full((count, width // GROUP), 0.125, device=device)
-    ids, probabilities = (x.to(device) for x in routing(rows))
-    out = torch.empty(
-        (rows * TOP_K, HIDDEN), dtype=torch.bfloat16, device=device
-    )
-    plan, workspace = make_plan(
-        activation,
-        weight,
-        scale,
-        weight_scale,
-        ids,
-        probabilities,
-        top_k=1 if down else TOP_K,
-        mul_routed_weight=down,
-    )
-
-    def forward():
-        run(plan, activation, scale, ids, probabilities, out)
-
-    label = "down_with_quant_pack" if down else "gate_up"
-    measure(
-        rows,
-        {label: forward},
-        graph=True,
-        metadata={"workspace_bytes": workspace.allocated_bytes},
-    )
+    if bind_candidate():
+        bench.set_gems(_candidate())
+    bench.run()

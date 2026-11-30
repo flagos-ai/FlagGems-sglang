@@ -15,7 +15,10 @@
 import pytest
 import torch
 
+from flaggems_sglang.reference import get_reference
+
 from ._glm53_fp8_moe import (
+    EXPERTS,
     FP8,
     GROUP,
     HIDDEN,
@@ -80,6 +83,7 @@ def test_fp8_prefill_moe_plan(rows, down):
         data[:, 0].fill_(
             (-0.5 if index else 0.5) if down else (184 if index else 56)
         )
+        result.fill_(float("nan"))
         graph.replay()
         scale_values = expert_scale[current.clamp_min(0).long()]
         values = (-0.5 if index else 0.5) * scale_values
@@ -89,12 +93,173 @@ def test_fp8_prefill_moe_plan(rows, down):
             dot = (-448 if index else 448) * (group_scale * scale_values)
             values = dot * probabilities
         expected = values.masked_fill(current < 0, 0).reshape(-1).bfloat16()
-        samples = torch.arange(0, rows * TOP_K, 53, device=device)
         torch.testing.assert_close(
-            result.index_select(0, samples).cpu(),
-            expected[::53, None].expand(-1, HIDDEN),
+            result.cpu(),
+            expected[:, None].expand(-1, HIDDEN),
             rtol=0,
             atol=0,
         )
 
     replay_with_updates(forward, step)
+
+
+@pytest.mark.fp8_prefill_moe_plan
+@pytest.mark.parametrize(
+    "rows,down",
+    [(257, False), (1025, False), (3072, True), (4096, True), (4097, False)],
+)
+def test_dense_groups_and_dynamic_route_graph(rows, down):
+    make_plan, run = musa_ops(
+        "fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan"
+    )
+    pytest.importorskip("triton.experimental.tle.language")
+    device = torch.device("musa")
+    width = INNER if down else HIDDEN
+    count = rows * TOP_K if down else rows
+    weight = torch.empty((EXPERTS, HIDDEN, width), device=device, dtype=FP8)
+    ng = torch.arange(HIDDEN, device=device)[:, None]
+    kg = torch.arange(width, device=device)[None, :]
+    for expert in (0, EXPERTS - 1):
+        source = (((ng % 7) + (kg * (expert + 1)) % 13) % 7 - 3).float() * 0.5
+        weight[expert].copy_(source.to(FP8))
+    weight_scale = torch.full(
+        (EXPERTS, HIDDEN // GROUP, width // GROUP), 0.125, device=device
+    )
+    weight_scale[:, 1::2, ::2] = 0.25
+    weight_scale[:, ::2, 1::2] = 0.0625
+    data = torch.zeros((count, width), dtype=torch.bfloat16, device=device)
+    activation = data if down else data.to(FP8)
+    scale = (
+        None
+        if down
+        else torch.full((width // GROUP, count), 0.125, device=device).T
+    )
+    ids = torch.full((rows, TOP_K), -1, dtype=torch.int32, device=device)
+    weights = torch.zeros((rows, TOP_K), dtype=torch.float32, device=device)
+    out = torch.empty(
+        (rows, TOP_K, HIDDEN), dtype=torch.bfloat16, device=device
+    )
+    top_k = 1 if down else TOP_K
+    plan, _ = make_plan(
+        activation,
+        weight,
+        scale,
+        weight_scale,
+        ids,
+        weights,
+        top_k=top_k,
+        mul_routed_weight=down,
+    )
+    ref = get_reference("fp8_prefill_moe_plan")
+
+    def forward():
+        status = run(plan, activation, scale, ids, weights, out)
+        return out, status
+
+    def step(frame, graph, output):
+        result, status = output
+        ids.fill_(-1)
+        if frame != 2:
+            cases = (
+                [(0, 0), (TOP_K + 7, EXPERTS - 1)]
+                if frame == 0
+                else [(2, EXPERTS - 1), ((rows - 1) * TOP_K, 0)]
+            )
+        else:
+            cases = []
+        if frame == 3:
+            ids[0, 0] = EXPERTS
+        values = (
+            ((torch.arange(width, device=device) % 8) < 4)
+            .float()
+            .mul_(2)
+            .sub_(1)
+        )
+        values *= 1 + torch.arange(width, device=device).div(
+            GROUP, rounding_mode="floor"
+        ).remainder(3)
+        if frame == 1:
+            values = -values.roll(17)
+        routes = []
+        for addr, expert in cases:
+            ids.flatten()[addr] = expert
+            data[addr // top_k] = values
+            routes.append(
+                (expert, torch.tensor([addr], dtype=torch.long, device=device))
+            )
+        if scale is not None:
+            activation.copy_(data.to(FP8))
+            scale[:, frame::3] = 0.0625
+        weights.fill_(0.125 if frame != 1 else 0.25)
+        result.fill_(float("nan"))
+        graph.replay()
+        assert status.item() == (1 if frame == 3 else 0)
+        expected = ref(
+            activation, scale, weight, weight_scale, routes, top_k, weights
+        )
+        torch.testing.assert_close(
+            result.view_as(expected), expected, rtol=0, atol=0
+        )
+
+    replay_with_updates(forward, step, replays=4)
+
+
+@pytest.mark.fp8_prefill_moe_plan
+def test_invalid_bindings_do_not_launch(monkeypatch):
+    make, run = musa_ops("fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan")
+    pytest.importorskip("triton.experimental.tle.language")
+    device = torch.device("musa")
+    rows = 1025
+    weight, w_scale, _ = sparse_projection(INNER, device)
+    x = torch.zeros((rows * TOP_K, INNER), device=device, dtype=torch.bfloat16)
+    ids = torch.zeros((rows, TOP_K), device=device, dtype=torch.int32)
+    routing_weights = torch.zeros_like(ids, dtype=torch.float32)
+    out = torch.full(
+        (rows * TOP_K, HIDDEN), 7, device=device, dtype=torch.bfloat16
+    )
+    plan, workspace = make(
+        x,
+        weight,
+        None,
+        w_scale,
+        ids,
+        routing_weights,
+        top_k=1,
+        mul_routed_weight=True,
+    )
+    workspace.counts.fill_(61)
+    mod = __import__(run.__module__, fromlist=["unused"])
+
+    def unexpected(*args):
+        pytest.fail("invalid tensor input reached device validation")
+
+    candidate = __import__(
+        f"{mod.__package__}._fp8_prefill_moe.moe_candidate",
+        fromlist=["validate_local_experts"],
+    )
+    monkeypatch.setattr(candidate, "validate_local_experts", unexpected)
+    for args in [
+        (x[:-1], None, ids, routing_weights, out),
+        (x.to(torch.float16), None, ids, routing_weights, out),
+        (x, torch.ones(1, device=device), ids, routing_weights, out),
+        (x, None, ids[:-1], routing_weights, out),
+        (x, None, ids.cpu(), routing_weights, out),
+        (x, None, ids, routing_weights.to(torch.float16), out),
+        (x, None, ids, routing_weights, out[:, ::2]),
+        (
+            x,
+            None,
+            ids,
+            routing_weights,
+            torch.empty(
+                (HIDDEN, rows * TOP_K), device=device, dtype=out.dtype
+            ).T,
+        ),
+        (x, None, ids, routing_weights, out[:1]),
+    ]:
+        with pytest.raises(ValueError, match="do not match"):
+            run(plan, *args)
+        assert plan.C is None
+        assert "topk_ids" not in plan.d
+    assert torch.all(workspace.counts == 61).item()
+    assert torch.all(out == 7).item()

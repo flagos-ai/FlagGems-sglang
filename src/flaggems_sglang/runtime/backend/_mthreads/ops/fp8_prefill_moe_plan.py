@@ -13,10 +13,71 @@
 # limitations under the License.
 
 import torch
+import triton
 
 __all__ = ["fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan"]
 
-_GRAPH_ROWS = (256, 512, 768, 1024, 1536, 2048, 3072, 4096)
+_EXPERTS = 36
+_TOP_K = 8
+_OUTPUT_WIDTH = 4096
+_INT32_LIMIT = 1 << 31
+
+
+def _shape(tensor, shape, dtype, device, *, contiguous=True):
+    return (
+        isinstance(tensor, torch.Tensor)
+        and tensor.layout == torch.strided
+        and tensor.shape == shape
+        and tensor.dtype == dtype
+        and tensor.device == device
+        and (not contiguous or tensor.is_contiguous())
+    )
+
+
+def _scale(tensor, shape, device):
+    return _shape(tensor, shape, torch.float32, device, contiguous=False) and (
+        sum((n - 1) * stride for n, stride in zip(shape, tensor.stride()))
+        < _INT32_LIMIT
+    )
+
+
+def _storage(tensor):
+    return tensor.untyped_storage().data_ptr()
+
+
+def _check_plan_inputs(plan, activation, scale, ids, weights, out):
+    device = plan.counts.device
+    rows = plan.V // _TOP_K
+    down = plan.meta["mul_routed_weight"]
+    a_shape = (plan.V if down else rows, plan.K)
+    a_dtype = torch.bfloat16 if plan.quant_pack else torch.float8_e4m3fn
+    ids_shape = (rows, _TOP_K)
+    # Accept either flat routes or the normal token/route output view.
+    out_shapes = ((plan.V, plan.N), (rows, _TOP_K, plan.N))
+    if (
+        not _shape(activation, a_shape, a_dtype, device)
+        or not _shape(ids, ids_shape, torch.int32, device)
+        or not _shape(weights, ids_shape, torch.float32, device)
+        or not any(_shape(out, x, torch.bfloat16, device) for x in out_shapes)
+        or (
+            scale is not None
+            if plan.quant_pack
+            else not _scale(scale, (a_shape[0], plan.K // 128), device)
+        )
+    ):
+        raise ValueError("FP8 MoE launch tensors do not match the plan")
+    inputs = (activation, ids, weights, scale, plan.d["B"], plan.d["B_scale"])
+    scratch = {
+        _storage(t)
+        for t in vars(plan._serial_workspace_owner).values()
+        if isinstance(t, torch.Tensor)
+    }
+    if _storage(out) in scratch or any(
+        t is not None
+        and (_storage(t) in scratch or _storage(t) == _storage(out))
+        for t in inputs
+    ):
+        raise ValueError("FP8 MoE tensors must not alias output or workspace")
 
 
 def _recipe(rows, down):
@@ -50,16 +111,30 @@ def fp8_prefill_moe_plan(
     mul_routed_weight: bool,
     workspace=None,
 ):
-    """Prepare a qualified 36-expert prefill plan and caller-owned workspace."""
+    """Prepare a fixed-shape 36-expert projection on one MUSA device.
+
+    Row counts can be chosen by the caller up to the signed offset and
+    workspace bounds. Keep the weights and scratch alive through replay.
+    """
     down = mul_routed_weight
+    if expert_ids.ndim != 2 or activation.ndim != 2:
+        return None
     rows = expert_ids.shape[0]
     width = 2048 if down else 4096
     dtype = torch.float8_e4m3fn
     group_count = width // 128
     activation_rows = rows * 8 if down else rows
     quant_pack = activation.dtype == torch.bfloat16
+    recipe = _recipe(rows, down)
+    cap = (
+        triton.cdiv(
+            rows * _TOP_K + _EXPERTS * (recipe["bm"] - 1), recipe["bm"]
+        )
+        * recipe["bm"]
+    )
     if (
-        rows not in _GRAPH_ROWS
+        rows <= 0
+        or cap * _OUTPUT_WIDTH >= _INT32_LIMIT
         or activation.device.type != "musa"
         or "S5000" not in torch.musa.get_device_name(activation.device)
         or top_k != (1 if down else 8)
@@ -84,27 +159,35 @@ def fp8_prefill_moe_plan(
         )
     ):
         return None
-    recipe = _recipe(rows, down)
     if quant_pack:
         if not down or recipe["family"] == "tme" or scale is not None:
             return None
-    elif (
-        activation.dtype != dtype
-        or scale is None
-        or scale.dtype != torch.float32
-        or scale.shape != (activation_rows, group_count)
-        or scale.device != activation.device
+    elif activation.dtype != dtype or not _scale(
+        scale, (activation_rows, group_count), activation.device
     ):
         return None
 
-    if workspace is None:
-        from ._fp8_prefill_moe.serial_workspace import SerialWorkspace
+    from ._fp8_prefill_moe.serial_workspace import SerialWorkspace
 
+    if workspace is None:
         workspace = SerialWorkspace(
             rows,
             [_recipe(rows, False), _recipe(rows, True)],
             activation.device,
         )
+    elif (
+        not isinstance(workspace, SerialWorkspace)
+        or workspace.routes.device != activation.device
+        or workspace.max_routes < rows * _TOP_K
+        or workspace.capacity < cap
+        or workspace.experts_count != _EXPERTS
+        or (recipe["family"] != "tme" and workspace.packed is None)
+        or (
+            recipe["family"] == "packed_pipeline"
+            and workspace.partial_histogram is None
+        )
+    ):
+        return None
     data = {
         "A": (
             workspace.packed[: activation.numel()].view(activation.shape)
@@ -151,10 +234,34 @@ def run_fp8_prefill_moe_plan(
     routing_weights: torch.Tensor,
     out: torch.Tensor,
 ):
-    """Refresh graph inputs while keeping immutable weights and scratch stable."""
-    plan.d.update(topk_ids=expert_ids, topk_weights=routing_weights)
-    plan.C = out.view(plan.V, plan.N)
+    """Run with compatible tensors and disjoint storage on the plan device.
+
+    A captured call returns a device status (0=OK, 1=invalid local ID).
+    The caller must check it after replay, before using the result. A direct
+    call checks the status and raises ValueError before launching projections.
+    """
+    _check_plan_inputs(
+        plan, activation, scale, expert_ids, routing_weights, out
+    )
+    from ._fp8_prefill_moe.moe_candidate import validate_local_experts
+
+    with torch.musa.device(activation.device):
+        status = plan._serial_workspace_owner.route_status
+        validate_local_experts(expert_ids, plan.E, status)
+        if not torch.musa.is_current_stream_capturing() and status.item():
+            raise ValueError("FP8 MoE local expert ID out of range")
+        _run_checked_plan(
+            plan, activation, scale, expert_ids, routing_weights, out
+        )
+        return status
+
+
+def _run_checked_plan(
+    plan, activation, scale, expert_ids, routing_weights, out
+):
     try:
+        plan.d.update(topk_ids=expert_ids, topk_weights=routing_weights)
+        plan.C = out.view(plan.V, plan.N)
         if plan.quant_pack:
             from ._fp8_prefill_moe.quant_pack_clear import quant_pack_clear
 

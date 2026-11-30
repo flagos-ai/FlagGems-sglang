@@ -12,9 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""Same-semantics PyTorch baseline, without patching SGLang's runtime config.
+
+Stock SGLang v0.5.23 does not support clamped SwiGLU on MUSA and cannot
+serve as the baseline for this clamped expert layer.
+"""
+
 import pytest
 import torch
 
+from flaggems_sglang.reference import get_reference
 from tests._glm53_fp8_moe import (
     EXPERTS,
     FP8,
@@ -25,113 +32,76 @@ from tests._glm53_fp8_moe import (
     musa_ops,
 )
 
-from ._glm53_fp8_moe import measure
+from ._glm53_fp8_moe import bind_candidate, case_plan, expert_routes
+from .cases import single_input_builder
+from .op_benchmark import OpBenchmark
 
-ROWS = (1024, 4096, 16384, 32768, 65536)
 
+def _inputs(shape, dtype, device):
+    (rows,) = shape
+    generator = torch.Generator(device=device).manual_seed(136)
 
-def stock_reference():
-    module = pytest.importorskip(
-        "sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe"
+    def randn(size):
+        return torch.randn(
+            size, dtype=dtype, device=device, generator=generator
+        ).to(FP8)
+
+    def scale(size):
+        return (
+            torch.rand(size, device=device, generator=generator)
+            .mul_(0.071)
+            .add_(0.005)
+        )
+
+    up = randn((EXPERTS, HIDDEN, HIDDEN))
+    down = randn((EXPERTS, HIDDEN, INNER))
+    up_scale = scale((EXPERTS, HIDDEN // GROUP, HIDDEN // GROUP))
+    down_scale = scale((EXPERTS, HIDDEN // GROUP, INNER // GROUP))
+    activation = randn((rows, HIDDEN))
+    a_scale = torch.full((rows, HIDDEN // GROUP), 0.0625, device=device)
+    slot = torch.arange(TOP_K, dtype=torch.int32)
+    offset = torch.randint(
+        288,
+        (rows, 1),
+        dtype=torch.int32,
+        generator=torch.Generator().manual_seed(136),
     )
-    runtime = pytest.importorskip("sglang.srt.runtime_context")
-    assert hasattr(module, "_fused_moe_kernel_sequence")
-    return module, runtime
+    route = (offset + slot * 37) % 288
+    ids = torch.where(route < EXPERTS, route, -1).contiguous()
+    routes = expert_routes(ids, EXPERTS, device)
+    weights = torch.rand(
+        (rows, TOP_K), device=device, generator=generator
+    ).softmax(dim=-1)
+    yield activation, up, down, a_scale, up_scale, down_scale, ids.to(
+        device
+    ), weights, routes
 
 
-@pytest.mark.fp8_eager_prefill_moe
-@pytest.mark.parametrize("rows", ROWS)
-@pytest.mark.parametrize(
-    "compare_stock", [False, True], ids=["packed_only", "paired_stock"]
-)
-def test_perf_fp8_eager_prefill_moe(rows, compare_stock):
+def _reference(x, up, down, scale, up_scale, down_scale, ids, weights, routes):
+    return get_reference("fp8_eager_prefill_moe")(
+        x, up, down, scale, up_scale, down_scale, weights, routes, 2.5
+    )
+
+
+def _candidate():
     make_workspace, op = musa_ops(
         "make_fp8_eager_prefill_moe_workspace", "fp8_eager_prefill_moe"
     )
-    if compare_stock:
-        native, runtime = stock_reference()
-    device = torch.device("musa")
-    workspace = make_workspace(device, rows)
-    if workspace is None:
-        pytest.skip("Requires FlagTree MP31 TME and FP8 downcast support")
-    torch.manual_seed(136)
-    up = torch.randn(
-        (EXPERTS, HIDDEN, HIDDEN), dtype=torch.bfloat16, device=device
-    ).to(FP8)
-    down = torch.randn(
-        (EXPERTS, HIDDEN, INNER), dtype=torch.bfloat16, device=device
-    ).to(FP8)
-    up_scale = (
-        torch.rand((EXPERTS, HIDDEN // GROUP, HIDDEN // GROUP), device=device)
-        .mul_(0.071)
-        .add_(0.005)
-    )
-    down_scale = (
-        torch.rand((EXPERTS, HIDDEN // GROUP, INNER // GROUP), device=device)
-        .mul_(0.071)
-        .add_(0.005)
-    )
-    hidden = torch.randn((rows, HIDDEN), dtype=torch.bfloat16, device=device)
-    activation = hidden.to(FP8)
-    hidden.mul_(0.0625)
-    scale = torch.full((rows, HIDDEN // GROUP), 0.0625, device=device)
-    offset = torch.randint(288, (rows, 1), dtype=torch.int32, device=device)
-    slot = torch.arange(TOP_K, dtype=torch.int32, device=device)
-    route = (offset + slot * 37) % 288
-    ids = torch.where(route < EXPERTS, route, -1).contiguous()
-    weights = torch.rand((rows, TOP_K), device=device).softmax(dim=-1)
-    out = torch.empty_like(hidden)
-    settings = dict(
-        use_fp8_w8a8=True,
-        use_int8_w8a8=False,
-        use_int8_w8a16=False,
-        use_int4_w4a16=False,
-        per_channel_quant=False,
-        block_shape=[GROUP, GROUP],
-    )
+    bound = None
 
-    def stock():
-        config, down_config, down_tma, up_tma, sorted_ids, experts, active = (
-            native._prepare_fused_moe_run(hidden, up, down, ids, **settings)
-        )
-        return native._fused_moe_kernel_sequence(
-            hidden,
-            up,
-            down,
-            weights,
-            ids,
-            sorted_ids,
-            experts,
-            active,
-            config,
-            down_config,
-            down_tma,
-            up_tma,
-            **settings,
-            w1_scale=up_scale,
-            w2_scale=down_scale,
-            a1_q=activation,
-            a1_scale=scale,
-            a2_scale=None,
-            b1=None,
-            b2=None,
-            w1_zp=None,
-            w2_zp=None,
-            activation="silu",
-            is_gated=True,
-            no_combine=False,
-            inplace=False,
-            apply_router_weight_on_input=False,
-            routed_scaling_factor=2.5,
-            gemm1_alpha=None,
-            gemm1_limit=None,
-            filter_expert=True,
-            swiglu_limit=10.0,
-        )
-
-    def packed():
+    def call(x, up, down, scale, up_scale, down_scale, ids, weights, routes):
+        nonlocal bound
+        if bound is None or bound[0] is not x:
+            workspace = make_workspace(x.device, x.shape[0])
+            if workspace is None:
+                pytest.skip(
+                    "Requires FlagTree MP31 TME and FP8 downcast support"
+                )
+            out = torch.empty(x.shape, device=x.device, dtype=torch.bfloat16)
+            bound = x, workspace, out
+        _, workspace, out = bound
         return op(
-            activation,
+            x,
             up,
             down,
             scale,
@@ -144,28 +114,21 @@ def test_perf_fp8_eager_prefill_moe(rows, compare_stock):
             workspace=workspace,
         )
 
-    packed()
-    metadata = {
-        "local_routes": int((ids >= 0).sum().item()),
-        "padded_local_rows": int(workspace.post.item()),
-        "workspace_bytes": workspace.allocated_bytes,
-    }
-    if not compare_stock:
-        measure(rows, {"packed_tle": packed}, metadata=metadata)
-        return
+    return call
 
-    execution = runtime._ConfigBag("exec")
-    deterministic = runtime._ConfigBag("exec.deterministic")
-    deterministic._set("enable_deterministic_inference", False)
-    execution._set("deterministic", deterministic)
-    context = runtime.get_context()
-    before = context._config_bags
-    context._config_bags = {"exec": execution}
-    try:
-        measure(
-            rows,
-            {"sglang_triton": stock, "packed_tle": packed},
-            metadata=metadata,
-        )
-    finally:
-        context._config_bags = before
+
+@pytest.mark.fp8_eager_prefill_moe
+def test_perf_fp8_eager_prefill_moe():
+    bench = OpBenchmark(
+        op_name="fp8_eager_prefill_moe",
+        torch_op=_reference,
+        case_fn=case_plan,
+        build_inputs_fn=single_input_builder(_inputs),
+        dtypes=[torch.bfloat16],
+        shapes=[(1024,), (4096,)],
+        more_shapes=[(16384,), (32768,), (65536,)],
+        shape_desc="rows",
+    )
+    if bind_candidate():
+        bench.set_gems(_candidate())
+    bench.run()

@@ -24,6 +24,7 @@ from ._fp8_prefill_moe.moe_candidate import (
     prefix_routes,
     route_experts,
     route_scatter_eager,
+    validate_local_experts,
 )
 from ._fp8_prefill_moe.pack_activations import pack_activations_eager
 from ._fp8_prefill_moe.serial_workspace import SerialWorkspace
@@ -81,6 +82,9 @@ def _combine_rows(
 class _Workspace(SerialWorkspace):
     def __init__(self, device, max_rows):
         super().__init__(max_rows, [{"family": "packed", "bm": _BM}], device)
+        self._route_summary = torch.empty(2, dtype=torch.int32, device=device)
+        self.post = self._route_summary[:1]
+        self.route_status = self._route_summary[1:]
         self.inverse = torch.empty(
             self.max_routes, device=device, dtype=torch.int32
         )
@@ -176,11 +180,6 @@ def fp8_eager_prefill_moe(
     Expert IDs are rank-local, with negative entries denoting remote routes.
     The FP8 activations are quantized by the caller using group size 128.
     """
-    from ._fp8_prefill_moe.eager_kernels import (
-        packed_down_tme_double_buffer,
-        silu_groups,
-    )
-
     rows = activation.shape[0]
     v = rows * _TOP_K
     cap = _packed_capacity(v)
@@ -219,6 +218,65 @@ def fp8_eager_prefill_moe(
             "Unsupported packed GLM MoE layout or workspace capacity"
         )
 
+    if any(
+        t.untyped_storage().data_ptr() == out.untyped_storage().data_ptr()
+        for t in (
+            activation,
+            up_weight,
+            down_weight,
+            activation_scales,
+            up_scales,
+            down_scales,
+            expert_ids,
+            routing_weights,
+        )
+    ) or any(
+        isinstance(t, torch.Tensor)
+        and t.untyped_storage().data_ptr() == out.untyped_storage().data_ptr()
+        for t in vars(workspace).values()
+    ):
+        raise ValueError("FP8 MoE output must not alias inputs or workspace")
+    with torch.musa.device(device):
+        validate_local_experts(expert_ids, _EXPERTS, workspace.route_status)
+        return _run_packed_layer(
+            activation,
+            up_weight,
+            down_weight,
+            activation_scales,
+            up_scales,
+            down_scales,
+            expert_ids,
+            routing_weights,
+            out,
+            routed_scaling_factor,
+            workspace,
+            rows,
+            v,
+            cap,
+        )
+
+
+def _run_packed_layer(
+    activation,
+    up_weight,
+    down_weight,
+    activation_scales,
+    up_scales,
+    down_scales,
+    expert_ids,
+    routing_weights,
+    out,
+    routed_scaling_factor,
+    workspace,
+    rows,
+    v,
+    cap,
+):
+    from ._fp8_prefill_moe.eager_kernels import (
+        packed_down_tme_double_buffer,
+        silu_groups,
+    )
+
     packed_up = workspace.packed[: cap * _HIDDEN].view(cap, _HIDDEN)
     packed_up_scales = workspace.scales[: cap * (_HIDDEN // 128)].view(
         cap, _HIDDEN // 128
@@ -249,7 +307,9 @@ def fp8_eager_prefill_moe(
         num_warps=4,
     )
     # Size the projection grids and SwiGLU pass to the padded local workload.
-    active = int(workspace.post.item())
+    active, invalid = workspace._route_summary.tolist()
+    if invalid:
+        raise ValueError("FP8 MoE local expert ID out of range")
     wide_projection = active * _HIDDEN > _INT32_LIMIT
     if active:
         gate_tile_n = 128

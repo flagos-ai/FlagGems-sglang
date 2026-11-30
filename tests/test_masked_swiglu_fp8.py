@@ -15,7 +15,9 @@
 import pytest
 import torch
 
-from ._glm53_fp8_moe import FP8, musa_ops, replay_with_updates
+from flaggems_sglang.reference import get_reference
+
+from ._glm53_fp8_moe import musa_ops, replay_with_updates
 
 
 @pytest.mark.masked_swiglu_fp8
@@ -35,27 +37,38 @@ def test_masked_swiglu_fp8(shape, limit, keep_fp32):
     data = host.to("musa")
     active = torch.zeros(experts, dtype=torch.int32, device="musa")
 
+    status = torch.empty(1, dtype=torch.int32, device="musa")
+
     def forward():
-        return op(data, active, swiglu_limit=limit, keep_fp32=keep_fp32)
+        return op(
+            data,
+            active,
+            swiglu_limit=limit,
+            keep_fp32=keep_fp32,
+            validation_status=status,
+        )
 
     def step(index, graph, output):
-        counts = (torch.arange(experts) + index * 3).remainder(min(tokens, 9))
+        counts = (torch.arange(experts) + index * 3).remainder(tokens + 1)
+        counts[-1] = tokens
         active.copy_(counts.to(torch.int32))
-        graph.replay()
-        quant, scales = output
-        gate, up = host.float().chunk(2, dim=-1)
-        if limit is not None:
-            gate = gate.clamp(max=limit)
-            up = up.clamp(-limit, limit)
-        value = gate * gate.sigmoid() * up
-        if not keep_fp32:
-            value = value.bfloat16().float()
-        blocks = value.reshape(experts, tokens, hidden // 128, 128)
-        expected_scale = blocks.abs().amax(-1).clamp_min(1.0e-10) / 448
-        expected = (blocks * expected_scale.reciprocal()[..., None]).clamp(
-            -448, 448
+        if index == 2:
+            active[0] = tokens + 1
+            counts[0] = 0
+        current = (
+            host if index == 0 else (host.roll(13, dims=-1) * -0.5).bfloat16()
         )
-        expected = expected.reshape_as(value).to(FP8).view(torch.uint8)
+        data.copy_(current)
+        quant, scales = output
+        quant.view(torch.uint8).fill_(127)
+        scales.fill_(float("nan"))
+        graph.replay()
+        assert status.item() == (1 if index == 2 else 0)
+        reference = get_reference("masked_swiglu_fp8")
+        expected, expected_scale = reference(
+            current, counts, swiglu_limit=limit, keep_fp32=keep_fp32
+        )
+        expected = expected.view(torch.uint8)
         live = torch.arange(tokens)[None, :] < counts[:, None]
         assert scales.stride() == (tokens * (hidden // 128), 1, tokens)
         torch.testing.assert_close(
@@ -65,4 +78,7 @@ def test_masked_swiglu_fp8(shape, limit, keep_fp32):
             scales.cpu()[live], expected_scale[live], rtol=1e-6, atol=1e-10
         )
 
-    replay_with_updates(forward, step)
+    replay_with_updates(forward, step, replays=3)
+    active[0] = tokens + 1
+    with pytest.raises(ValueError, match="active count"):
+        forward()

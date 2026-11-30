@@ -21,6 +21,16 @@ import triton.language as tl
 __all__ = ["masked_swiglu_fp8"]
 
 
+@triton.jit
+def _validate_counts(
+    COUNTS, STATUS, E: tl.constexpr, T: tl.constexpr, B: tl.constexpr
+):
+    e = tl.program_id(0) * B + tl.arange(0, B)
+    count = tl.load(COUNTS + e, e < E, other=0)
+    if tl.sum(((count < 0) | (count > T)).to(tl.int32), 0) != 0:
+        tl.atomic_max(STATUS, 1, sem="relaxed")
+
+
 @triton.jit(do_not_specialize=["tokens"])
 def _masked_swiglu_fp8(
     gate_up,
@@ -36,7 +46,8 @@ def _masked_swiglu_fp8(
 ):
     expert = tl.program_id(2).to(tl.int64)
     first_row = tl.program_id(0) * tile_rows
-    active = tl.minimum(tl.load(active_rows + expert), tokens)
+    requested = tl.load(active_rows + expert)
+    active = tl.where((requested >= 0) & (requested <= tokens), requested, 0)
     if first_row < active:
         row = first_row + tl.arange(0, tile_rows)
         col = tl.program_id(1) * (tile_groups * 128) + tl.arange(
@@ -86,8 +97,16 @@ def masked_swiglu_fp8(
     *,
     swiglu_limit=None,
     keep_fp32: bool = False,
+    validation_status: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Quantize live EP rows, returning FP8 data and MN-major FP32 scales."""
+    """Return live FP8 rows and MN-major scales; counts in [0, tokens] only.
+
+    Capture requires caller-owned int32[1] validation_status. The caller
+    must inspect it after replay before consuming output (0=OK, 1=invalid).
+    A direct call raises ValueError before the quantization launch.
+    """
+    if gate_up.ndim != 3:
+        raise ValueError("Expected expert, token and gate/up dimensions")
     experts, tokens, width = gate_up.shape
     hidden = width // 2
     if (
@@ -101,6 +120,33 @@ def masked_swiglu_fp8(
         or not active_rows.is_contiguous()
     ):
         raise ValueError("Invalid masked SwiGLU FP8 inputs")
+    capturing = torch.musa.is_current_stream_capturing()
+    if validation_status is None:
+        if capturing:
+            raise ValueError(
+                "Graph requires caller-owned SwiGLU validation_status"
+            )
+        validation_status = torch.empty(
+            (1,), dtype=torch.int32, device=gate_up.device
+        )
+    elif (
+        validation_status.shape != (1,)
+        or validation_status.dtype != torch.int32
+        or validation_status.device != gate_up.device
+        or validation_status.untyped_storage().data_ptr()
+        in (
+            gate_up.untyped_storage().data_ptr(),
+            active_rows.untyped_storage().data_ptr(),
+        )
+    ):
+        raise ValueError("Invalid SwiGLU validation_status buffer")
+    validation_status.zero_()
+    if experts:
+        _validate_counts[(triton.cdiv(experts, 64),)](
+            active_rows, validation_status, experts, tokens, 64, num_warps=4
+        )
+    if not capturing and validation_status.item():
+        raise ValueError("masked SwiGLU active count out of range")
     output = torch.empty(
         (experts, tokens, hidden),
         dtype=torch.float8_e4m3fn,

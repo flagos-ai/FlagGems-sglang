@@ -20,6 +20,21 @@ import triton.language as tl
 
 
 @triton.jit
+def _validate_local_experts(IDS, STATUS, V, E: tl.constexpr, B: tl.constexpr):
+    r = tl.program_id(0) * B + tl.arange(0, B)
+    e = tl.load(IDS + r, r < V, other=-1)
+    if tl.sum((e >= E).to(tl.int32), 0) != 0:
+        tl.atomic_max(STATUS, 1, sem="relaxed")
+
+
+def validate_local_experts(ids, experts, status):
+    status.zero_()
+    _validate_local_experts[(triton.cdiv(ids.numel(), 256),)](
+        ids, status, ids.numel(), experts, 256, num_warps=4
+    )
+
+
+@triton.jit
 def _count_routes(IDS, COUNTS, V, E: tl.constexpr, B: tl.constexpr):
     r = tl.program_id(0) * B + tl.arange(0, B)
     e = tl.load(IDS + r, r < V, other=-1)
@@ -107,11 +122,12 @@ def zero_invalid(
     N: tl.constexpr,
     GRID: tl.constexpr,
     B: tl.constexpr,
+    E: tl.constexpr = 36,
 ):
     for base in range(tl.program_id(0) * B, V * N, GRID * B):
         i = base + tl.arange(0, B)
         e = tl.load(IDS + i // N, i < V * N, other=0)
-        tl.store(C + i, 0, (i < V * N) & (e < 0))
+        tl.store(C + i, 0, (i < V * N) & ((e < 0) | (e >= E)))
 
 
 class Plan:

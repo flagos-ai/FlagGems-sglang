@@ -48,6 +48,7 @@ class SerialWorkspace:
         )
         self.post = torch.empty(1, dtype=torch.int32, device=device)
         self.skip = torch.zeros_like(self.post)
+        self.route_status = torch.empty_like(self.post)
         packed = any(
             (
                 x["family"]

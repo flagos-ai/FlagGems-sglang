@@ -12,56 +12,64 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Device-event timings for paired eager calls or fixed-shape Graph replay."""
-
-import json
-from math import ceil
-from statistics import median
+"""Common graph timing and route fixtures for the GLM-5.3 benchmarks."""
 
 import torch
 
+from flaggems_sglang.reference_candidate import reference_mode_enabled
 
-def measure(shape, arms, *, graph=False, metadata=None):
-    warmup = 4
-    repeats = 24
-    original = list(arms.items())
-    for _, call in original:
-        for _ in range(warmup):
-            call()
-    torch.musa.synchronize()
-    if graph:
-        captured = {}
-        outputs = {}
-        for name, call in original:
-            candidate_graph = torch.musa.MUSAGraph()
+from . import conftest
+from .cases import BenchmarkCasePlan
+from .op_benchmark import OpBenchmark, is_case_listing
+
+
+class GraphBenchmark(OpBenchmark):
+    """Capture either arm once; use the repository timing/reporting pipeline."""
+
+    def _time_callable(self, fn, xs):
+        stream = torch.musa.Stream()
+        stream.wait_stream(torch.musa.current_stream())
+        graph = torch.musa.MUSAGraph()
+        with torch.musa.stream(stream):
+            fn()
+            stream.synchronize()
             with torch.musa.graph(
-                candidate_graph, capture_error_mode="relaxed"
+                graph, stream=stream, capture_error_mode="relaxed"
             ):
-                outputs[name] = call()
-            captured[name] = candidate_graph.replay
-        arms = captured
-    calls = list(arms.items())
-    samples = {name: [] for name in arms}
-    start = torch.musa.Event(enable_timing=True)
-    stop = torch.musa.Event(enable_timing=True)
-    for trial in range(repeats):
-        for name, call in calls if trial % 2 == 0 else reversed(calls):
-            start.record()
-            call()
-            stop.record()
-            stop.synchronize()
-            samples[name].append(start.elapsed_time(stop))
-    for name, values in samples.items():
-        print(
-            json.dumps(
-                {
-                    "shape": shape,
-                    "arm": name,
-                    "graph": graph,
-                    "samples": len(values),
-                    "p50_ms": median(values),
-                    "p95_ms": sorted(values)[ceil(len(values) * 0.95) - 1],
-                    **(metadata or {}),
-                }
-            )
-        )
+                captured_output = fn()
+        torch.musa.current_stream().wait_stream(stream)
+        latency = super()._time_callable(graph.replay, None)
+        del captured_output
+        return latency
+
+
+def expert_routes(ids, n_experts, device):
+    flat = ids.flatten().cpu()
+    return tuple(
+        (expert, route.to(device))
+        for expert in range(n_experts)
+        if (route := torch.where(flat == expert)[0]).numel()
+    )
+
+
+def bind_candidate():
+    return not (
+        reference_mode_enabled()
+        or is_case_listing()
+        or getattr(conftest.Config, "reference_only", False)
+    )
+
+
+def graph_benchmark(*args, **kwargs):
+    # Reference-candidate mode verifies the standard eager call contract.
+    cls = OpBenchmark if reference_mode_enabled() else GraphBenchmark
+    return cls(*args, **kwargs)
+
+
+def case_plan(shape, dtype):
+    del dtype
+    yield BenchmarkCasePlan(
+        shape={"workload": tuple(shape)},
+        params={"seed": 136},
+        builder_args=(tuple(shape),),
+    )

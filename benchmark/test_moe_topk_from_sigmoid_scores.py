@@ -15,26 +15,33 @@
 import pytest
 import torch
 
+from flaggems_sglang.reference import get_reference
 from tests._glm53_fp8_moe import musa_ops
 
-from ._glm53_fp8_moe import measure
+from ._glm53_fp8_moe import bind_candidate, case_plan, graph_benchmark
+from .cases import single_input_builder
+
+
+def _inputs(shape, dtype, device):
+    (rows,) = shape
+    generator = torch.Generator(device=device).manual_seed(136)
+    yield (
+        torch.rand((rows, 288), device=device, generator=generator),
+        torch.rand((288,), device=device, generator=generator) * 0.125,
+    )
 
 
 @pytest.mark.moe_topk_from_sigmoid_scores
-@pytest.mark.parametrize("rows", [1, 40, 4096])
-def test_perf_moe_topk_from_sigmoid_scores(rows):
-    (op,) = musa_ops("moe_topk_from_sigmoid_scores")
-    torch.manual_seed(136)
-    scores = torch.rand((rows, 288), device="musa")
-    bias = torch.rand((288,), device="musa") * 0.125
-
-    def torch_topk():
-        ids = (scores + bias).topk(8, dim=-1).indices
-        weights = scores.gather(-1, ids)
-        return weights / (weights.sum(-1, keepdim=True) + 1.0e-20), ids.int()
-
-    measure(
-        rows,
-        {"torch": torch_topk, "fused": lambda: op(scores, bias)},
-        graph=True,
+def test_perf_moe_topk_from_sigmoid_scores():
+    bench = graph_benchmark(
+        op_name="moe_topk_from_sigmoid_scores",
+        torch_op=get_reference("moe_topk_from_sigmoid_scores"),
+        case_fn=case_plan,
+        build_inputs_fn=single_input_builder(_inputs),
+        dtypes=[torch.float32],
+        shapes=[(1,), (40,), (4096,)],
+        shape_desc="rows",
     )
+    if bind_candidate():
+        bench.set_gems(musa_ops("moe_topk_from_sigmoid_scores")[0])
+    bench.run()
