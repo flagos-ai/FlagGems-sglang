@@ -1,0 +1,86 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import pytest
+import torch
+
+from ._glm53_fp8_moe import (
+    FP8,
+    GROUP,
+    HIDDEN,
+    INNER,
+    TOP_K,
+    musa_ops,
+    routing,
+    sparse_projection,
+)
+
+
+def expected_output(values, ids, probabilities, expert_scale):
+    scale = expert_scale[ids.clamp_min(0).long()]
+    projection = (values[:, None] * scale).bfloat16().float()
+    silu = (projection / (1 + (-projection).exp())).bfloat16().float()
+    activated = (silu * projection).bfloat16().float()
+    group_scale = activated.abs().clamp_min(1.0e-10) / 448
+    quantized = (activated * group_scale.reciprocal()).clamp(-448, 448)
+    down = quantized.to(FP8).float() * (group_scale * scale)
+    routed = (down * probabilities).bfloat16().float().masked_fill(ids < 0, 0)
+    total = torch.zeros(len(values))
+    for slot in range(TOP_K):
+        total += routed[:, slot]
+    return (total * 2.5).bfloat16()
+
+
+@pytest.mark.fp8_eager_prefill_moe
+@pytest.mark.parametrize("rows", [1, 17, 257, 4097])
+def test_fp8_eager_prefill_moe(rows):
+    make_workspace, op = musa_ops(
+        "make_fp8_eager_prefill_moe_workspace", "fp8_eager_prefill_moe"
+    )
+    device = torch.device("musa")
+    workspace = make_workspace(device, rows)
+    if workspace is None:
+        pytest.skip("Requires FlagTree MP31 TME and FP8 downcast support")
+    gate, gate_scale, expert_scale = sparse_projection(HIDDEN, device)
+    down, down_scale, _ = sparse_projection(INNER, device)
+    activation = torch.zeros((rows, HIDDEN), dtype=torch.uint8, device=device)
+    scale = torch.full((HIDDEN // GROUP, rows), 0.5, device=device).T
+    out = torch.empty((rows, HIDDEN), dtype=torch.bfloat16, device=device)
+    ids_buffer = torch.empty((rows, TOP_K), dtype=torch.int32, device=device)
+    for changed, shift in enumerate((0, 13, 0)):
+        ids, probabilities = routing(rows, shift=shift)
+        if changed == 2:
+            ids.fill_(-1)
+        ids_buffer.copy_(ids)
+        encoded = 184 if changed == 1 else 56  # -1 and 1
+        activation[:, 0].fill_(encoded)
+        result = op(
+            activation.view(FP8),
+            gate,
+            down,
+            scale,
+            gate_scale,
+            down_scale,
+            ids_buffer,
+            probabilities.to(device),
+            out,
+            routed_scaling_factor=2.5,
+            workspace=workspace,
+        )
+        assert result is out
+        value = torch.full((rows,), -0.5 if changed == 1 else 0.5)
+        expected = expected_output(value, ids, probabilities, expert_scale)
+        torch.testing.assert_close(
+            out.cpu(), expected[:, None].expand_as(out), rtol=0, atol=0
+        )
