@@ -685,6 +685,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: dsa_kpool_topk
+    description: |
+      Select up to 512 DSA KPool groups per FP32 score row with segmented radix selection.
+      Accepts paged and ragged windows up to 262,144 groups and returns local group indices.
+    for:
+      - dsa_kpool_topk
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - Reduction
+    stages:
+      - stable: '1.0'
   - id: dsv3_fused_a_gemm
     description: |
       DeepSeek-V3 fused QKV-A down-projection GEMM at decode shapes (num_tokens <= 16).
