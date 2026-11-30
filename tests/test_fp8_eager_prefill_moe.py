@@ -16,6 +16,7 @@ import pytest
 import torch
 
 from ._glm53_fp8_moe import (
+    EXPERTS,
     FP8,
     GROUP,
     HIDDEN,
@@ -43,8 +44,11 @@ def expected_output(values, ids, probabilities, expert_scale):
 
 
 @pytest.mark.fp8_eager_prefill_moe
-@pytest.mark.parametrize("rows", [1, 17, 257, 4097])
-def test_fp8_eager_prefill_moe(rows):
+@pytest.mark.parametrize(
+    "rows,all_local",
+    [(1, False), (17, False), (257, False), (4097, False), (65536, True)],
+)
+def test_fp8_eager_prefill_moe(rows, all_local):
     make_workspace, op = musa_ops(
         "make_fp8_eager_prefill_moe_workspace", "fp8_eager_prefill_moe"
     )
@@ -58,9 +62,14 @@ def test_fp8_eager_prefill_moe(rows):
     scale = torch.full((HIDDEN // GROUP, rows), 0.5, device=device).T
     out = torch.empty((rows, HIDDEN), dtype=torch.bfloat16, device=device)
     ids_buffer = torch.empty((rows, TOP_K), dtype=torch.int32, device=device)
-    for changed, shift in enumerate((0, 13, 0)):
+    shifts = (0,) if all_local else (0, 13, 0)
+    for changed, shift in enumerate(shifts):
         ids, probabilities = routing(rows, shift=shift)
-        if changed == 2:
+        if all_local:
+            row = torch.arange(rows, dtype=torch.int32)[:, None]
+            slot = torch.arange(TOP_K, dtype=torch.int32)[None, :]
+            ids = (row + slot) % EXPERTS
+        elif changed == 2:
             ids.fill_(-1)
         ids_buffer.copy_(ids)
         encoded = 184 if changed == 1 else 56  # -1 and 1
@@ -81,6 +90,12 @@ def test_fp8_eager_prefill_moe(rows):
         assert result is out
         value = torch.full((rows,), -0.5 if changed == 1 else 0.5)
         expected = expected_output(value, ids, probabilities, expert_scale)
-        torch.testing.assert_close(
-            out.cpu(), expected[:, None].expand_as(out), rtol=0, atol=0
-        )
+        if all_local:
+            assert workspace.post.item() * HIDDEN > 2**31
+        for observed, target in zip(out.split(4096), expected.split(4096)):
+            torch.testing.assert_close(
+                observed.cpu(),
+                target[:, None].expand_as(observed),
+                rtol=0,
+                atol=0,
+            )

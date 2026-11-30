@@ -27,7 +27,7 @@ from tests._glm53_fp8_moe import (
 
 from ._glm53_fp8_moe import measure
 
-ROWS = (4160, 24576)
+ROWS = (1024, 4096, 16384, 32768, 65536)
 
 
 def stock_reference():
@@ -36,22 +36,20 @@ def stock_reference():
     )
     runtime = pytest.importorskip("sglang.srt.runtime_context")
     assert hasattr(module, "_fused_moe_kernel_sequence")
-    execution = runtime._ConfigBag("exec")
-    deterministic = runtime._ConfigBag("exec.deterministic")
-    deterministic._set("enable_deterministic_inference", False)
-    execution._set("deterministic", deterministic)
-    context = runtime.get_context()
-    before = context._config_bags
-    context._config_bags = {"exec": execution}
-    return module, context, before
+    return module, runtime
 
 
 @pytest.mark.fp8_eager_prefill_moe
 @pytest.mark.parametrize("rows", ROWS)
-def test_perf_fp8_eager_prefill_moe(rows):
+@pytest.mark.parametrize(
+    "compare_stock", [False, True], ids=["packed_only", "paired_stock"]
+)
+def test_perf_fp8_eager_prefill_moe(rows, compare_stock):
     make_workspace, op = musa_ops(
         "make_fp8_eager_prefill_moe_workspace", "fp8_eager_prefill_moe"
     )
+    if compare_stock:
+        native, runtime = stock_reference()
     device = torch.device("musa")
     workspace = make_workspace(device, rows)
     if workspace is None:
@@ -91,7 +89,6 @@ def test_perf_fp8_eager_prefill_moe(rows):
         per_channel_quant=False,
         block_shape=[GROUP, GROUP],
     )
-    native, context, before = stock_reference()
 
     def stock():
         config, down_config, down_tma, up_tma, sorted_ids, experts, active = (
@@ -147,7 +144,28 @@ def test_perf_fp8_eager_prefill_moe(rows):
             workspace=workspace,
         )
 
+    packed()
+    metadata = {
+        "local_routes": int((ids >= 0).sum().item()),
+        "padded_local_rows": int(workspace.post.item()),
+        "workspace_bytes": workspace.allocated_bytes,
+    }
+    if not compare_stock:
+        measure(rows, {"packed_tle": packed}, metadata=metadata)
+        return
+
+    execution = runtime._ConfigBag("exec")
+    deterministic = runtime._ConfigBag("exec.deterministic")
+    deterministic._set("enable_deterministic_inference", False)
+    execution._set("deterministic", deterministic)
+    context = runtime.get_context()
+    before = context._config_bags
+    context._config_bags = {"exec": execution}
     try:
-        measure(rows, {"sglang_triton": stock, "packed_tle": packed})
+        measure(
+            rows,
+            {"sglang_triton": stock, "packed_tle": packed},
+            metadata=metadata,
+        )
     finally:
         context._config_bags = before

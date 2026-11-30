@@ -42,6 +42,7 @@ def packed_down_tme_double_buffer(
     GRID: tl.constexpr,
     TLE: tl.constexpr,
     GROUP: tl.constexpr = 1,
+    WIDE_OFFSETS: tl.constexpr = False,
 ):
     tl.static_assert(K % 512 == 0)
     active = tl.load(POST)
@@ -120,8 +121,9 @@ def packed_down_tme_double_buffer(
         if ROUTED:
             weight = tl.load(W + route, route < V, other=0)
             acc *= weight[:, None]
+        output_rows = rows.to(tl.int64) if WIDE_OFFSETS else rows
         tl.store(
-            C + rows[:, None] * N + cols[None, :],
+            C + output_rows[:, None] * N + cols[None, :],
             acc.to(tl.bfloat16),
             (route[:, None] < V) & (cols[None, :] < N),
         )
@@ -139,12 +141,15 @@ def silu_groups(
     rm: tl.constexpr,
     groups: tl.constexpr,
     reciprocal: tl.constexpr,
+    WIDE_OFFSETS: tl.constexpr = False,
 ):
     row = tl.program_id(0) * rm + tl.arange(0, rm)
     group_head = tl.program_id(1) * groups
     col = group_head * 128 + tl.arange(0, groups * 128)
     route = tl.load(routes + row, row < active, other=-1)
     valid = (row < active) & (route >= 0) & (route < max_route)
+    if WIDE_OFFSETS:
+        row = row.to(tl.int64)
     address = row[:, None] * (2 * hidden) + col[None, :]
     g = tl.load(up + address, valid[:, None], other=0).to(tl.float32)
     v = tl.load(up + address + hidden, valid[:, None], other=0).to(tl.float32)

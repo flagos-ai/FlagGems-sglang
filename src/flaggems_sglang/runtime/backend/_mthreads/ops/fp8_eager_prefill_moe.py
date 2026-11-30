@@ -37,6 +37,7 @@ _TOP_K = 8
 _BM = 128
 _BN = 64
 _GRID = 480
+_INT32_LIMIT = 1 << 31
 
 
 def _packed_capacity(routes):
@@ -61,12 +62,17 @@ def _combine_rows(
     top_k: tl.constexpr,
     tile: tl.constexpr,
     scale: tl.constexpr,
+    WIDE_OFFSETS: tl.constexpr,
 ):
     row = tl.program_id(0)
+    if WIDE_OFFSETS:
+        row = row.to(tl.int64)
     col = tl.program_id(1) * tile + tl.arange(0, tile)
     total = tl.zeros((tile,), dtype=tl.float32)
     for expert in tl.static_range(top_k):
         pos = tl.load(inverse + row * top_k + expert)
+        if WIDE_OFFSETS:
+            pos = pos.to(tl.int64)
         values = tl.load(partial + pos * hidden + col, pos >= 0, other=0)
         total += values.to(tl.float32)
     tl.store(result + row * hidden + col, (total * scale).to(tl.bfloat16))
@@ -130,8 +136,11 @@ def make_fp8_eager_prefill_moe_workspace(
         device
     ):
         return None
-    if max_rows <= 0 or _packed_capacity(max_rows * _TOP_K) * _HIDDEN >= 2**31:
-        # Packed kernels use int32 element offsets, independent of request context length.
+    # Routing metadata is int32. Leave room for the 1024-route histogram tile.
+    if (
+        max_rows <= 0
+        or _packed_capacity(max_rows * _TOP_K) + 1024 >= _INT32_LIMIT
+    ):
         return None
     try:
         from triton.backends.mthreads.compiler import MUSAOptions
@@ -214,6 +223,10 @@ def fp8_eager_prefill_moe(
     packed_up_scales = workspace.scales[: cap * (_HIDDEN // 128)].view(
         cap, _HIDDEN // 128
     )
+    input_scale_offset = (rows - 1) * activation_scales.stride(0) + (
+        _HIDDEN // 128 - 1
+    ) * activation_scales.stride(1)
+    wide_pack = max(cap * _HIDDEN - 1, input_scale_offset) >= _INT32_LIMIT
     workspace.align(expert_ids, v, cap)
     pack_activations_eager[(240,)](
         activation.view(torch.uint8),
@@ -232,10 +245,12 @@ def fp8_eager_prefill_moe(
         *activation_scales.stride(),
         False,
         240,
+        WIDE_OFFSETS=wide_pack,
         num_warps=4,
     )
     # Size the projection grids and SwiGLU pass to the padded local workload.
     active = int(workspace.post.item())
+    wide_projection = active * _HIDDEN > _INT32_LIMIT
     if active:
         gate_tile_n = 128
         gate_grid = min(_GRID, active // _BM * (_HIDDEN // gate_tile_n))
@@ -262,6 +277,7 @@ def fp8_eager_prefill_moe(
             gate_grid,
             True,
             4,
+            WIDE_OFFSETS=wide_projection,
             num_warps=8,
             num_stages=1,
             tme_issue_warp=True,
@@ -281,6 +297,7 @@ def fp8_eager_prefill_moe(
             2,
             8,
             True,
+            WIDE_OFFSETS=wide_projection,
             num_warps=4,
             enable_fp_fusion=False,
             fp8_downcast_burst4=True,
@@ -309,6 +326,7 @@ def fp8_eager_prefill_moe(
             grid,
             True,
             1,
+            WIDE_OFFSETS=wide_projection,
             num_warps=8,
             num_stages=1,
             tme_issue_warp=True,
@@ -321,6 +339,7 @@ def fp8_eager_prefill_moe(
         _TOP_K,
         256,
         routed_scaling_factor,
+        WIDE_OFFSETS=max(active, rows) * _HIDDEN > _INT32_LIMIT,
         num_warps=4,
         enable_fp_fusion=False,
     )

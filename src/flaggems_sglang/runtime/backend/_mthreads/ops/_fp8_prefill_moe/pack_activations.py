@@ -40,6 +40,7 @@ def _pack_activations(
     GRID: tl.constexpr,
     BM: tl.constexpr,
     BK: tl.constexpr,
+    WIDE_OFFSETS: tl.constexpr = False,
 ):
     active = tl.load(POST) - tl.load(SKIP)
     rows = tl.cdiv(active, BM)
@@ -53,6 +54,9 @@ def _pack_activations(
         r = tl.load(ROUTES + m, mask=(m < active) & (m < PM), other=-1)
         good = (m < active) & (r >= 0) & (r < V)
         ar = r // TK
+        if WIDE_OFFSETS:
+            m = m.to(tl.int64)
+            ar = ar.to(tl.int64)
         av = tl.load(
             A + ar[:, None] * K + k[None, :],
             mask=good[:, None] & (k[None, :] < K),
@@ -140,6 +144,7 @@ def pack_activations_eager(
     GRID: tl.constexpr,
     BM: tl.constexpr = 32,
     BK: tl.constexpr = 128,
+    WIDE_OFFSETS: tl.constexpr = False,
 ):
     _pack_activations(
         A,
@@ -162,4 +167,5 @@ def pack_activations_eager(
         GRID,
         BM,
         BK,
+        WIDE_OFFSETS,
     )
