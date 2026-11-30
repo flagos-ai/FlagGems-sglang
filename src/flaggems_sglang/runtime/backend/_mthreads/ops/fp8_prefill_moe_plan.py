@@ -72,6 +72,7 @@ def _check_plan_inputs(plan, activation, scale, ids, weights, out):
         for t in vars(plan._serial_workspace_owner).values()
         if isinstance(t, torch.Tensor)
     }
+    scratch.add(_storage(plan.route_status))
     if _storage(out) in scratch or any(
         t is not None
         and (_storage(t) in scratch or _storage(t) == _storage(out))
@@ -222,6 +223,9 @@ def fp8_prefill_moe_plan(
     )
     workspace.bind(plan)
     plan.quant_pack = quant_pack
+    # Different layers can share scratch in one Graph. Keep status per plan,
+    # so a later layer cannot clear an earlier layer's validation failure.
+    plan.route_status = torch.empty_like(workspace.post)
     _release_inputs(plan)
     return plan, workspace
 
@@ -246,7 +250,7 @@ def run_fp8_prefill_moe_plan(
     from ._fp8_prefill_moe.moe_candidate import validate_local_experts
 
     with torch.musa.device(activation.device):
-        status = plan._serial_workspace_owner.route_status
+        status = plan.route_status
         validate_local_experts(expert_ids, plan.E, status)
         if not torch.musa.is_current_stream_capturing() and status.item():
             raise ValueError("FP8 MoE local expert ID out of range")

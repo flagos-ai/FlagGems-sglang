@@ -227,6 +227,18 @@ def test_invalid_bindings_do_not_launch(monkeypatch):
         top_k=1,
         mul_routed_weight=True,
     )
+    sibling, _ = make(
+        x,
+        weight,
+        None,
+        w_scale,
+        ids,
+        routing_weights,
+        top_k=1,
+        mul_routed_weight=True,
+        workspace=workspace,
+    )
+    assert sibling.route_status.data_ptr() != plan.route_status.data_ptr()
     workspace.counts.fill_(61)
     mod = __import__(run.__module__, fromlist=["unused"])
 
