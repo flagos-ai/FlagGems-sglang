@@ -7,9 +7,11 @@ import pytest
 import torch
 
 import flaggems_sglang
+from flaggems_sglang.runtime import torch_device_fn
 
 from .attri_util import DSA_KPOOL_TOPK_SHAPES
 from .cases import BenchmarkCasePlan
+from .conftest import Config
 from .op_benchmark import OpBenchmark
 
 
@@ -39,6 +41,11 @@ def _build_inputs(plan, dtype, device):
 
 @pytest.mark.dsa_kpool_topk
 def test_perf_dsa_kpool_topk():
+    if (
+        not (Config.query or Config.list_cases)
+        and not torch_device_fn.is_available()
+    ):
+        pytest.skip("requires an available accelerator")
     bench = OpBenchmark(
         op_name="dsa_kpool_topk",
         torch_op=_torch_topk,

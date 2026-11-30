@@ -1,6 +1,9 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from importlib import import_module
+from unittest.mock import Mock
+
 import pytest
 import torch
 
@@ -8,6 +11,14 @@ import flaggems_sglang as gems
 from flaggems_sglang.ops.dsa_kpool_topk import dsa_kpool_topk as portable_topk
 
 from . import conftest as cfg
+
+
+def _require_gpu():
+    if cfg.device in ("musa", "cuda"):
+        device = torch.get_device_module(cfg.device)
+        if device.is_available():
+            return device
+    pytest.skip("requires an available CUDA or MUSA accelerator")
 
 
 def _reference(scores, lengths, starts=None):
@@ -34,11 +45,29 @@ def selector(request):
 
 
 @pytest.mark.dsa_kpool_topk
+def test_paged_topk_passes_logical_width(selector, monkeypatch):
+    width = 262144
+    scores = torch.empty(
+        (1, 2 * width + 128), dtype=torch.float32, device="meta"
+    )
+    lengths = torch.empty((1,), dtype=torch.int32, device="meta")
+    output = torch.empty((1, 512), dtype=torch.int32, device="meta")
+    launch = Mock(return_value=output)
+    monkeypatch.setattr(
+        import_module(selector.__module__), "_dsa_kpool_topk", launch
+    )
+
+    assert selector(scores, lengths) is None
+    launch.assert_not_called()
+    assert selector(scores, lengths, max_group_length=width) is output
+    launch.assert_called_once()
+    assert launch.call_args.kwargs["max_group_length"] == width
+
+
+@pytest.mark.dsa_kpool_topk
 @pytest.mark.parametrize("ragged", [False, True])
-@pytest.mark.skipif(
-    cfg.device not in ("musa", "cuda"), reason="requires a GPU graph runtime"
-)
 def test_wide_kpool_topk_graph(ragged, selector):
+    device = _require_gpu()
     width = 262144
     # The physical table can exceed the 19-bit key field. Pack the
     # logical window width so in-window indices never overlap score bits.
@@ -71,7 +100,6 @@ def test_wide_kpool_topk_graph(ragged, selector):
 
     if not ragged:
         assert selector(scores_gpu, lengths_gpu) is None
-    device = torch.get_device_module(cfg.device)
     side = device.Stream()
     side.wait_stream(device.current_stream())
     graph = (
@@ -103,10 +131,8 @@ def test_wide_kpool_topk_graph(ragged, selector):
 
 
 @pytest.mark.dsa_kpool_topk
-@pytest.mark.skipif(
-    cfg.device not in ("musa", "cuda"), reason="requires a Triton GPU"
-)
 def test_kpool_topk_score_order_and_padding(selector):
+    _require_gpu()
     scores = torch.tensor(
         [
             [
