@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.testing.device_utils import narrow_cast
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -32,7 +33,7 @@ MORE_SHAPES = [(4, 1024), (8, 1024), (16, 2048)]
 
 def _input_fn(shape, cur_dtype, device):
     expert_num, k = shape
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
     num_groups = k // _K_SCALE_BLOCK_SIZE
     x = 2 * torch.randn(
         expert_num,

@@ -20,8 +20,14 @@ import torch
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.testing.device_utils import narrow_cast
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 # ---------------------------------------------------------------------------
 # Tolerance helper
@@ -68,7 +74,7 @@ def _check(actual, expected):
 
 
 def _case(total_cached, num_tokens, extra_rows, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     # Build the packed 656-byte rows: fp8 nope, fp32 group scales, bf16 rope.
     # All fp8 casts go through CPU (device fp8 casts fail on the NPU).
     cache_u8 = torch.empty(
