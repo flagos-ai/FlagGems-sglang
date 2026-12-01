@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -72,10 +73,10 @@ def _check(actual, expected):
     assert_close(asc, esc, dtype=torch.float32)
     # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
     # fp8 -> fp32 widening must happen on CPU.
-    a_deq = aq.cpu().to(torch.float32).npu() * asc.repeat_interleave(
+    a_deq = widen_fp8(aq) * asc.repeat_interleave(
         aq.shape[-1] // asc.shape[-1], dim=-1
     )
-    e_deq = eq.cpu().to(torch.float32).npu() * esc.repeat_interleave(
+    e_deq = widen_fp8(eq) * esc.repeat_interleave(
         eq.shape[-1] // esc.shape[-1], dim=-1
     )
     atol, rtol = 2e-2, 2e-2

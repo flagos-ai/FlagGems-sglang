@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast, widen_fp8
 
 from . import conftest as cfg
 
@@ -58,7 +59,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _FP8_DTYPE = torch.float8_e4m3fn
 _K_SCALE_BLOCK_SIZE = 128
 
@@ -71,8 +71,8 @@ def _check_factory(masked_m):
                 continue
             # aclnnInplaceCopy has no fp8 kernel on Ascend, so the fp8
             # widening happens on CPU.
-            a = actual[e, :n].cpu().float().npu()
-            b = expected[e, :n].cpu().float().npu()
+            a = widen_fp8(actual[e, :n])
+            b = widen_fp8(expected[e, :n])
             atol, rtol = 2e-2, 2e-2
             mismatch = (a - b).abs() > (atol + rtol * b.abs())
             assert (
@@ -85,16 +85,14 @@ def _check_factory(masked_m):
 def _case(expert_num, token_num_padded, k, counts, seed=0):
     g = torch.Generator(device=cfg.device).manual_seed(seed)
     num_groups = k // _K_SCALE_BLOCK_SIZE
-    x = (
-        2
-        * torch.randn(
-            expert_num,
-            token_num_padded,
-            k,
-            generator=g,
-            device=cfg.device,
-        )
-    ).cpu().to(_FP8_DTYPE).npu()
+    x = 2 * torch.randn(
+        expert_num,
+        token_num_padded,
+        k,
+        generator=g,
+        device=cfg.device,
+    )
+    x = narrow_cast(x, _FP8_DTYPE)
     x_scale = (
         torch.rand(
             expert_num,
@@ -125,9 +123,7 @@ _CASE_FACTORIES = [
     lambda: _case(8, 128, 1024, [128, 0, 64, 1, 17, 128, 5, 90]),
 ] + [(lambda e: lambda: _case(e, 256, 4096, [256] * e))(e) for e in (4, 8, 32)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

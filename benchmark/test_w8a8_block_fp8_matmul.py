@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from .op_benchmark import OpBenchmark
 
@@ -40,17 +41,17 @@ def _input_fn(shape, cur_dtype, device):
 
     def _to_fp8(t):
         # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend; cast on CPU.
-        return t.cpu().to(_FP8_DTYPE).npu()
+        return narrow_cast(t, _FP8_DTYPE)
 
     A = _to_fp8(
-        torch.randn(m, k, dtype=torch.float32, device=device, generator=g).clamp(
-            -fp8_max, fp8_max
-        )
+        torch.randn(
+            m, k, dtype=torch.float32, device=device, generator=g
+        ).clamp(-fp8_max, fp8_max)
     )
     B = _to_fp8(
-        torch.randn(n, k, dtype=torch.float32, device=device, generator=g).clamp(
-            -fp8_max, fp8_max
-        )
+        torch.randn(
+            n, k, dtype=torch.float32, device=device, generator=g
+        ).clamp(-fp8_max, fp8_max)
     )
     As = (
         1e-2

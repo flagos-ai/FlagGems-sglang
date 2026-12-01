@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from .op_benchmark import OpBenchmark
 
@@ -32,14 +33,11 @@ def _quantize_mx(x):
     xg = x.reshape(m, k // 32, 32).to(torch.float32)
     amax = xg.abs().amax(-1).clamp(min=1e-12)
     exp = torch.ceil(torch.log2(amax / _FP8_MAX)).clamp(-127, 127)
-    xq = (
-        (xg / torch.exp2(exp).unsqueeze(-1))
-        .clamp(-_FP8_MAX, _FP8_MAX)
-        # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
-        # narrow cast runs on CPU and the bytes move back intact.
-        .cpu()
-        .to(torch.float8_e4m3fn)
-        .npu()
+    # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final narrow
+    # cast runs on CPU and the bytes move back intact.
+    xq = narrow_cast(
+        (xg / torch.exp2(exp).unsqueeze(-1)).clamp(-_FP8_MAX, _FP8_MAX),
+        torch.float8_e4m3fn,
     )
     return xq.reshape(m, k), (exp + 127).to(torch.uint8)
 

@@ -16,6 +16,8 @@
 
 import torch
 
+from flaggems_sglang.testing.device_utils import narrow_cast
+
 OP_NAME = "ep_scatter"
 DTYPES = [torch.float8_e4m3fn]
 IS_INPLACE = True
@@ -59,9 +61,15 @@ def build_case(shape, cur_dtype, device):
         valid[e] = int((ids == e).sum())
     padded = ((valid + _BLOCK_E - 1) // _BLOCK_E * _BLOCK_E).to(torch.int32)
     total = int(padded.sum())
-    recv_x = torch.randn(
-        t, hidden, dtype=torch.float32, device=device, generator=g
-    ).cpu().to(cur_dtype).npu()
+    # fp8 keeps the payload bit-exact through the copy; the scales carry the
+    # magnitudes. narrow_cast handles the missing device-side fp8 cast on
+    # Ascend.
+    recv_x = narrow_cast(
+        torch.randn(
+            t, hidden, dtype=torch.float32, device=device, generator=g
+        ),
+        cur_dtype,
+    )
     recv_x_scale = torch.rand(
         t,
         hidden // _QUANT_BLOCK,
@@ -76,9 +84,9 @@ def build_case(shape, cur_dtype, device):
         padded,
         valid,
         torch.zeros(num_experts, dtype=torch.int32, device=device),
-        torch.zeros(
-            (total, hidden), dtype=torch.int8, device=device
-        ).view(cur_dtype),
+        torch.zeros((total, hidden), dtype=torch.int8, device=device).view(
+            cur_dtype
+        ),
         torch.zeros(
             (total, hidden // _QUANT_BLOCK),
             dtype=torch.float32,

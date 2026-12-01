@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from . import conftest as cfg
 
@@ -58,7 +59,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _DIM = 656
 _GROUP = 128
 
@@ -77,19 +77,16 @@ def _case(total_cached, num_tokens, extra_rows, seed=0):
         device=cfg.device,
     )
     flat = cache_u8.view(total_cached, _DIM)
-    flat[:, :512] = (
+    flat[:, :512] = narrow_cast(
         torch.randn(
             total_cached,
             512,
             dtype=torch.float32,
             device=cfg.device,
             generator=g,
-        )
-        .cpu()
-        .to(torch.float8_e4m3fn)
-        .view(torch.uint8)
-        .npu()
-    )
+        ),
+        torch.float8_e4m3fn,
+    ).view(torch.uint8)
     scales = 0.05 * (
         1.0
         + torch.rand(
@@ -121,18 +118,14 @@ def _case(total_cached, num_tokens, extra_rows, seed=0):
     )
     # A dirty persistent destination: the kernel must overwrite every byte,
     # including the landing-pad rows.
-    out = (
+    out = narrow_cast(
         torch.full(
             (num_tokens + extra_rows, 1, 576),
             3.0,
             dtype=torch.float32,
             device=cfg.device,
-        )
-        .cpu()
-        .to(torch.float8_e4m3fn)
-        .view(torch.uint8)
-        .npu()
-        .view(torch.float8_e4m3fn)
+        ),
+        torch.float8_e4m3fn,
     )
     return dict(
         quant_k_cache=cache,
@@ -153,9 +146,7 @@ _CASE_FACTORIES = [
     for t in (16, 128, 1024, 4096, 16384)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

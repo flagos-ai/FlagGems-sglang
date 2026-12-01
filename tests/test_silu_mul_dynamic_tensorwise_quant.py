@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
 
 from . import conftest as cfg
 
@@ -66,8 +67,8 @@ def _check(actual, expected):
     assert_close(a_scale, e_scale, dtype=torch.float32)
     # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend; dequantize via CPU
     # to keep the comparison byte-identical.
-    a_deq = a_out.cpu().to(torch.float32).npu() * a_scale
-    e_deq = e_out.cpu().to(torch.float32).npu() * e_scale
+    a_deq = widen_fp8(a_out) * a_scale
+    e_deq = widen_fp8(e_out) * e_scale
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (
@@ -110,9 +111,7 @@ _CASE_FACTORIES = [
     lambda: _case(256, 256, 2048),
 ] + [(lambda t: lambda: _case(t, t, 2048))(t) for t in (64, 512, 4096)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

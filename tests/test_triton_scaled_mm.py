@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -72,30 +73,36 @@ def _case(
     else:
         # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
         # narrow cast runs on CPU and the bytes move back intact.
-        a = torch.clamp(
-            0.1
-            * torch.randn(
-                m,
-                k,
-                dtype=torch.float16,
-                device=flaggems_sglang.device,
-                generator=g,
+        a = narrow_cast(
+            torch.clamp(
+                0.1
+                * torch.randn(
+                    m,
+                    k,
+                    dtype=torch.float16,
+                    device=flaggems_sglang.device,
+                    generator=g,
+                ),
+                -0.3,
+                0.3,
             ),
-            -0.3,
-            0.3,
-        ).cpu().to(in_dtype).npu()
-        b = torch.clamp(
-            0.1
-            * torch.randn(
-                k,
-                n,
-                dtype=torch.float16,
-                device=flaggems_sglang.device,
-                generator=g,
+            in_dtype,
+        )
+        b = narrow_cast(
+            torch.clamp(
+                0.1
+                * torch.randn(
+                    k,
+                    n,
+                    dtype=torch.float16,
+                    device=flaggems_sglang.device,
+                    generator=g,
+                ),
+                -0.3,
+                0.3,
             ),
-            -0.3,
-            0.3,
-        ).cpu().to(in_dtype).npu()
+            in_dtype,
+        )
         rtol, atol = 0.25, 0.15
     if scale_range is None:
         scale_min, scale_width = 0.1, 0.05

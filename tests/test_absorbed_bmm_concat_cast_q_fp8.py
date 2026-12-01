@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from . import conftest as cfg
 
@@ -111,12 +112,15 @@ def _case(tokens, heads, k, n, rope, pad_heads=None, pad_tokens=None, seed=0):
     # A dirty destination: the kernel must not clear the padding.
     # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the narrow cast
     # runs on CPU and the bytes move back intact.
-    q_fp8_pad = torch.full(
-        (pad_tokens, pad_heads, n + rope),
-        3.0,
-        dtype=torch.float32,
-        device=cfg.device,
-    ).cpu().to(torch.float8_e4m3fn).npu()
+    q_fp8_pad = narrow_cast(
+        torch.full(
+            (pad_tokens, pad_heads, n + rope),
+            3.0,
+            dtype=torch.float32,
+            device=cfg.device,
+        ),
+        torch.float8_e4m3fn,
+    )
     return dict(
         q_fp8_pad=q_fp8_pad,
         q_nope=_t(tokens, heads, k).contiguous(),
@@ -136,9 +140,7 @@ _CASE_FACTORIES = [
     for t in (16, 128, 1024, 4096)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

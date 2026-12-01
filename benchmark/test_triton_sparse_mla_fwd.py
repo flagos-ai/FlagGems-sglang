@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from .op_benchmark import OpBenchmark
 
@@ -37,15 +38,9 @@ def _input_fn(shape, cur_dtype, device):
     g = torch.Generator(device=device).manual_seed(0)
 
     def _to_fp8(t):
-        # aclnnInplaceCopy lacks an fp8e4m3fn kernel on Ascend; route the
-        # narrow cast through CPU and keep the bytes intact via uint8.
-        return (
-            t.cpu()
-            .to(cur_dtype)
-            .view(torch.uint8)
-            .npu()
-            .view(cur_dtype)
-        )
+        # aclnnInplaceCopy lacks an fp8e4m3fn kernel on Ascend; narrow_cast
+        # routes that cast through CPU and keeps the bytes intact via uint8.
+        return narrow_cast(t, cur_dtype)
 
     def _q(width):
         return _to_fp8(

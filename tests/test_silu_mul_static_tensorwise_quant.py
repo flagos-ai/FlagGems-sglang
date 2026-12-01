@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
 
 from . import conftest as cfg
 
@@ -64,8 +65,8 @@ def _check(actual, expected):
     # implemented in aclnnInplaceCopy on Ascend; dequantize via CPU to keep
     # the comparison byte-identical.
     torch.testing.assert_close(
-        actual.cpu().to(torch.float32).npu(),
-        expected.cpu().to(torch.float32).npu(),
+        widen_fp8(actual),
+        widen_fp8(expected),
         rtol=0.07,
         atol=1e-3,
     )
@@ -107,9 +108,7 @@ _CASE_FACTORIES = [
     for t in (1, 8, 64, 512, 4096)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

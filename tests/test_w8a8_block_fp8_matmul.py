@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -59,7 +60,7 @@ def _case(m, n, k, dtype=torch.bfloat16, seed=0, *, scale_range=(0.0, 1e-2)):
     def _to_fp8(t):
         # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
         # narrow cast runs on CPU and the bytes move back intact.
-        return t.cpu().to(_FP8_DTYPE).npu()
+        return narrow_cast(t, _FP8_DTYPE)
 
     A = _to_fp8(
         torch.randn(

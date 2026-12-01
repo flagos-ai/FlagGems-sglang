@@ -104,9 +104,10 @@ def test_awq_dequantize(case_idx):
 
     expected = get_reference("awq_dequantize")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.awq_dequantize import awq_dequantize
-    except (ImportError, ModuleNotFoundError):
+    # Resolve through the package so the Ascend vendor implementation is
+    # picked up; importing flaggems_sglang.ops.* would bypass dispatch.
+    awq_dequantize = flaggems_sglang.get_op("awq_dequantize")
+    if awq_dequantize is None:
         pytest.skip("quantization/awq_dequantize ops module not found")
         return
 

@@ -298,8 +298,11 @@ def _prune(configs, named_args, **kwargs):
 
 def _awq_bench_no_graph(fn, quantiles=(0.5, 0.2, 0.8)):
     dev = torch.device(flaggems_sglang.device)
-    sync = getattr(torch, dev.type, torch.cuda).synchronize
-    event = getattr(torch, dev.type, torch.cuda).Event
+    # torch.cuda is not the only namespace with timers; fall back to whatever
+    # the active backend exposes (torch.npu, torch.cpu, ...).
+    timing = getattr(torch, dev.type, None) or torch.cuda
+    sync = timing.synchronize
+    event = timing.Event
     fn()
     sync()
     samples = []
@@ -481,7 +484,6 @@ def _awq_control_gemv(
     part = tl.program_id(1)
     row = tile // tl.cdiv(N, BN)
     rn = (tile % tl.cdiv(N, BN)) * BN + tl.arange(0, BN)
-    rp = (tile % tl.cdiv(N, BN)) * (BN // 8) + tl.arange(0, BN // 8)
     rk = part * BK + tl.arange(0, BK)
     shift = ((rn % 8) // 2 + (rn % 2) * 4) * 4
     # Accumulate per-iteration column sums instead of holding a [BK, BN] fp32
@@ -544,7 +546,6 @@ def _awq_control_matmul(
     part = tl.program_id(1)
     rm = (tile // tl.cdiv(N, BN)) * BM + tl.arange(0, BM)
     rn = (tile % tl.cdiv(N, BN)) * BN + tl.arange(0, BN)
-    rp = (tile % tl.cdiv(N, BN)) * (BN // 8) + tl.arange(0, BN // 8)
     rk = part * BK + tl.arange(0, BK)
     shift = ((rn % 8) // 2 + (rn % 2) * 4) * 4
     acc = tl.zeros((BM, BN), tl.float32)
@@ -1130,8 +1131,12 @@ def _awq_small_prefetch(
 
 
 def _device_props(device):
-    # torch.cuda is unavailable on NPU-only builds; fabricate the fields the
-    # NVIDIA fast paths inspect instead of touching torch.cuda APIs.
+    # The NVIDIA fast paths below inspect one shared-memory field. Query the
+    # real device when this build is CUDA-capable; otherwise (NPU-only builds
+    # have no torch.cuda) report 0 so those paths stay disabled.
+    if torch.cuda.is_available():
+        return torch.cuda.get_device_properties(device)
+
     class _Props:
         shared_memory_per_block_optin = 0
 
@@ -1947,7 +1952,6 @@ def _amd_gemv(
     part = tl.program_id(1)
     row = tile // tl.cdiv(N, BN)
     rn = (tile % tl.cdiv(N, BN)) * BN + tl.arange(0, BN)
-    rp = (tile % tl.cdiv(N, BN)) * (BN // 8) + tl.arange(0, BN // 8)
     rk = part * BK + tl.arange(0, BK)
     shift = ((rn % 8) // 2 + (rn % 2) * 4) * 4
     # Accumulate per-iteration column sums instead of holding a [BK, BN] fp32

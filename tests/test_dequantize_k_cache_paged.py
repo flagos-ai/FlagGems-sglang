@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from . import conftest as cfg
 
@@ -58,7 +59,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _FP8_DTYPE = torch.float8_e4m3fn
 _FP8_MAX = 448.0
 _DIM_NOPE = 512
@@ -94,13 +94,9 @@ def _build_quant_k_cache(num_tokens, group_size=128, seed=0):
         nope_s[:, t] = scale
         # fp8-typed stores into strided slices fail on the NPU; write the
         # quantized bytes into the uint8 buffer directly.
-        buf[:, lo:hi] = (
-            (tile / scale.unsqueeze(-1))
-            .cpu()
-            .to(_FP8_DTYPE)
-            .view(torch.uint8)
-            .npu()
-        )
+        buf[:, lo:hi] = narrow_cast(
+            tile / scale.unsqueeze(-1), _FP8_DTYPE
+        ).view(torch.uint8)
 
     return buf.view(_FP8_DTYPE)
 
@@ -133,9 +129,7 @@ _CASE_FACTORIES = [
     lambda: _case(64, 256),
 ] + [(lambda t: lambda: _case(2048, t))(t) for t in (1, 128, 2048, 8192)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

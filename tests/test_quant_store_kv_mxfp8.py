@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -109,12 +110,8 @@ def _check(actual, expected):
     assert_close(a_sk, e_sk)
     assert_close(a_sv, e_sv)
     # aclnnInplaceCopy has no fp8 kernel on Ascend; widen via CPU.
-    assert_close(
-        a_kc.cpu().float().npu(), e_kc.cpu().float().npu(), atol=0, rtol=0
-    )
-    assert_close(
-        a_vc.cpu().float().npu(), e_vc.cpu().float().npu(), atol=0, rtol=0
-    )
+    assert_close(widen_fp8(a_kc), widen_fp8(e_kc), atol=0, rtol=0)
+    assert_close(widen_fp8(a_vc), widen_fp8(e_vc), atol=0, rtol=0)
 
 
 _CORRECTNESS_CASES = [

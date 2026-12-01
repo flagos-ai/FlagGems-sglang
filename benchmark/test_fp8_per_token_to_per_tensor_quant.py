@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from .op_benchmark import OpBenchmark
 
@@ -33,16 +34,14 @@ def _input_fn(shape, cur_dtype, device):
     expert_num, k = shape
     g = torch.Generator(device=device).manual_seed(0)
     num_groups = k // _K_SCALE_BLOCK_SIZE
-    x = (
-        2
-        * torch.randn(
-            expert_num,
-            _TOKENS_PADDED,
-            k,
-            generator=g,
-            device=device,
-        )
-    ).cpu().to(cur_dtype).npu()
+    x = 2 * torch.randn(
+        expert_num,
+        _TOKENS_PADDED,
+        k,
+        generator=g,
+        device=device,
+    )
+    x = narrow_cast(x, cur_dtype)
     x_scale = (
         torch.rand(
             expert_num,

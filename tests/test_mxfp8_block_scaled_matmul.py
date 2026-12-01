@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -58,12 +59,9 @@ def _quantize_mx(x):
     scale = torch.exp2(exp)
     # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
     # narrow cast runs on CPU and the bytes move back intact.
-    xq = (
-        (xg / scale.unsqueeze(-1))
-        .clamp(-_FP8_MAX, _FP8_MAX)
-        .cpu()
-        .to(torch.float8_e4m3fn)
-        .npu()
+    xq = narrow_cast(
+        (xg / scale.unsqueeze(-1)).clamp(-_FP8_MAX, _FP8_MAX),
+        torch.float8_e4m3fn,
     )
     scale_u8 = (exp + 127).to(torch.uint8)
     return xq.reshape(m, k), scale_u8

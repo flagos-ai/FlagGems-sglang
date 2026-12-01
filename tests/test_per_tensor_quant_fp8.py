@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -53,8 +54,8 @@ def _check(actual, expected):
     torch.testing.assert_close(asc.float(), esc.float(), rtol=2e-3, atol=1e-6)
     # fp8 -> fp32 casts are not implemented on Ascend; dequantize via a
     # CPU round trip to keep the comparison byte-identical.
-    a_deq = aq.cpu().to(torch.float32).npu() * asc.float()
-    e_deq = eq.cpu().to(torch.float32).npu() * esc.float()
+    a_deq = widen_fp8(aq) * asc.float()
+    e_deq = widen_fp8(eq) * esc.float()
     mismatch = (a_deq - e_deq).abs() > (2e-2 + 2e-2 * e_deq.abs())
     assert (
         mismatch.float().mean() < 1e-2

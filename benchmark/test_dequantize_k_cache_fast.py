@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from .op_benchmark import OpBenchmark
 
@@ -59,13 +60,9 @@ def _build_quant_k_cache(num_tokens, device, group_size=128, seed=0):
         nope_s[:, t] = scale
         # fp8-typed stores into strided slices fail on the NPU; write the
         # quantized bytes into the uint8 buffer directly.
-        buf[:, lo:hi] = (
-            (tile / scale.unsqueeze(-1))
-            .cpu()
-            .to(_FP8_DTYPE)
-            .view(torch.uint8)
-            .npu()
-        )
+        buf[:, lo:hi] = narrow_cast(
+            tile / scale.unsqueeze(-1), _FP8_DTYPE
+        ).view(torch.uint8)
 
     return buf.view(_FP8_DTYPE)
 

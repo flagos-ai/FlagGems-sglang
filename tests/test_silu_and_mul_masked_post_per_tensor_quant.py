@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
 
 from . import conftest as cfg
 
@@ -67,8 +68,8 @@ def _check_factory(masked_m):
                 continue
             # fp8 casts are not implemented in aclnnInplaceCopy on Ascend;
             # dequantize via CPU to keep the comparison byte-identical.
-            a = actual[e, :n].cpu().to(torch.float32).npu()
-            b = expected[e, :n].cpu().to(torch.float32).npu()
+            a = widen_fp8(actual[e, :n])
+            b = widen_fp8(expected[e, :n])
             atol, rtol = 2e-2, 2e-2
             mismatch = (a - b).abs() > (atol + rtol * b.abs())
             assert (
@@ -110,9 +111,7 @@ _CASE_FACTORIES = [
     lambda: _case(8, 128, 256, [128, 0, 64, 1, 17, 128, 5, 90]),
 ] + [(lambda e: lambda: _case(e, 256, 4096, [256] * e))(e) for e in (4, 8, 32)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

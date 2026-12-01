@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from .op_benchmark import OpBenchmark
 
@@ -41,19 +42,16 @@ def _input_fn(shape, cur_dtype, device):
         device=device,
     )
     flat = cache_u8.view(_TOTAL_CACHED, _DIM)
-    flat[:, :512] = (
+    flat[:, :512] = narrow_cast(
         torch.randn(
             _TOTAL_CACHED,
             512,
             dtype=torch.float32,
             device=device,
             generator=g,
-        )
-        .cpu()
-        .to(torch.float8_e4m3fn)
-        .view(torch.uint8)
-        .npu()
-    )
+        ),
+        torch.float8_e4m3fn,
+    ).view(torch.uint8)
     scales = 0.05 * (
         1.0
         + torch.rand(
@@ -84,18 +82,14 @@ def _input_fn(shape, cur_dtype, device):
         dtype=torch.int32,
     )
     # A dirty persistent destination: every byte must be overwritten.
-    out = (
+    out = narrow_cast(
         torch.full(
             (num_tokens + _EXTRA_ROWS, 1, 576),
             3.0,
             dtype=torch.float32,
             device=device,
-        )
-        .cpu()
-        .to(torch.float8_e4m3fn)
-        .view(torch.uint8)
-        .npu()
-        .view(torch.float8_e4m3fn)
+        ),
+        torch.float8_e4m3fn,
     )
     yield dict(
         quant_k_cache=cache,

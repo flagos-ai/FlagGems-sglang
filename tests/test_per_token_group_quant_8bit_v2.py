@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -55,14 +56,8 @@ def _check(actual, expected):
     rep = aq.shape[-1] // asc.shape[-1]
     # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend; dequantize via CPU
     # to keep the comparison byte-identical.
-    a_deq = (
-        aq.cpu().to(torch.float32).npu()
-        * asc.float().repeat_interleave(rep, dim=-1)
-    )
-    e_deq = (
-        eq.cpu().to(torch.float32).npu()
-        * esc.float().repeat_interleave(rep, dim=-1)
-    )
+    a_deq = widen_fp8(aq) * asc.float().repeat_interleave(rep, dim=-1)
+    e_deq = widen_fp8(eq) * esc.float().repeat_interleave(rep, dim=-1)
     mismatch = (a_deq - e_deq).abs() > (2e-2 + 2e-2 * e_deq.abs())
     assert (
         mismatch.float().mean() < 1e-2

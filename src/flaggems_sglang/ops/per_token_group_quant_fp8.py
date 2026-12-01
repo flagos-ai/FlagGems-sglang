@@ -18,11 +18,20 @@ import triton.language as tl
 from triton.language.extra import libdevice
 
 _HIP = tl.constexpr(torch.version.hip is not None)
+
+
+def _running_on_ascend():
+    # torch.npu exists only once torch_npu is imported, so probe both.
+    try:
+        import torch_npu  # noqa: F401
+    except ImportError:
+        return False
+    return hasattr(torch, "npu") and torch.npu.is_available()
+
+
 # NOTE: the _cuda_* branches below use inline-asm tricks that only assemble on
 # CUDA; Ascend's BiShengIR rejects 'llvm.inline_asm' with pointer operands.
-_ASCEND = tl.constexpr(
-    torch.npu is not None and torch.npu.is_available()
-)
+_ASCEND = tl.constexpr(_running_on_ascend())
 
 
 @tr.jit
@@ -399,15 +408,19 @@ def _general(x, group_size):
     # NOTE: on Ascend the kernels must receive real tensors. Raw data_ptr()
     # ints make BiShengIR emit invalid bytecode when the kernel re-interprets
     # the pointer ("attempting to parse a byte at the end of the bytecode"),
-    # so never pass addresses here; _input_scale_ptr/_output_ptr keep the
-    # casts for the CUDA/HIP path but they are no-ops for tensor args.
-    out = q.view(torch.uint8)
+    # so Ascend passes tensors and only the CUDA/HIP path packs addresses;
+    # _input_scale_ptr/_output_ptr keep those casts and treat tensors as a
+    # no-op.
+    address = q.data_ptr()
+    out = address if not _ASCEND and address % 16 == 0 else q.view(torch.uint8)
     s = x.new_empty(
         shape[:-1] + (shape[-1] // group_size,), dtype=torch.float32
     )
-    input_address = 0
-    inp = x
-    scale_address = s
+    input_address = (
+        0 if _ASCEND else (x.data_ptr() if dtype == torch.bfloat16 else 0)
+    )
+    inp = input_address if input_address and input_address % 16 == 0 else x
+    scale_address = s if _ASCEND else s.data_ptr()
     groups = x.numel() // group_size
     if (
         torch.version.hip is not None
@@ -416,6 +429,8 @@ def _general(x, group_size):
         and groups % 32 == 0
         and 4 <= group_size <= 128
         and group_size == tr.next_power_of_2(group_size)
+        and x.data_ptr() % 8 == 0
+        and address % 4 == 0
     ):
         rows = (
             16
@@ -498,17 +513,21 @@ def per_token_group_quant_fp8(x, group_size):
     # NOTE: on Ascend the kernels must receive real tensors. Raw data_ptr()
     # ints make BiShengIR emit invalid bytecode when the kernel re-interprets
     # the pointer ("attempting to parse a byte at the end of the bytecode"),
-    # so never pass addresses here; the pointer-cast helpers in the kernels
-    # stay for the CUDA/HIP path but are no-ops for tensor args.
-    out = q.view(torch.uint8)
-    inp = x
-    scale_address = s
+    # so Ascend passes tensors and only the CUDA/HIP path packs addresses;
+    # the pointer-cast helpers in the kernels treat tensors as a no-op.
+    address = q.data_ptr()
+    out = address if not _ASCEND and address % 16 == 0 else q.view(torch.uint8)
+    input_address = x.data_ptr()
+    inp = input_address if not _ASCEND and input_address % 16 == 0 else x
+    scale_address = s if _ASCEND else s.data_ptr()
     if groups:
         if (
             torch.version.hip is None
             and not _ASCEND
             and 1048576 <= elements < 2097152
             and groups % 16 == 0
+            and input_address % 16 == 0
+            and address % 16 == 0
         ):
             _cuda_scale_early.run(
                 inp, out, scale_address, grid=(groups // 16,), warmup=False
@@ -520,6 +539,8 @@ def per_token_group_quant_fp8(x, group_size):
                 1048576 <= elements < 4194304 or 8388608 <= elements < 16777216
             )
             and groups % 16 == 0
+            and input_address % 16 == 0
+            and address % 16 == 0
         ):
             _cuda_small.run(
                 inp, out, scale_address, grid=(groups // 16,), warmup=False
@@ -529,6 +550,8 @@ def per_token_group_quant_fp8(x, group_size):
             and not _ASCEND
             and 4194304 <= elements < 8388608
             and groups % 4 == 0
+            and input_address % 16 == 0
+            and address % 16 == 0
         ):
             _cuda_quad.run(
                 inp,

@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast
 
 from . import conftest as cfg
 
@@ -58,7 +59,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _DIM = 576
 _D_V = 512
 
@@ -76,15 +76,9 @@ def _case(seq, h, topk, num_pages, invalid_frac=0.0, seed=0):
     fp8 = torch.float8_e4m3fn
 
     def _to_fp8(t):
-        # aclnnInplaceCopy lacks an fp8e4m3fn kernel on Ascend; route the
-        # narrow cast through CPU and keep the bytes intact via uint8.
-        return (
-            t.cpu()
-            .to(fp8)
-            .view(torch.uint8)
-            .npu()
-            .view(fp8)
-        )
+        # aclnnInplaceCopy lacks an fp8e4m3fn kernel on Ascend; narrow_cast
+        # routes that cast through CPU and keeps the bytes intact via uint8.
+        return narrow_cast(t, fp8)
 
     def _q(width):
         return _to_fp8(
@@ -146,9 +140,7 @@ _CASE_FACTORIES = [
     for topk in (128, 512, 2048)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

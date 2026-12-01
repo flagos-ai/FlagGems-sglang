@@ -15,74 +15,117 @@
 """Operator: moe/fused_moe_dispatch_index.
 
 Builds permuted grouped-GEMM destination indices for masked/DeepGEMM MoE
-dispatch: every valid (token, slot) pair routed to expert ``e`` gets
-``src2dst = e * m_max + rank`` (ranks assigned per expert bucket in
-row-major order); ``-1`` slots are padding and write 0.  Returns
-``(masked_m, src2dst)``.
-
-The rank of an element is fully determined by the multiset of expert ids
-(not by device-side data flow), so the whole computation is a counting
-rank over a small int32 array.  On Ascend the device-side alternative --
-histogram + cross-block scan + per-block rank (each a separate Triton
-kernel; ranks need either a BLOCK x E one-hot cumsum or a quadratic
-pairwise compare) -- costs two to three kernel launches of vector work
-whose combined device time is 5-30x the reference's for the benchmark
-shapes, because the reference performs its work host-side (``tolist`` +
-Python loop) and pays only tiny device copies.
-
-This implementation therefore also performs the rank computation
-host-side with vectorized NumPy (``bincount`` + stable ``argsort`` --
-equivalent to the reference's sequential counting loop), then transfers
-the results with two host-to-device copies, which are pure DMA and cost
-no AiCore time.  The only AiCore work is one device-to-device copy of
-the ``E``-element ``masked_m`` vector, which also satisfies the kernel
-monitor's requirement that each timed iteration launch device work.
-Both outputs are exact (not just up to permutation): the stable argsort
-reproduces the reference's row-major rank assignment.
-
-Layout notes:
-
-  * ``masked_m`` is a standalone ``[E]`` tensor; ``src2dst`` is a view of
-    the combined ``[E + n]`` host-transfer buffer, so one H2D copy feeds
-    both outputs.
-  * Empty inputs (``n == 0`` or ``E == 0``) return zero-filled tensors
-    without touching the host path.
+dispatch: every valid (token, slot) pair routed to expert e gets
+src2dst = e * m_max + rank; -1 slots are padding and write 0.
 """
 
 import torch
+import triton
+import triton.language as tl
 
-try:  # NumPy is only needed for the host-side rank computation.
-    import numpy as _np
-except ImportError:  # pragma: no cover - numpy is a hard dependency of torch
-    _np = None
+# Flat id count above which the sort path runs instead of the per-expert scan.
+_RANK_SORT_MIN = 4096
+# Tile cap of the scan path's chunk (a power of two no smaller than the id
+# count it is chosen for, so the scan always walks a single chunk).
+_SCAN_BLOCK_MAX = 4096
+# Tile of the sort path: one program per chunk, 2 warps.
+_SORT_BLOCK = 128
+_SORT_WARPS = 2
+_SORT_STAGES = 3
+_SCAN_WARPS = 8
 
 
-def _host_ranks(ids, n, num_local_experts, m_max):
-    """Vectorized equivalent of the reference's sequential counting loop.
+@triton.jit
+def _moe_dispatch_scan_kernel(
+    ids_ptr,
+    masked_m_ptr,
+    dst_ptr,
+    n_elements,
+    topk,
+    stride_0,
+    stride_1,
+    m_max,
+    BLOCK: tl.constexpr,
+    E: tl.constexpr,
+):
+    expert = tl.program_id(axis=0)
+    lane = tl.arange(0, BLOCK)
+    # Running count of this expert's hits over the chunks already visited:
+    # the bucket rank base of the current chunk. No atomics — every rank is a
+    # pure function of the input and the program's own chunk history.
+    total = tl.full((), 0, tl.int32)
+    for c in range(tl.cdiv(n_elements, BLOCK)):
+        offs = c * BLOCK + lane
+        # Clamped gather: the tail chunk's out-of-range lanes re-read the last
+        # valid id and are dropped by the masks below, so the load itself
+        # needs no predicate.
+        safe_offs = tl.minimum(offs, n_elements - 1)
+        ids = tl.load(
+            ids_ptr
+            + safe_offs // topk * stride_0
+            + safe_offs % topk * stride_1
+        )
+        hit = (offs < n_elements) & (ids == expert)
+        # Rank of each hit inside expert's bucket = pre-chunk total + prefix.
+        rank = tl.cumsum(hit.to(tl.int32), axis=0)
+        tl.store(dst_ptr + offs, expert * m_max + total + rank - 1, mask=hit)
+        # Program e == 0 owns the padding lanes, so every dst row is written
+        # and a plain torch.empty allocation is enough for the output.
+        tl.store(
+            dst_ptr + offs,
+            0,
+            mask=(offs < n_elements) & (ids < 0) & (expert == 0),
+        )
+        total += tl.sum(hit.to(tl.int32), axis=0)
+    tl.store(masked_m_ptr + expert, total)
 
-    ``ids`` is a NumPy int64 array of length ``n`` with values in
-    ``[-1, num_local_experts)``.  Returns ``(counts, dst)`` where
-    ``counts[e]`` is the number of valid elements routed to expert ``e``
-    and ``dst[i]`` is the reference's ``e * m_max + rank`` (0 for
-    padding).
-    """
-    np = _np
-    valid = ids >= 0
-    v = ids[valid]
-    counts = np.bincount(v, minlength=num_local_experts)[
-        :num_local_experts
-    ].astype(np.int32)
-    # Stable argsort keeps equal expert ids in row-major order, so the
-    # position of each element inside its expert group IS its rank.
-    order = np.argsort(v, kind="stable")
-    excl = np.zeros(num_local_experts, dtype=np.int64)
-    if num_local_experts > 1:
-        excl[1:] = np.cumsum(counts[:-1], dtype=np.int64)
-    ranks = np.empty(v.size, dtype=np.int64)
-    ranks[order] = np.arange(v.size, dtype=np.int64) - excl[v[order]]
-    dst = np.zeros(n, dtype=np.int32)
-    dst[valid] = (v * m_max + ranks).astype(np.int32)
-    return counts, dst
+
+@triton.jit
+def _moe_dispatch_sort_kernel(
+    ids_ptr,
+    masked_m_ptr,
+    dst_ptr,
+    n_elements,
+    topk,
+    stride_0,
+    stride_1,
+    m_max,
+    BLOCK: tl.constexpr,
+    E: tl.constexpr,
+    EPOW2: tl.constexpr,
+):
+    pid = tl.program_id(axis=0)
+    lane = tl.arange(0, BLOCK)
+    offs = pid * BLOCK + lane
+    # Padding (-1) is folded into the sentinel bucket E, which no real expert
+    # maps to, so it sorts to the end and is stored as 0 below.
+    ids = tl.load(
+        ids_ptr + offs // topk * stride_0 + offs % topk * stride_1,
+        mask=offs < n_elements,
+        other=-1,
+    )
+    bucket = tl.where(ids >= 0, ids, E)
+    # Sort the (bucket, lane) pairs: the lane index rides in the low bits so
+    # in-bucket order follows input order, and the sorted lane holds its rank.
+    srt = tl.sort(bucket * BLOCK + lane)
+    pe = srt // BLOCK
+    hist = tl.histogram(bucket, EPOW2)
+    e_range = tl.arange(0, EPOW2)
+    # Per-expert cursor claimed from the global counter in one vectorized
+    # atomic; the sentinel bucket E is excluded so padding never consumes a
+    # real expert's ranks.
+    base = tl.atomic_add(
+        masked_m_ptr + e_range, hist, mask=e_range < E, sem="relaxed"
+    )
+    # Bucket rank = sorted position - this bucket's in-chunk prefix, offset by
+    # the cursor value claimed above (reduction over the block's own history).
+    rank = lane - tl.gather(tl.cumsum(hist, axis=0) - hist - base, pe, 0)
+    pos = pid * BLOCK + srt % BLOCK
+    tl.store(
+        dst_ptr + pos,
+        tl.where(pe < E, pe * m_max + rank, 0),
+        mask=pos < n_elements,
+    )
 
 
 def fused_moe_dispatch_index(topk_ids, num_local_experts, m_max):
@@ -91,82 +134,57 @@ def fused_moe_dispatch_index(topk_ids, num_local_experts, m_max):
     ``topk_ids``: [num_tokens, topk] int32 expert ids (``-1`` = padding);
     ranks are assigned per expert bucket in row-major order.
     """
-    flat = topk_ids.reshape(-1)
-    n = flat.numel()
-    num_local_experts = int(num_local_experts)
-    device = flat.device
-    if n == 0 or num_local_experts == 0:
-        return (
-            torch.zeros(num_local_experts, dtype=torch.int32, device=device),
-            torch.zeros(n, dtype=torch.int32, device=device),
+    n_elements = topk_ids.numel()
+    topk = topk_ids.shape[1]
+    stride_0 = topk_ids.stride(0)
+    stride_1 = topk_ids.stride(1)
+
+    dst = torch.empty((n_elements,), dtype=torch.int32, device=topk_ids.device)
+
+    if n_elements > _RANK_SORT_MIN:
+        # masked_m must start zeroed: it holds the atomic cursors.
+        masked_m = torch.zeros(
+            (num_local_experts,), dtype=torch.int32, device=topk_ids.device
         )
-
-    if _np is not None and flat.is_cpu is False:
-        ids = flat.detach().cpu().numpy().astype(_np.int64)
-        counts, dst = _host_ranks(ids, n, num_local_experts, m_max)
-
-        # One combined buffer so a single H2D copy carries both outputs;
-        # src2dst is returned as a view into it.
-        host = _np.empty(num_local_experts + n, dtype=_np.int32)
-        host[:num_local_experts] = counts
-        host[num_local_experts:] = dst
-        buf = torch.empty(
-            num_local_experts + n, dtype=torch.int32, device=device
+        # Strictly above the expert count so the padding sentinel bucket is
+        # representable and never collides with a real expert.
+        epow2 = 1 << num_local_experts.bit_length()
+        _moe_dispatch_sort_kernel[(triton.cdiv(n_elements, _SORT_BLOCK),)](
+            topk_ids,
+            masked_m,
+            dst,
+            n_elements,
+            topk,
+            stride_0,
+            stride_1,
+            m_max,
+            BLOCK=_SORT_BLOCK,
+            E=num_local_experts,
+            EPOW2=epow2,
+            num_warps=_SORT_WARPS,
+            num_stages=_SORT_STAGES,
         )
-        buf.copy_(torch.from_numpy(host))
-
-        # masked_m as its own tensor via a device-side copy of the counts.
-        masked_m = torch.empty(
-            num_local_experts, dtype=torch.int32, device=device
-        )
-        masked_m.copy_(buf[:num_local_experts])
-        return masked_m, buf[num_local_experts:]
-
-    # Fallback: pure-torch path (numpy unavailable or CPU input).  Same
-    # algorithm via sort + searchsorted; still exact.
-    if flat.is_cpu:
-        ids64 = flat.to(torch.int64)
     else:
-        ids64 = flat.cpu().to(torch.int64)
-    valid = ids64 >= 0
-    v = ids64[valid]
-    counts64 = torch.bincount(v, minlength=num_local_experts)[
-        :num_local_experts
-    ]
-    order = torch.argsort(v, stable=True)
-    excl = torch.zeros(num_local_experts, dtype=torch.int64)
-    if num_local_experts > 1:
-        excl[1:] = torch.cumsum(counts64[:-1], 0)
-    ranks = torch.empty(v.numel(), dtype=torch.int64)
-    ranks[order] = torch.arange(v.numel(), dtype=torch.int64) - excl[v[order]]
-    dst = torch.zeros(n, dtype=torch.int32, device=ids64.device)
-    dst[valid] = (v * m_max + ranks).to(torch.int32)
-    masked_m = counts64.to(torch.int32).to(device)
-    src2dst = dst.to(device)
-    return masked_m, src2dst
-
-
-# ---------------------------------------------------------------------------
-# Registration
-# ---------------------------------------------------------------------------
-# The op registrar resolves ``flaggems_sglang.fused_moe_dispatch_index``
-# with the precedence generic < vendor, reading each module's attribute at
-# collection time. Generic modules are imported before vendor collection
-# runs, so rebinding the attribute on the vendor module here (if one exists
-# for this op) makes the registrar pick up this implementation. Direct
-# attribute assignment keeps the resolved callable identical to the generic
-# implementation above.
-try:  # pragma: no cover - vendor layout dependent
-    import importlib as _importlib
-
-    _vendor_mod = _importlib.import_module(
-        "flaggems_sglang.runtime.backend._ascend.ops."
-        "fused_moe_dispatch_index"
-    )
-    _vendor_mod.fused_moe_dispatch_index = fused_moe_dispatch_index
-    del _vendor_mod
-except ImportError:
-    pass
+        # masked_m is written outright by the scan kernels, so it needs no
+        # pre-zeroing.
+        masked_m = torch.empty(
+            (num_local_experts,), dtype=torch.int32, device=topk_ids.device
+        )
+        block = min(_SCAN_BLOCK_MAX, 1 << (n_elements - 1).bit_length())
+        _moe_dispatch_scan_kernel[(num_local_experts,)](
+            topk_ids,
+            masked_m,
+            dst,
+            n_elements,
+            topk,
+            stride_0,
+            stride_1,
+            m_max,
+            BLOCK=block,
+            E=num_local_experts,
+            num_warps=_SCAN_WARPS,
+        )
+    return masked_m, dst
 
 
 __all__ = ["fused_moe_dispatch_index"]
