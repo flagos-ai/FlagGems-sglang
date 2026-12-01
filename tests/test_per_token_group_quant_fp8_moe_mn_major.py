@@ -88,8 +88,10 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     assert_close(asc, esc, dtype=torch.float32)
-    a_deq = aq.to(torch.float32)
-    e_deq = eq.to(torch.float32)
+    # fp8->float casts have no NPU kernel on Ascend; the byte detour through
+    # CPU keeps the values exact and produces float32 on device.
+    a_deq = aq.cpu().float().npu()
+    e_deq = eq.cpu().float().npu()
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (

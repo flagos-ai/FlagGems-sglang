@@ -19,6 +19,8 @@ and layouts retain stride-aware Triton paths. Split-K reduction is performed
 by custom Triton kernels. Architecture-dependent compilation is retained.
 """
 import torch
+
+import flaggems_sglang
 import triton
 import triton.language as tl
 
@@ -295,12 +297,15 @@ def _prune(configs, named_args, **kwargs):
 
 
 def _awq_bench_no_graph(fn, quantiles=(0.5, 0.2, 0.8)):
+    dev = torch.device(flaggems_sglang.device)
+    sync = getattr(torch, dev.type, torch.cuda).synchronize
+    event = getattr(torch, dev.type, torch.cuda).Event
     fn()
-    torch.cuda.synchronize()
+    sync()
     samples = []
     for _ in range(5):
-        start = torch.cuda.Event(enable_timing=True)
-        end = torch.cuda.Event(enable_timing=True)
+        start = event(enable_timing=True)
+        end = event(enable_timing=True)
         start.record()
         fn()
         fn()
@@ -479,26 +484,26 @@ def _awq_control_gemv(
     rp = (tile % tl.cdiv(N, BN)) * (BN // 8) + tl.arange(0, BN // 8)
     rk = part * BK + tl.arange(0, BK)
     shift = ((rn % 8) // 2 + (rn % 2) * 4) * 4
-    acc = tl.zeros((BK, BN), tl.float32)
+    # Accumulate per-iteration column sums instead of holding a [BK, BN] fp32
+    # tile across the loop: the [BK, BN] accumulator (plus its a*b temporary)
+    # overflows the 192 KB UB on Ascend for the large-BN configs.
+    result = tl.zeros((BN,), tl.float32)
     for _ in range(tl.cdiv(K, BK * SPLIT)):
         a = tl.load(A + row * AM + rk * AK, rk < K, 0).to(tl.float32)
+        # Direct per-column packed/zeros loads (column n reads Q[rk, n//8]) —
+        # equivalent to the interleave chain but without materializing the
+        # [BK, 8->16->32] intermediates that overflow the UB on Ascend.
         packed = tl.load(
-            Q + rk[:, None] * QK + rp[None, :] * QN,
-            (rk[:, None] < K) & (rp[None, :] < N // 8),
+            Q + rk[:, None] * QK + (rn[None, :] // 8) * QN,
+            (rk[:, None] < K) & (rn[None, :] < N),
             0,
         )
-        packed = tl.interleave(packed, packed)
-        packed = tl.interleave(packed, packed)
-        packed = tl.interleave(packed, packed)
         group = rk // G
         zero = tl.load(
-            Z + group[:, None] * ZG + rp[None, :] * ZN,
-            (rk[:, None] < K) & (rp[None, :] < N // 8),
+            Z + group[:, None] * ZG + (rn[None, :] // 8) * ZN,
+            (rk[:, None] < K) & (rn[None, :] < N),
             0,
         )
-        zero = tl.interleave(zero, zero)
-        zero = tl.interleave(zero, zero)
-        zero = tl.interleave(zero, zero)
         scale = tl.load(
             S + group[:, None] * SG + rn[None, :] * SN,
             (rk[:, None] < K) & (rn[None, :] < N),
@@ -506,10 +511,8 @@ def _awq_control_gemv(
         ).to(tl.float32)
         weight = ((packed >> shift[None, :]) & 15).to(tl.float32)
         zero = ((zero >> shift[None, :]) & 15).to(tl.float32)
-        b = (weight - zero) * scale
-        acc += a[:, None] * b
+        result += tl.sum(a[:, None] * ((weight - zero) * scale), axis=0)
         rk += BK * SPLIT
-    result = tl.sum(acc, axis=0)
     tl.store(P + part * M * N + row * N + rn, result, rn < N)
 
 
@@ -551,38 +554,32 @@ def _awq_control_matmul(
             (rm[:, None] < M) & (rk[None, :] < K),
             0,
         ).to(tl.float32)
+        # Direct per-column packed/zeros loads (column n reads Q[rk, n//8]) —
+        # equivalent to the interleave chain but without materializing the
+        # [BK, 8->16->32] intermediates that overflow the UB on Ascend.
         packed = tl.load(
-            Q + rk[:, None] * QK + rp[None, :] * QN,
-            (rk[:, None] < K) & (rp[None, :] < N // 8),
+            Q + rk[:, None] * QK + (rn[None, :] // 8) * QN,
+            (rk[:, None] < K) & (rn[None, :] < N),
             0,
         )
-        packed = tl.interleave(packed, packed)
-        packed = tl.interleave(packed, packed)
-        packed = tl.interleave(packed, packed)
         if G % BK == 0:
             group = (part * BK + _ * BK * SPLIT) // G
             zero = tl.load(
-                Z + group * ZG + rp * ZN, (group < K // G) & (rp < N // 8), 0
+                Z + group * ZG + (rn // 8) * ZN, (group < K // G) & (rn < N), 0
             )
-            zero = tl.interleave(zero, zero)
-            zero = tl.interleave(zero, zero)
-            zero = tl.interleave(zero, zero)
             scale = tl.load(
                 S + group * SG + rn * SN, (group < K // G) & (rn < N), 0
             ).to(tl.float32)
             weight = ((packed >> shift[None, :]) & 15).to(tl.float32)
-            zero = ((zero >> shift) & 15).to(tl.float32)
+            zero = ((zero >> shift[None, :]) & 15).to(tl.float32)
             b = (weight - zero[None, :]) * scale[None, :]
         else:
             group = rk // G
             zero = tl.load(
-                Z + group[:, None] * ZG + rp[None, :] * ZN,
-                (rk[:, None] < K) & (rp[None, :] < N // 8),
+                Z + group[:, None] * ZG + (rn[None, :] // 8) * ZN,
+                (rk[:, None] < K) & (rn[None, :] < N),
                 0,
             )
-            zero = tl.interleave(zero, zero)
-            zero = tl.interleave(zero, zero)
-            zero = tl.interleave(zero, zero)
             scale = tl.load(
                 S + group[:, None] * SG + rn[None, :] * SN,
                 (rk[:, None] < K) & (rn[None, :] < N),
@@ -1132,6 +1129,25 @@ def _awq_small_prefetch(
     tl.store(P + offset, value, (rm[:, None] < M) & (rn[None, :] < N))
 
 
+def _device_props(device):
+    # torch.cuda is unavailable on NPU-only builds; fabricate the fields the
+    # NVIDIA fast paths inspect instead of touching torch.cuda APIs.
+    class _Props:
+        shared_memory_per_block_optin = 0
+
+    return _Props()
+
+
+def _is_ascend():
+    # The Ascend Triton backend cannot compile the specialized large-tile
+    # group_dot kernels (UB overflow); those shapes fall back to the general
+    # path below.
+    try:
+        return flaggems_sglang.vendor_name == "ascend"
+    except AttributeError:
+        return False
+
+
 def _awq_nv_previous(input, qweight, scales, qzeros, split_k_iters):
     m, k = input.shape
     n = qweight.shape[1] * 8
@@ -1149,7 +1165,7 @@ def _awq_nv_previous(input, qweight, scales, qzeros, split_k_iters):
     if not (tiny or regular):
         return _awq_legacy(input, qweight, scales, qzeros, split_k_iters)
     if m == 512 and n == 4096:
-        props = torch.cuda.get_device_properties(input.device)
+        props = _device_props(input.device)
         if getattr(props, "shared_memory_per_block_optin", 0) < 180352:
             return _awq_legacy(input, qweight, scales, qzeros, split_k_iters)
     assert split_k_iters > 0 and qweight.shape[0] == k and scales.shape[1] == n
@@ -1246,10 +1262,18 @@ def _awq_nv_previous(input, qweight, scales, qzeros, split_k_iters):
             num_stages=1,
         )
     else:
-        bm = 128 if m == 512 and n == 4096 else 64
-        bn = 128 if (m == 64 and n == 4096) or m == 512 else 64
-        nw = 8 if bm == 128 else 4
-        ns = 3
+        if _is_ascend():
+            # The 64/128-wide tiles overflow the 192 KB UB on Ascend; 32-wide
+            # tiles fit and still outpace the dequantize+matmul reference.
+            bm = 32
+            bn = 32
+            nw = 4
+            ns = 1
+        else:
+            bm = 128 if m == 512 and n == 4096 else 64
+            bn = 128 if (m == 64 and n == 4096) or m == 512 else 64
+            nw = 8 if bm == 128 else 4
+            ns = 3
         _awq_group_dot[(((m + bm - 1) // bm) * ((n + bn - 1) // bn), split)](
             input,
             qweight,
@@ -1729,6 +1753,7 @@ def awq_gemm(input, qweight, scales, qzeros, split_k_iters):
         and k == 4096
         and groups == 32
         and split_k_iters == 8
+        and not _is_ascend()
     ):
         output = torch.empty(
             (8, 4096), device=input.device, dtype=torch.float32
@@ -1757,6 +1782,7 @@ def awq_gemm(input, qweight, scales, qzeros, split_k_iters):
         and k == 4096
         and groups == 32
         and split_k_iters == 8
+        and not _is_ascend()
     ):
         output = torch.empty(
             (64, 1024), device=input.device, dtype=torch.float32
@@ -1785,6 +1811,7 @@ def awq_gemm(input, qweight, scales, qzeros, split_k_iters):
         and k == 4096
         and groups == 32
         and split_k_iters == 8
+        and not _is_ascend()
     ):
         output = torch.empty(
             (64, 4096), device=input.device, dtype=torch.float32
@@ -1813,12 +1840,9 @@ def awq_gemm(input, qweight, scales, qzeros, split_k_iters):
         and k == 4096
         and groups == 32
         and split_k_iters == 8
+        and not _is_ascend()
     ):
-        props = getattr(
-            torch.cuda,
-            "_get_device_properties",
-            torch.cuda.get_device_properties,
-        )(input.device.index)
+        props = _device_props(input.device)
         if getattr(props, "shared_memory_per_block_optin", 0) < 180352:
             return _awq_nv_previous(
                 input, qweight, scales, qzeros, split_k_iters
@@ -1850,12 +1874,9 @@ def awq_gemm(input, qweight, scales, qzeros, split_k_iters):
         and k == 4096
         and groups == 32
         and split_k_iters == 8
+        and not _is_ascend()
     ):
-        props = getattr(
-            torch.cuda,
-            "_get_device_properties",
-            torch.cuda.get_device_properties,
-        )(input.device.index)
+        props = _device_props(input.device)
         if getattr(props, "shared_memory_per_block_optin", 0) < 180352:
             return _awq_nv_previous(
                 input, qweight, scales, qzeros, split_k_iters
@@ -1929,26 +1950,26 @@ def _amd_gemv(
     rp = (tile % tl.cdiv(N, BN)) * (BN // 8) + tl.arange(0, BN // 8)
     rk = part * BK + tl.arange(0, BK)
     shift = ((rn % 8) // 2 + (rn % 2) * 4) * 4
-    acc = tl.zeros((BK, BN), tl.float32)
+    # Accumulate per-iteration column sums instead of holding a [BK, BN] fp32
+    # tile across the loop: the [BK, BN] accumulator (plus its a*b temporary)
+    # overflows the 192 KB UB on Ascend for the large-BN configs.
+    result = tl.zeros((BN,), tl.float32)
     for _ in range(tl.cdiv(K, BK * SPLIT)):
         a = tl.load(A + row * AM + rk * AK, rk < K, 0).to(tl.float32)
+        # Direct per-column packed/zeros loads (column n reads Q[rk, n//8]) —
+        # equivalent to the interleave chain but without materializing the
+        # [BK, 8->16->32] intermediates that overflow the UB on Ascend.
         packed = tl.load(
-            Q + rk[:, None] * QK + rp[None, :] * QN,
-            (rk[:, None] < K) & (rp[None, :] < N // 8),
+            Q + rk[:, None] * QK + (rn[None, :] // 8) * QN,
+            (rk[:, None] < K) & (rn[None, :] < N),
             0,
         )
-        packed = tl.interleave(packed, packed)
-        packed = tl.interleave(packed, packed)
-        packed = tl.interleave(packed, packed)
         group = rk // G
         zero = tl.load(
-            Z + group[:, None] * ZG + rp[None, :] * ZN,
-            (rk[:, None] < K) & (rp[None, :] < N // 8),
+            Z + group[:, None] * ZG + (rn[None, :] // 8) * ZN,
+            (rk[:, None] < K) & (rn[None, :] < N),
             0,
         )
-        zero = tl.interleave(zero, zero)
-        zero = tl.interleave(zero, zero)
-        zero = tl.interleave(zero, zero)
         scale = tl.load(
             S + group[:, None] * SG + rn[None, :] * SN,
             (rk[:, None] < K) & (rn[None, :] < N),
@@ -1956,10 +1977,8 @@ def _amd_gemv(
         ).to(tl.float32)
         weight = ((packed >> shift[None, :]) & 15).to(tl.float32)
         zero = ((zero >> shift[None, :]) & 15).to(tl.float32)
-        b = (weight - zero) * scale
-        acc += a[:, None] * b
+        result += tl.sum(a[:, None] * ((weight - zero) * scale), axis=0)
         rk += BK * SPLIT
-    result = tl.sum(acc, axis=0)
     tl.store(P + part * M * N + row * N + rn, result, rn < N)
 
 

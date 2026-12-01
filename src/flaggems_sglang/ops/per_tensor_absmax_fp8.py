@@ -17,6 +17,15 @@ import triton
 import triton.language as tl
 
 
+def _running_on_ascend():
+    try:
+        import torch_npu  # noqa: F401
+
+        return torch.npu.is_available() if hasattr(torch, "npu") else False
+    except ImportError:
+        return False
+
+
 @triton.jit
 def _stride_native1k(
     X, Output, N: tl.constexpr, S: tl.constexpr, CACHE: tl.constexpr
@@ -579,8 +588,15 @@ def _layout(input, output_s):
 
 def per_tensor_absmax_fp8(input, output_s):
     n = input.numel()
+    # _vector8192_1861/_vector128_1847 use CUDA PTX inline asm and fail to
+    # compile on Ascend; route those shapes to the portable kernels below.
+    cuda_vector = not torch.version.hip and not _running_on_ascend()
+    # The kernels internally reinterpret Output as an int32 pointer; on Ascend
+    # the in-kernel pointer recast of a float32 tensor fails, so hand them an
+    # already-reinterpreted int32 pointer (a no-op cast in-kernel).
+    out_i32 = triton.reinterpret(output_s, tl.int32)
     if (
-        torch.version.hip is None
+        cuda_vector
         and input.dtype != torch.float32
         and (8388608 < n <= 16777216)
         and (n % 8192 == 0)
@@ -592,7 +608,7 @@ def per_tensor_absmax_fp8(input, output_s):
         )
         return output_s
     if (
-        torch.version.hip is None
+        cuda_vector
         and input.dtype == torch.float16
         and (n > 67108864)
         and (n % 4096 == 0)
@@ -612,7 +628,7 @@ def per_tensor_absmax_fp8(input, output_s):
     ):
         _scalar_tail1436.run(
             input,
-            output_s,
+            out_i32,
             n,
             grid=((n + 4095) // 4096,),
             num_warps=32,
@@ -673,7 +689,7 @@ def per_tensor_absmax_fp8(input, output_s):
             ):
                 _native4k_scalar.run(
                     input,
-                    output_s,
+                    out_i32,
                     grid=(n // 4096,),
                     num_warps=32 if input.dtype == torch.float32 else 16,
                     warmup=False,
@@ -681,7 +697,7 @@ def per_tensor_absmax_fp8(input, output_s):
             else:
                 _native4k.run(
                     input,
-                    output_s,
+                    out_i32,
                     grid=(n // 4096,),
                     num_warps=16 if n <= 8388608 else 8,
                     warmup=False,
@@ -692,7 +708,7 @@ def per_tensor_absmax_fp8(input, output_s):
             if n > 8388608 and n <= 67108864 and (input.data_ptr() % 16 == 0):
                 _scalar_tail1436.run(
                     input,
-                    output_s,
+                    out_i32,
                     n,
                     grid=((n + 4095) // 4096,),
                     num_warps=16,
@@ -701,7 +717,7 @@ def per_tensor_absmax_fp8(input, output_s):
             else:
                 _native4k_tail.run(
                     input,
-                    output_s,
+                    out_i32,
                     n,
                     grid=((n + 4095) // 4096,),
                     num_warps=16 if n <= 8388608 else 8,
@@ -709,7 +725,7 @@ def per_tensor_absmax_fp8(input, output_s):
                 )
         else:
             p = min((n + 4095) // 4096, 512)
-            _contiguous.run(input, output_s, n, grid=(p,), warmup=False)
+            _contiguous.run(input, out_i32, n, grid=(p,), warmup=False)
     else:
         return _layout(input, output_s)
     return output_s

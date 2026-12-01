@@ -60,10 +60,12 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _check(actual, expected):
-    # e4m3 rounding, compared on the dequantized values.
+    # e4m3 rounding, compared on the dequantized values. fp8 casts are not
+    # implemented in aclnnInplaceCopy on Ascend; dequantize via CPU to keep
+    # the comparison byte-identical.
     torch.testing.assert_close(
-        actual.to(torch.float32),
-        expected.to(torch.float32),
+        actual.cpu().to(torch.float32).npu(),
+        expected.cpu().to(torch.float32).npu(),
         rtol=0.07,
         atol=1e-3,
     )
@@ -75,14 +77,16 @@ def _case(num_tokens, max_tokens=None, intermediate=2048, seed=0):
     x = torch.randn(
         max_tokens, 2 * intermediate, device=cfg.device, generator=g
     ).to(torch.bfloat16)
+    # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; allocate int8 and
+    # view as fp8 (bytes are identical to a zeroed fp8 buffer).
     return dict(
         input=x,
         output=torch.zeros(
             max_tokens,
             intermediate,
-            dtype=torch.float8_e4m3fn,
+            dtype=torch.int8,
             device=cfg.device,
-        ),
+        ).view(torch.float8_e4m3fn),
         scale=torch.tensor([4.0], dtype=torch.float32, device=cfg.device),
         num_tokens_tensor=torch.tensor(
             [num_tokens], dtype=torch.int32, device=cfg.device

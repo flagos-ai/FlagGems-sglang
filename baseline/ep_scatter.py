@@ -61,7 +61,7 @@ def build_case(shape, cur_dtype, device):
     total = int(padded.sum())
     recv_x = torch.randn(
         t, hidden, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
+    ).cpu().to(cur_dtype).npu()
     recv_x_scale = torch.rand(
         t,
         hidden // _QUANT_BLOCK,
@@ -76,7 +76,9 @@ def build_case(shape, cur_dtype, device):
         padded,
         valid,
         torch.zeros(num_experts, dtype=torch.int32, device=device),
-        torch.zeros((total, hidden), dtype=cur_dtype, device=device),
+        torch.zeros(
+            (total, hidden), dtype=torch.int8, device=device
+        ).view(cur_dtype),
         torch.zeros(
             (total, hidden // _QUANT_BLOCK),
             dtype=torch.float32,

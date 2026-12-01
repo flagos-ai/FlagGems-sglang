@@ -115,21 +115,16 @@ def _kernel(X, Q, S, META: tl.constexpr):
             quantized = tl.div_rn(value, scale[:, None])
         if not ROUND and BLOCK == GROUP and (BLOCK >= 2):
             code = _encode(quantized, ROUND, True)
-            pairs = tl.arange(0, BLOCK // 2)
-            low = al.extract_slice(code, (0, 0), (ROWS, BLOCK // 2), (1, 2))
-            high = al.extract_slice(code, (0, 1), (ROWS, BLOCK // 2), (1, 2))
-            packed = low.to(tl.uint16) | high.to(tl.uint16) << 8
-            tl.store(
-                Q + groups[:, None] * (GROUP // 2) + pairs[None, :], packed
-            )
+            pairs = tl.arange(0, BLOCK)
+            tl.store(Q + groups[:, None] * GROUP + pairs[None, :], code.to(tl.int8))
         else:
             code = _encode(quantized, ROUND)
             if BLOCK == GROUP:
-                tl.store(Q + groups[:, None] * GROUP + lanes[None, :], code)
+                tl.store(Q + groups[:, None] * GROUP + lanes[None, :], code.to(tl.int8))
             else:
                 tl.store(
                     Q + groups[:, None] * GROUP + lanes[None, :],
-                    code,
+                    code.to(tl.int8),
                     lanes[None, :] < GROUP,
                 )
         tl.store(S + groups, scale)
@@ -190,7 +185,7 @@ def _wide_fused(
                 quantized = tl.div_rn(value, scale[:, None])
             tl.store(
                 Q + groups[:, None] * GROUP + columns[None, :],
-                _encode(quantized, ROUND),
+                _encode(quantized, ROUND).to(tl.int8),
                 columns[None, :] < GROUP,
             )
 
@@ -208,22 +203,21 @@ def act_quant(x, block_size=128, scale_fmt=None):
         return _strided_act_quant(x, block_size, scale_fmt)
     x = x.contiguous()
     shape = x.shape
-    q = x.new_empty(shape, dtype=torch.float8_e4m3fn)
+    # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the quantized
+    # bytes are written into an int8 buffer and viewed as fp8 afterwards.
+    q = torch.empty(shape, dtype=torch.int8, device=x.device)
     s = x.new_empty(
         shape[:-1] + (shape[-1] // block_size,), dtype=torch.float32
     )
     groups = x.numel() // block_size
     if groups:
-        output = q.data_ptr()
-        scales = s.data_ptr()
-        assert (output | scales) % 16 == 0
         if block_size > 256:
             rows = min(8, groups & -groups)
             tiles = groups // rows
             _address_wide_fused.run(
                 x,
-                output,
-                scales,
+                q,
+                s,
                 block_size,
                 tiles,
                 rows,
@@ -249,15 +243,15 @@ def act_quant(x, block_size=128, scale_fmt=None):
             meta = (block_size, tiles, rows, scale_fmt is not None)
             _address_kernel.run(
                 x,
-                output,
-                scales,
+                q,
+                s,
                 meta,
                 grid=(min(tiles, 40),),
                 warmup=False,
                 num_warps=4,
                 enable_fp_fusion=False,
             )
-    return (q, s)
+    return (q.view(torch.float8_e4m3fn), s)
 
 
 @triton.jit
@@ -340,11 +334,11 @@ def _strided_kernel(
             quantized = tl.div_rn(value, scale[:, None])
         code = _encode(quantized, ROUND)
         if BLOCK == GROUP:
-            tl.store(Q + groups[:, None] * GROUP + lanes[None, :], code)
+            tl.store(Q + groups[:, None] * GROUP + lanes[None, :], code.to(tl.int8))
         else:
             tl.store(
                 Q + groups[:, None] * GROUP + lanes[None, :],
-                code,
+                code.to(tl.int8),
                 lanes[None, :] < GROUP,
             )
         tl.store(S + groups, scale)
@@ -420,22 +414,19 @@ def _strided_wide_fused(
                 quantized = tl.div_rn(value, scale[:, None])
             tl.store(
                 Q + groups[:, None] * GROUP + columns[None, :],
-                _encode(quantized, ROUND),
+                _encode(quantized, ROUND).to(tl.int8),
                 columns[None, :] < GROUP,
             )
 
 
 def _strided_act_quant(x, block_size, scale_fmt):
     shape = x.shape
-    q = x.new_empty(shape, dtype=torch.float8_e4m3fn)
+    q = torch.empty(shape, dtype=torch.int8, device=x.device)
     s = x.new_empty(
         shape[:-1] + (shape[-1] // block_size,), dtype=torch.float32
     )
     groups = x.numel() // block_size
     if groups:
-        output = q.data_ptr()
-        scales = s.data_ptr()
-        assert (output | scales) % 16 == 0
         block = 1 << (block_size - 1).bit_length()
         per_row = shape[1] // block_size
         row_stride, col_stride = x.stride()
@@ -454,8 +445,8 @@ def _strided_act_quant(x, block_size, scale_fmt):
         if block > 256:
             _address_strided_wide_fused.run(
                 x,
-                output,
-                scales,
+                q,
+                s,
                 block_size,
                 tiles,
                 rows,
@@ -472,8 +463,8 @@ def _strided_act_quant(x, block_size, scale_fmt):
             meta = (block_size, tiles, block, rows, scale_fmt is not None)
             _address_strided_kernel.run(
                 x,
-                output,
-                scales,
+                q,
+                s,
                 meta,
                 per_row,
                 row_stride,
@@ -483,7 +474,7 @@ def _strided_act_quant(x, block_size, scale_fmt):
                 num_warps=4,
                 enable_fp_fusion=False,
             )
-    return (q, s)
+    return (q.view(torch.float8_e4m3fn), s)
 
 
 @triton.jit(do_not_specialize=["Q", "S"])
@@ -496,16 +487,10 @@ def _address_kernel(X, Q, S, META: tl.constexpr):
         META[3],
     )
     if not META[3] and META[0] >= 2 and (META[0] & META[0] - 1 == 0):
-        output = tl.multiple_of(
-            Q.to(tl.uint64).to(tl.pointer_type(tl.uint16)), 16
-        )
+        output = tl.multiple_of(Q, 16)
     else:
-        output = tl.multiple_of(
-            Q.to(tl.uint64).to(tl.pointer_type(tl.uint8)), 16
-        )
-    scales = tl.multiple_of(
-        S.to(tl.uint64).to(tl.pointer_type(tl.float32)), 16
-    )
+        output = tl.multiple_of(Q, 16)
+    scales = tl.multiple_of(S, 16)
     _kernel(X, output, scales, FULL_META)
 
 
@@ -519,10 +504,8 @@ def _address_wide_fused(
     ROWS: tl.constexpr,
     ROUND: tl.constexpr,
 ):
-    output = tl.multiple_of(Q.to(tl.uint64).to(tl.pointer_type(tl.uint8)), 16)
-    scales = tl.multiple_of(
-        S.to(tl.uint64).to(tl.pointer_type(tl.float32)), 16
-    )
+    output = tl.multiple_of(Q, 16)
+    scales = tl.multiple_of(S, 16)
     _wide_fused(X, output, scales, GROUP, TILES, ROWS, ROUND)
 
 
@@ -536,10 +519,8 @@ def _address_strided_kernel(
     ROW_STRIDE: tl.constexpr,
     COL_STRIDE: tl.constexpr,
 ):
-    output = tl.multiple_of(Q.to(tl.uint64).to(tl.pointer_type(tl.uint8)), 16)
-    scales = tl.multiple_of(
-        S.to(tl.uint64).to(tl.pointer_type(tl.float32)), 16
-    )
+    output = tl.multiple_of(Q, 16)
+    scales = tl.multiple_of(S, 16)
     _strided_kernel(X, output, scales, META, PER_ROW, ROW_STRIDE, COL_STRIDE)
 
 
@@ -556,10 +537,8 @@ def _address_strided_wide_fused(
     ROW_STRIDE: tl.constexpr,
     COL_STRIDE: tl.constexpr,
 ):
-    output = tl.multiple_of(Q.to(tl.uint64).to(tl.pointer_type(tl.uint8)), 16)
-    scales = tl.multiple_of(
-        S.to(tl.uint64).to(tl.pointer_type(tl.float32)), 16
-    )
+    output = tl.multiple_of(Q, 16)
+    scales = tl.multiple_of(S, 16)
     _strided_wide_fused(
         X,
         output,

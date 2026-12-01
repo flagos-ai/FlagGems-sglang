@@ -45,7 +45,7 @@ def _input_fn(shape, cur_dtype, device):
         3.0,
         dtype=torch.float32,
         device=device,
-    ).to(torch.float8_e4m3fn)
+    ).cpu().to(torch.float8_e4m3fn).npu()
     yield dict(
         q_fp8_pad=q_fp8_pad,
         q_nope=_t(tokens, heads, _K).contiguous(),

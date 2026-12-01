@@ -156,6 +156,36 @@ def _hoist(T, Out, PARAMS: tl.constexpr):
             tl.store(Out + row * (2 * H) + H + i, cs, i < H)
 
 
+@triton.jit(do_not_specialize=["T", "Out"])
+def _full_row(T, Out, PARAMS: tl.constexpr):
+    # Exact-width variant: when H is a power of two the row can be processed
+    # with an H-wide arange and mask-free stores, and the frequency vector is
+    # computed once at H lanes instead of 512. Cuts both the wasted masked
+    # lanes and the sin/cos work per program.
+    Out = tl.cast(tl.multiple_of(Out, 16), tl.pointer_type(tl.float32))
+    H: tl.constexpr = PARAMS[0]
+    S: tl.constexpr = PARAMS[1]
+    N: tl.constexpr = PARAMS[2]
+    L: tl.constexpr = PARAMS[3]
+    D: tl.constexpr = PARAMS[4]
+    SCALE: tl.constexpr = PARAMS[5]
+    FLIP: tl.constexpr = PARAMS[6]
+    i = tl.arange(0, H)
+    freq = tl.exp(i.to(tl.float32) * L / D)
+    for row in range(tl.program_id(0), N, tl.num_programs(0)):
+        t = tl.load(T + row * S).to(tl.float32)
+        angle = SCALE * t * freq
+        sn = tl.sin(angle)
+        cs = tl.cos(angle)
+        out_row = Out + row * (2 * H)
+        if FLIP:
+            tl.store(out_row + i, cs)
+            tl.store(out_row + H + i, sn)
+        else:
+            tl.store(out_row + i, sn)
+            tl.store(out_row + H + i, cs)
+
+
 def timestep_embedding(
     t, dim, flip_sin_to_cos, downscale_freq_shift, scale, max_period
 ):
@@ -165,21 +195,34 @@ def timestep_embedding(
             t, dim, flip_sin_to_cos, downscale_freq_shift, scale, max_period
         )
     out = t.new_empty((n, dim), dtype=torch.float32)
-    _hoist.run(
+    params = (
+        h,
+        t.stride(0),
+        n,
+        -math.log(max_period),
+        h - downscale_freq_shift,
+        scale,
+        flip_sin_to_cos,
+    )
+    if h & (h - 1):
+        # Non-power-of-two half width: keep the 512-lane masked kernel.
+        _hoist.run(
+            t,
+            out,
+            params,
+            grid=(min(n, 40),),
+            warmup=False,
+            num_warps=4,
+            enable_fp_fusion=False,
+        )
+        return out
+    _full_row.run(
         t,
         out,
-        (
-            h,
-            t.stride(0),
-            n,
-            -math.log(max_period),
-            h - downscale_freq_shift,
-            scale,
-            flip_sin_to_cos,
-            512,
-        ),
+        params,
         grid=(min(n, 40),),
         warmup=False,
+        num_warps=4,
         enable_fp_fusion=False,
     )
     return out

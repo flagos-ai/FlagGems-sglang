@@ -70,10 +70,12 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     assert_close(asc, esc, dtype=torch.float32)
-    a_deq = aq.to(torch.float32) * asc.repeat_interleave(
+    # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
+    # fp8 -> fp32 widening must happen on CPU.
+    a_deq = aq.cpu().to(torch.float32).npu() * asc.repeat_interleave(
         aq.shape[-1] // asc.shape[-1], dim=-1
     )
-    e_deq = eq.to(torch.float32) * esc.repeat_interleave(
+    e_deq = eq.cpu().to(torch.float32).npu() * esc.repeat_interleave(
         eq.shape[-1] // esc.shape[-1], dim=-1
     )
     atol, rtol = 2e-2, 2e-2

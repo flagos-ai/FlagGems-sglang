@@ -182,9 +182,10 @@ def _encode_narrow(v):
     rounded = (absolute + magic).to(tl.int32, bitcast=True).to(tl.int16)
     sign = (raw >> 24 & 128).to(tl.int16)
     code = (rounded & 127) - sign
-    return al.cast(code, tl.int8, overflow_mode="saturate").to(
-        tl.uint8, bitcast=True
-    )
+    # al.cast(..., overflow_mode="saturate") emits an annotation.mark op whose
+    # MLIR bytecode bishengir-opt cannot parse on this toolchain; a manual
+    # clamp produces the same saturating int16 -> int8 conversion.
+    return tl.minimum(tl.maximum(code, -128), 127).to(tl.uint8)
 
 
 @triton.jit

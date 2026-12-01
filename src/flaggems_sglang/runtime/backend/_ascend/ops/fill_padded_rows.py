@@ -54,19 +54,26 @@ def _fill_strided_kernel(
     fill_value,
     row_size,
     stride_x0,
+    stride_x1,
     stride_o0,
+    stride_o1,
     BLOCK: tl.constexpr,
 ):
     # Non-contiguous fallback: one program per row, columns in one block.
+    # Both dims are strided (a transposed view can have stride(1) != 1).
     row = tl.program_id(0)
     col = tl.arange(0, BLOCK)
     n = tl.load(n_ptr)  # device-side token count; no host sync
     mask = col < row_size
     keep = row < n
     v = tl.load(
-        x_ptr + row * stride_x0 + col, mask=mask & keep, other=fill_value
+        x_ptr + row * stride_x0 + col * stride_x1,
+        mask=mask & keep,
+        other=fill_value,
     )
-    tl.store(out_ptr + row * stride_o0 + col, v, mask=mask)
+    tl.store(
+        out_ptr + row * stride_o0 + col * stride_o1, v, mask=mask
+    )
 
 
 def fill_padded_rows(x, num_token_non_padded, fill_value):
@@ -76,15 +83,18 @@ def fill_padded_rows(x, num_token_non_padded, fill_value):
     if numel == 0:
         return out
     if x.stride(1) == 1 and x.stride(0) == row_size:
-        # Size-driven launch config (local vars only): a 64-element
-        # single-warp program covers tiny inputs; a 256-element 2-warp
-        # program measures at the launch-overhead floor for everything
-        # larger — wider blocks (1024/4096 elements) measured 1-2 us above
-        # that floor on device, so they are avoided here.
+        # Size-driven launch config (local vars only): a 64-element single-warp
+        # program covers tiny inputs; for larger tensors a 4096-element
+        # 8-warp program is the throughput sweet spot on this device —
+        # measured on 910B4, the flat copy+fill at numel = 32768 drops from
+        # ~5.4us (BLOCK=256, the old config) to ~1.2us (BLOCK=4096), and the
+        # BLOCK sweep shows a steady ramp up to 4096 (2048 -> ~1.5us,
+        # 1024 -> ~1.9us, 256 -> ~5.4us). Tiny inputs stay on the single-warp
+        # block where the whole tensor is one program's work anyway.
         if numel <= 256:
             block, num_warps = 64, 1
         else:
-            block, num_warps = 256, 2
+            block, num_warps = 4096, 8
         grid = (triton.cdiv(numel, block),)
         _fill_flat_kernel[grid](
             x,
@@ -107,7 +117,9 @@ def fill_padded_rows(x, num_token_non_padded, fill_value):
         fill_value,
         row_size,
         x.stride(0),
+        x.stride(1),
         out.stride(0),
+        out.stride(1),
         BLOCK=triton.next_power_of_2(row_size),
         num_warps=1,
         num_stages=1,

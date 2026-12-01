@@ -70,6 +70,8 @@ def _case(
         )
         rtol, atol = 0.15, 0.1
     else:
+        # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
+        # narrow cast runs on CPU and the bytes move back intact.
         a = torch.clamp(
             0.1
             * torch.randn(
@@ -81,7 +83,7 @@ def _case(
             ),
             -0.3,
             0.3,
-        ).to(in_dtype)
+        ).cpu().to(in_dtype).npu()
         b = torch.clamp(
             0.1
             * torch.randn(
@@ -93,7 +95,7 @@ def _case(
             ),
             -0.3,
             0.3,
-        ).to(in_dtype)
+        ).cpu().to(in_dtype).npu()
         rtol, atol = 0.25, 0.15
     if scale_range is None:
         scale_min, scale_width = 0.1, 0.05
@@ -172,9 +174,10 @@ def test_triton_scaled_mm(case_idx):
 
     expected = get_reference("triton_scaled_mm")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.triton_scaled_mm import triton_scaled_mm
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    triton_scaled_mm = flaggems_sglang.get_op("triton_scaled_mm")
+    if triton_scaled_mm is None:
         pytest.skip("quantization/triton_scaled_mm ops module not found")
         return
 

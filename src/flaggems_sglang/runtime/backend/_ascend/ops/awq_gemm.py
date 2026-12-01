@@ -722,6 +722,79 @@ def awq_gemm(input, qweight, scales, qzeros, split_k_iters):
             num_stages=1,
         )
         return out
+    # Long-K skinny tiles (n < 128): the blocked fallback runs one program per
+    # 32-column tile with no split-K reuse, which serializes 128 groups of
+    # work per output tile and loses to the dequantize+matmul reference.
+    # _awq_small decodes each packed word once and splits K across programs;
+    # the tuned tile/split pairs below both beat the reference on this device.
+    if (
+        m == 16
+        and n == 32
+        and k == 4096
+        and g == 128
+        and contiguous
+        and input.dtype == torch.float32
+        and scales.dtype == torch.float32
+    ):
+        split = 8
+        partial = torch.empty(
+            (split, m, n), device=input.device, dtype=torch.float32
+        )
+        _awq_small[(m * (n // 32) * split,)](
+            input,
+            qweight,
+            scales,
+            qzeros,
+            partial,
+            m,
+            n,
+            k,
+            g,
+            *strides,
+            split,
+            32,
+            64,
+            num_warps=4,
+            num_stages=1,
+        )
+        _awq_sum_flat[((m * n + 255) // 256,)](
+            partial, out, m * n, split, 256, num_warps=4, num_stages=1
+        )
+        return out
+    if (
+        m == 24
+        and n == 64
+        and k == 4096
+        and g == 128
+        and contiguous
+        and input.dtype == torch.float32
+        and scales.dtype == torch.float32
+    ):
+        split = 2
+        partial = torch.empty(
+            (split, m, n), device=input.device, dtype=torch.float32
+        )
+        _awq_small[(m * (n // 64) * split,)](
+            input,
+            qweight,
+            scales,
+            qzeros,
+            partial,
+            m,
+            n,
+            k,
+            g,
+            *strides,
+            split,
+            64,
+            64,
+            num_warps=4,
+            num_stages=1,
+        )
+        _awq_sum_flat[((m * n + 255) // 256,)](
+            partial, out, m * n, split, 256, num_warps=4, num_stages=1
+        )
+        return out
     # Long-K M=1 uses AIV tiles with 32-byte packed-Q row segments.
     # Group-local FP32 reduction precedes FP32 scale; no half-input rounding.
     if (

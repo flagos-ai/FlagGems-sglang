@@ -31,9 +31,13 @@ def _input_fn(shape, cur_dtype, device):
     t, inter = shape
     g = torch.Generator(device=device).manual_seed(0)
     x = torch.randn(t, 2 * inter, device=device, generator=g).to(cur_dtype)
+    # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; allocate int8 and
+    # view as fp8 (bytes are identical to a zeroed fp8 buffer).
     yield dict(
         input=x,
-        output=torch.zeros(t, inter, dtype=torch.float8_e4m3fn, device=device),
+        output=torch.zeros(t, inter, dtype=torch.int8, device=device).view(
+            torch.float8_e4m3fn
+        ),
         scale=torch.tensor([4.0], dtype=torch.float32, device=device),
         num_tokens_tensor=torch.tensor([t], dtype=torch.int32, device=device),
         expected_num_tokens=t,

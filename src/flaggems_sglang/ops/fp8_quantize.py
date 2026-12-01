@@ -26,23 +26,29 @@ from triton.language import uint32 as u32
 
 @triton.jit
 def _encode(v, M: tl.constexpr, BIAS: tl.constexpr, MAX: tl.constexpr):
-    raw = v.to(tl.uint32, bitcast=True)
+    # NOTE: all integer math here runs on int32. Ascend's BiShengIR rejects
+    # kernels where a uint32-typed compare feeds an int1->int conversion
+    # ("'hivm.hir.vcast' op currently don't support cast
+    # uint32_t_to_uint64_t_rintmode"), so the fp32 bits are reinterpreted as
+    # int32; the sign bit only ever leaves via `sign`, and the magnitude ops
+    # (& 2147483647, shifts, adds) behave identically on both types.
+    raw = v.to(tl.int32, bitcast=True)
     sign = raw >> 24 & 128
     mag = tl.minimum(
         raw & 2147483647,
-        tl.full((), MAX, tl.float32).to(tl.uint32, bitcast=True),
+        tl.full((), MAX, tl.float32).to(tl.int32, bitcast=True),
     )
     normal = (
         mag
         + tl.full(
-            (), (1 << 22 - M) - 1 - (127 - BIAS << 23) & 4294967295, tl.uint32
+            (), (1 << 22 - M) - 1 - (127 - BIAS << 23) & 4294967295, tl.int32
         )
         + (mag >> 23 - M & 1)
         >> 23 - M
     )
     magic = tl.full((), 2.0 ** (24 - BIAS - M), tl.float32)
     sub = (mag.to(tl.float32, bitcast=True) + magic).to(
-        tl.uint32, bitcast=True
+        tl.int32, bitcast=True
     )
     code = tl.where(mag < 128 - BIAS << 23, sub, normal)
     return (code | sign).to(tl.uint8)
@@ -196,7 +202,7 @@ def fp8_quantize(x, scale_inv, fp8_dtype):
                     ).run(
                         x.data_ptr(),
                         out.data_ptr(),
-                        total // 2,
+                        total,
                         fp8_dtype == torch.float8_e4m3fn,
                         grid=((total + 1024 - 1) // 1024,),
                         warmup=False,
@@ -210,7 +216,7 @@ def fp8_quantize(x, scale_inv, fp8_dtype):
                     ).run(
                         x.data_ptr(),
                         out.data_ptr(),
-                        total // 2,
+                        total,
                         fp8_dtype == torch.float8_e4m3fn,
                         grid=((total + 1024 - 1) // 1024,),
                         warmup=False,
@@ -382,96 +388,21 @@ def _linear_kernel_fp16(
 def _pair_linear_kernel_bf16(
     X: "*bf16", Y: "*u8", TOTAL: tl.constexpr, E4: tl.constexpr
 ):
-    X = X.to(tl.pointer_type(tl.int32))
-    Y = Y.to(tl.pointer_type(tl.int16))
-    M: tl.constexpr = 3 if E4 else 2
-    BIAS: tl.constexpr = 7 if E4 else 15
-    MAX16: tl.constexpr = 17376 if E4 else 18272
-    BLOCK: tl.constexpr = 512
-    off = (
-        tl.program_id(0).to(tl.int64)
-        if TOTAL > 2147483647
-        else tl.program_id(0)
-    ) * BLOCK + tl.arange(0, BLOCK)
-    src = off
-    if TOTAL % BLOCK == 0:
-        raw = tl.load(X + src, cache_modifier=".cg").to(tl.uint32)
-    else:
-        raw = tl.load(X + src, off < TOTAL, other=0, cache_modifier=".cg").to(
-            tl.uint32
-        )
-    a = tl.minimum(raw & 32767, MAX16)
-    b = tl.minimum(raw >> 16 & 32767, MAX16)
-    offset: tl.constexpr = -(127 - BIAS << M) & 255
-    addend: tl.constexpr = 8388608.0 + offset - 8388608.0 * 2.0 ** (M - 7)
-    na = ((a | 143 + M << 23).to(tl.float32, bitcast=True) + addend).to(
-        tl.uint32, bitcast=True
-    ) & 255
-    nb = ((b | 143 + M << 23).to(tl.float32, bitcast=True) + addend).to(
-        tl.uint32, bitcast=True
-    ) & 255
-    magic = tl.full((), 2.0 ** (24 - BIAS - M), tl.float32)
-    sa = ((a << 16).to(tl.float32, bitcast=True) + magic).to(
-        tl.uint32, bitcast=True
-    ) - magic.to(tl.uint32, bitcast=True)
-    sb = ((b << 16).to(tl.float32, bitcast=True) + magic).to(
-        tl.uint32, bitcast=True
-    ) - magic.to(tl.uint32, bitcast=True)
-    ca = tl.where(a < 128 - BIAS << 7, sa, na)
-    cb = tl.where(b < 128 - BIAS << 7, sb, nb)
-    code = ca | cb << 8 | raw >> 8 & 128 | raw >> 16 & 32768
-    if TOTAL % BLOCK == 0:
-        tl.store(Y + off, code.to(tl.int16))
-    else:
-        tl.store(Y + off, code.to(tl.int16), off < TOTAL)
+    # NOTE: on Ascend this loads bf16 scalars instead of re-pairing two
+    # elements through int32/int16 pointer casts: BiShengIR rejects the
+    # reinterpretation of the u8 output pointer ("Casting pointers with
+    # unmatched bitwidth") and the uint32 compares feeding int conversions
+    # ("'hivm.hir.vcast' op currently don't support cast
+    # uint32_t_to_uint64_t_rintmode").
+    _linear_kernel_bf16(X, Y, TOTAL, 1.0, E4)
 
 
 @triton.jit
 def _pair_linear_kernel_fp16(
     X: "*fp16", Y: "*u8", TOTAL: tl.constexpr, E4: tl.constexpr
 ):
-    X = X.to(tl.pointer_type(tl.int32))
-    Y = Y.to(tl.pointer_type(tl.int16))
-    M: tl.constexpr = 3 if E4 else 2
-    BIAS: tl.constexpr = 7 if E4 else 15
-    MAX16: tl.constexpr = 17376 if E4 else 18272
-    BLOCK: tl.constexpr = 512
-    off = (
-        tl.program_id(0).to(tl.int64)
-        if TOTAL > 2147483647
-        else tl.program_id(0)
-    ) * BLOCK + tl.arange(0, BLOCK)
-    src = off
-    if TOTAL % BLOCK == 0:
-        raw = tl.load(X + src, cache_modifier=".cg").to(tl.uint32)
-    else:
-        raw = tl.load(X + src, off < TOTAL, other=0, cache_modifier=".cg").to(
-            tl.uint32
-        )
-    a = tl.minimum(raw & 32767, MAX16)
-    b = tl.minimum(raw >> 16 & 32767, MAX16)
-    offset: tl.constexpr = -(127 - BIAS << M) & 255
-    addend: tl.constexpr = 8388608.0 + offset - 8388608.0 * 2.0 ** (M - 7)
-    na = ((a | 143 + M << 23).to(tl.float32, bitcast=True) + addend).to(
-        tl.uint32, bitcast=True
-    ) & 255
-    nb = ((b | 143 + M << 23).to(tl.float32, bitcast=True) + addend).to(
-        tl.uint32, bitcast=True
-    ) & 255
-    magic = tl.full((), 2.0 ** (24 - BIAS - M), tl.float32)
-    sa = ((a << 16).to(tl.float32, bitcast=True) + magic).to(
-        tl.uint32, bitcast=True
-    ) - magic.to(tl.uint32, bitcast=True)
-    sb = ((b << 16).to(tl.float32, bitcast=True) + magic).to(
-        tl.uint32, bitcast=True
-    ) - magic.to(tl.uint32, bitcast=True)
-    ca = tl.where(a < 128 - BIAS << 7, sa, na)
-    cb = tl.where(b < 128 - BIAS << 7, sb, nb)
-    code = ca | cb << 8 | raw >> 8 & 128 | raw >> 16 & 32768
-    if TOTAL % BLOCK == 0:
-        tl.store(Y + off, code.to(tl.int16))
-    else:
-        tl.store(Y + off, code.to(tl.int16), off < TOTAL)
+    # NOTE: same Ascend constraint as _pair_linear_kernel_bf16.
+    _linear_kernel_fp16(X, Y, TOTAL, 1.0, E4)
 
 
 @triton.jit

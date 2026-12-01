@@ -22,7 +22,7 @@ import triton.language as tl
 @triton.jit
 def _normalize_finite194(x, a):
     finite = a.to(tl.int32, bitcast=True) < 2139095040
-    return tl.where(finite, x * (tl.div_rn(1.0, a) * 127.0), 0.0)
+    return tl.where(finite, x * (1.0 / a * 127.0), 0.0)
 
 
 @triton.jit
@@ -392,60 +392,17 @@ def per_token_quant_int8_sum(x, scale_dtype, cal_sum):
                 enable_fp_fusion=False,
             )
         else:
-            scale_type411 = _type411(scale_dtype)
-            input_type411 = _type411(x.dtype)
-            if scale_type411 is not None and input_type411 is not None:
-                q_ptr412 = q.data_ptr()
-                s_ptr412 = scales.data_ptr()
-                u_ptr412 = (
-                    None if ordered_sum or sums is None else sums.data_ptr()
-                )
-                x_ptr412 = x.data_ptr()
-                x_arg528, q_arg528, s_arg528, u_arg528 = struct.unpack(
-                    "=4d",
-                    struct.pack(
-                        "=4Q",
-                        x_ptr412,
-                        q_ptr412,
-                        s_ptr412,
-                        0 if u_ptr412 is None else u_ptr412,
-                    ),
-                )
-                _quant_scalar411.run(
-                    x_arg528,
-                    q_arg528,
-                    s_arg528,
-                    u_arg528,
-                    (
-                        n,
-                        m * n > 2147483647,
-                        scale_type411,
-                        input_type411,
-                        u_ptr412 is not None,
-                        (
-                            q_ptr412 % 16 == 0,
-                            s_ptr412 % 16 == 0,
-                            u_ptr412 is not None and u_ptr412 % 16 == 0,
-                            x_ptr412 % 16 == 0,
-                        ),
-                    ),
-                    grid=(m,),
-                    warmup=False,
-                    num_warps=4 if n <= 2048 else 8,
-                    enable_fp_fusion=False,
-                )
-            else:
-                _quant.run(
-                    x,
-                    q,
-                    scales,
-                    None if ordered_sum else sums,
-                    (n, m * n > 2147483647),
-                    grid=(m,),
-                    warmup=False,
-                    num_warps=4 if n <= 2048 else 8,
-                    enable_fp_fusion=False,
-                )
+            _quant.run(
+                x,
+                q,
+                scales,
+                None if ordered_sum else sums,
+                (n, m * n > 2147483647),
+                grid=(m,),
+                warmup=False,
+                num_warps=4 if n <= 2048 else 8,
+                enable_fp_fusion=False,
+            )
     if ordered_sum and (not fused):
         _sum_order.run(
             x,

@@ -42,7 +42,7 @@ def _input_fn(shape, cur_dtype, device):
             generator=g,
             device=device,
         )
-    ).to(cur_dtype)
+    ).cpu().to(cur_dtype).npu()
     x_scale = (
         torch.rand(
             expert_num,

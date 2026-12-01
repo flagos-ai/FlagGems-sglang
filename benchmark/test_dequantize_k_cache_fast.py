@@ -44,10 +44,9 @@ def _build_quant_k_cache(num_tokens, device, group_size=128, seed=0):
     buf = torch.empty(
         num_tokens,
         _DIM_NOPE + num_tiles * 4 + _DIM_ROPE * 2,
-        dtype=_FP8_DTYPE,
+        dtype=torch.uint8,
         device=device,
     )
-    nope_q = buf[:, :_DIM_NOPE]
     nope_s = buf[:, _DIM_NOPE : _DIM_NOPE + num_tiles * 4].view(torch.float32)
     rope = buf[:, _DIM_NOPE + num_tiles * 4 :].view(torch.bfloat16)
     rope[:] = k_rope
@@ -58,9 +57,17 @@ def _build_quant_k_cache(num_tokens, device, group_size=128, seed=0):
         tile = k_nope[:, lo:hi].float()
         scale = (tile.abs().amax(dim=-1) / _FP8_MAX).clamp(min=1e-12)
         nope_s[:, t] = scale
-        nope_q[:, lo:hi] = (tile / scale.unsqueeze(-1)).to(_FP8_DTYPE)
+        # fp8-typed stores into strided slices fail on the NPU; write the
+        # quantized bytes into the uint8 buffer directly.
+        buf[:, lo:hi] = (
+            (tile / scale.unsqueeze(-1))
+            .cpu()
+            .to(_FP8_DTYPE)
+            .view(torch.uint8)
+            .npu()
+        )
 
-    return buf
+    return buf.view(_FP8_DTYPE)
 
 
 def _input_fn(shape, cur_dtype, device):

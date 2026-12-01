@@ -68,8 +68,16 @@ def _check_factory(block_size):
         eq, esc = expected
         assert_close(asc, esc, dtype=torch.float32)
         ratio = aq.shape[-1] // asc.shape[-1]
-        a_deq = aq.to(torch.float32) * asc.repeat_interleave(ratio, dim=-1)
-        e_deq = eq.to(torch.float32) * esc.repeat_interleave(ratio, dim=-1)
+        # fp8 casts are not implemented in aclnnInplaceCopy on Ascend;
+        # dequantize via CPU to keep the comparison byte-identical.
+        a_deq = (
+            aq.cpu().to(torch.float32).npu()
+            * asc.repeat_interleave(ratio, dim=-1)
+        )
+        e_deq = (
+            eq.cpu().to(torch.float32).npu()
+            * esc.repeat_interleave(ratio, dim=-1)
+        )
         atol, rtol = 2e-2, 2e-2
         mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
         assert (

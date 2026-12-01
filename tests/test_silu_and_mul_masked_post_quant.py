@@ -69,11 +69,15 @@ def _check_factory(masked_m):
                 continue
             assert_close(asc[e, :n], esc[e, :n], dtype=torch.float32)
             ratio = aq.shape[-1] // asc.shape[-1]
-            a_deq = aq[e, :n].to(torch.float32) * asc[e, :n].repeat_interleave(
-                ratio, dim=-1
+            # fp8 casts are not implemented in aclnnInplaceCopy on Ascend;
+            # dequantize via CPU to keep the comparison byte-identical.
+            a_deq = (
+                aq[e, :n].cpu().to(torch.float32).npu()
+                * asc[e, :n].repeat_interleave(ratio, dim=-1)
             )
-            e_deq = eq[e, :n].to(torch.float32) * esc[e, :n].repeat_interleave(
-                ratio, dim=-1
+            e_deq = (
+                eq[e, :n].cpu().to(torch.float32).npu()
+                * esc[e, :n].repeat_interleave(ratio, dim=-1)
             )
             atol, rtol = 2e-2, 2e-2
             mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())

@@ -69,8 +69,10 @@ def _check_factory(masked_m):
             n = int(masked_m[e].item())
             if n <= 0:
                 continue
-            a = actual[e, :n].to(torch.float32)
-            b = expected[e, :n].to(torch.float32)
+            # aclnnInplaceCopy has no fp8 kernel on Ascend, so the fp8
+            # widening happens on CPU.
+            a = actual[e, :n].cpu().float().npu()
+            b = expected[e, :n].cpu().float().npu()
             atol, rtol = 2e-2, 2e-2
             mismatch = (a - b).abs() > (atol + rtol * b.abs())
             assert (
@@ -92,7 +94,7 @@ def _case(expert_num, token_num_padded, k, counts, seed=0):
             generator=g,
             device=cfg.device,
         )
-    ).to(_FP8_DTYPE)
+    ).cpu().to(_FP8_DTYPE).npu()
     x_scale = (
         torch.rand(
             expert_num,

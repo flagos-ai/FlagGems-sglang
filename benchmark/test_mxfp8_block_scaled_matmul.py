@@ -35,7 +35,11 @@ def _quantize_mx(x):
     xq = (
         (xg / torch.exp2(exp).unsqueeze(-1))
         .clamp(-_FP8_MAX, _FP8_MAX)
+        # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
+        # narrow cast runs on CPU and the bytes move back intact.
+        .cpu()
         .to(torch.float8_e4m3fn)
+        .npu()
     )
     return xq.reshape(m, k), (exp + 127).to(torch.uint8)
 

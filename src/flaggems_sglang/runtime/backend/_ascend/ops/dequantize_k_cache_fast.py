@@ -20,6 +20,10 @@ _DIM_NOPE = 512
 _DIM_ROPE = 64
 _ROW_BYTES = 656
 _OUT_ROW_ELEMS = 576
+# Below this row count the 8-CTAs-per-row kernel wins: the standard
+# TROWS=32 kernel leaves cores idle and its per-CTA work (a full 656-byte
+# row) dominates at tiny sizes.
+_TINY_T = 64
 
 
 @triton.jit
@@ -33,6 +37,45 @@ def _decode_fp8_e4m3(c_u8):
     sub = man.to(tl.float32) * 0.001953125
     val = tl.where(exp == 0, sub, normal)
     return tl.where((c & 0x80) != 0, -val, val)
+
+
+@triton.jit
+def _dequant_k_cache_fast_tiny(q_ptr, o_ptr, num_rows):
+    """Tiny-T path: grid = (num_rows * 8,). Eight CTAs per row -- four fp8
+    tiles (128 elems each) plus four 32-byte rope chunks -- so even a single
+    row engages multiple cores with zero masking. Scales are reassembled from
+    four little-endian bytes, avoiding any host-side int32 view."""
+    pid = tl.program_id(0)
+    row = pid // 8
+    sub = pid % 8
+    if row < num_rows:
+        if sub < 4:
+            offs = tl.arange(0, 128)
+            c = tl.load(q_ptr + row * 656 + sub * 128 + offs).to(tl.int32)
+            b0 = tl.load(q_ptr + row * 656 + 512 + sub * 4 + 0).to(tl.int32)
+            b1 = tl.load(q_ptr + row * 656 + 512 + sub * 4 + 1).to(tl.int32)
+            b2 = tl.load(q_ptr + row * 656 + 512 + sub * 4 + 2).to(tl.int32)
+            b3 = tl.load(q_ptr + row * 656 + 512 + sub * 4 + 3).to(tl.int32)
+            s_bits = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+            scale = s_bits.to(tl.float32, bitcast=True)
+            val = _decode_fp8_e4m3(c)
+            tl.store(
+                o_ptr + row * 576 + sub * 128 + offs,
+                (val * scale).to(tl.bfloat16),
+            )
+        if sub >= 4:
+            k = sub - 4
+            rraw = tl.load(
+                q_ptr + row * 656 + 528 + k * 32 + tl.arange(0, 32)
+            )
+            r2 = tl.reshape(rraw, (16, 2))
+            r_lo, r_hi = tl.split(r2)
+            word = (r_lo.to(tl.uint16) | (r_hi.to(tl.uint16) << 8)).to(
+                tl.bfloat16, bitcast=True
+            )
+            tl.store(
+                o_ptr + row * 576 + 512 + k * 16 + tl.arange(0, 16), word
+            )
 
 
 @triton.jit
@@ -174,6 +217,15 @@ def dequantize_k_cache_fast(quant_k_cache, group_size=128):
     q_u8 = quant_k_cache.view(torch.uint8)
     if not q_u8.is_contiguous():
         q_u8 = q_u8.contiguous()
+
+    if num_tokens <= _TINY_T:
+        _dequant_k_cache_fast_tiny[(num_tokens * 8,)](
+            q_u8,
+            out,
+            num_tokens,
+            num_warps=1,
+        )
+        return out
 
     trows = 32
     grid = ((num_tokens + 31) // 32,)

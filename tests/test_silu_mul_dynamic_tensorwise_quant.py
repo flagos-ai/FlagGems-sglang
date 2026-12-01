@@ -64,8 +64,10 @@ def _check(actual, expected):
     e_out, e_scale = expected
     # The scale is a global absmax reduced with atomic_max: order-independent.
     assert_close(a_scale, e_scale, dtype=torch.float32)
-    a_deq = a_out.to(torch.float32) * a_scale
-    e_deq = e_out.to(torch.float32) * e_scale
+    # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend; dequantize via CPU
+    # to keep the comparison byte-identical.
+    a_deq = a_out.cpu().to(torch.float32).npu() * a_scale
+    e_deq = e_out.cpu().to(torch.float32).npu() * e_scale
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (
@@ -82,13 +84,15 @@ def _case(expected_tokens, live_tokens, inter, dtype=torch.bfloat16, seed=0):
         device=cfg.device,
         generator=g,
     ).to(dtype)
+    # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; allocate int8 and
+    # view as fp8 (bytes are identical to a zeroed fp8 buffer).
     return dict(
         input=inp.contiguous(),
         output=torch.zeros(
             (expected_tokens, inter),
-            dtype=torch.float8_e4m3fn,
+            dtype=torch.int8,
             device=cfg.device,
-        ),
+        ).view(torch.float8_e4m3fn),
         scale=torch.zeros(1, dtype=torch.float32, device=cfg.device),
         num_tokens_tensor=torch.tensor(
             [live_tokens], dtype=torch.int32, device=cfg.device

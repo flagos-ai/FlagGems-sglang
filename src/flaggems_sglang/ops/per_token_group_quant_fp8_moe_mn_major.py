@@ -53,8 +53,16 @@ def _block(
         else ((ids[:, None] < count * KG) & (cols[None, :] < G))
     )
     x = tl.load(A + offsets, mask, 0, cache_modifier=".cg").to(tl.float32)
+    # A direct uint32->float32 bitcast is not implemented in BiShengIR;
+    # routing through int32 keeps the bit pattern intact.
     amax = tl.maximum(
-        tl.max(x.to(tl.uint32, bitcast=True) & 0x7FFFFFFF, 1), 0x38D1B717
+        tl.max(
+            (x.to(tl.uint32, bitcast=True) & 0x7FFFFFFF)
+            .to(tl.int32)
+            .to(tl.float32),
+            1,
+        ).to(tl.int32),
+        953267991,
     ).to(tl.float32, bitcast=True)
     v = x * (tl.div_rn(1.0, amax) * 448.0)[:, None]
     tl.store(Q + offsets, _encode(v), mask, cache_modifier=".cs")
@@ -221,14 +229,15 @@ def _large_address(
             tl.program_id(0).to(tl.int64), count * KG, tl.num_programs(0)
         ):
             base = (start * KG + group) * G
-            maximum = tl.full((1, 128), 0, tl.uint32)
+            maximum = tl.full((1, 128), 0, tl.int32)
             for chunk in range(tl.cdiv(G, 128)):
                 col = chunk.to(tl.int64) * 128 + lane
                 x = tl.load(A + base + col[None, :], col[None, :] < G, 0).to(
                     tl.float32
                 )
                 maximum = tl.maximum(
-                    maximum, x.to(tl.uint32, bitcast=True) & 2147483647
+                    maximum,
+                    (x.to(tl.uint32, bitcast=True) & 2147483647).to(tl.int32),
                 )
             amax = tl.maximum(tl.max(maximum, 1), 953267991).to(
                 tl.float32, bitcast=True

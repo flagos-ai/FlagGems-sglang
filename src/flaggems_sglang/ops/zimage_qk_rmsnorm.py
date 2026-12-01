@@ -127,7 +127,16 @@ def zimage_qk_rmsnorm(x, weight, eps):
 
     stream = x.element_size() == 2
 
-    _qk_rmsnorm_kernel[(triton.cdiv(n_rows, _ROWS_PER_PROG),)](
+    # Ascend's 1-D coreDim grid limit is 65535; when the row count would push
+    # the grid past it, process extra rows per program with an inner tile
+    # loop instead of shrinking ROWS (which changes reduction shapes).
+    rows_per_prog = _ROWS_PER_PROG
+    grid = triton.cdiv(n_rows, rows_per_prog)
+    if grid > 65535:
+        rows_per_prog = _ROWS_PER_PROG * triton.cdiv(grid, 65535)
+        grid = triton.cdiv(n_rows, rows_per_prog)
+
+    _qk_rmsnorm_kernel[(grid,)](
         x,
         out,
         weight,
@@ -137,9 +146,9 @@ def zimage_qk_rmsnorm(x, weight, eps):
         D=D,
         eps=eps,
         BLOCK=triton.next_power_of_2(D),
-        ROWS=_ROWS_PER_PROG,
+        ROWS=rows_per_prog,
         FLAT=(token_stride == H * D),
-        EVEN=(n_rows % _ROWS_PER_PROG == 0),
+        EVEN=(n_rows % rows_per_prog == 0),
         STREAM=stream,
         num_warps=_WARPS,
     )

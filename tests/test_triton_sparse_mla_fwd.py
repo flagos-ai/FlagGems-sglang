@@ -75,8 +75,19 @@ def _case(seq, h, topk, num_pages, invalid_frac=0.0, seed=0):
     g = torch.Generator(device=cfg.device).manual_seed(seed)
     fp8 = torch.float8_e4m3fn
 
-    def _q(width):
+    def _to_fp8(t):
+        # aclnnInplaceCopy lacks an fp8e4m3fn kernel on Ascend; route the
+        # narrow cast through CPU and keep the bytes intact via uint8.
         return (
+            t.cpu()
+            .to(fp8)
+            .view(torch.uint8)
+            .npu()
+            .view(fp8)
+        )
+
+    def _q(width):
+        return _to_fp8(
             0.5
             * torch.randn(
                 seq,
@@ -86,9 +97,9 @@ def _case(seq, h, topk, num_pages, invalid_frac=0.0, seed=0):
                 device=cfg.device,
                 generator=g,
             )
-        ).to(fp8)
+        )
 
-    kv = (
+    kv = _to_fp8(
         0.5
         * torch.randn(
             num_pages,
@@ -98,7 +109,7 @@ def _case(seq, h, topk, num_pages, invalid_frac=0.0, seed=0):
             device=cfg.device,
             generator=g,
         )
-    ).to(fp8)
+    )
     idx = torch.randint(
         0,
         num_pages,

@@ -601,6 +601,10 @@ class Benchmark:
     def unpack_to_args_kwargs(self, input_tuple: Tuple[Any, ...]):
         args = []
         kwargs = {}
+        if isinstance(input_tuple, dict):
+            # A bare mapping means named parameters: keep it whole as kwargs.
+            kwargs.update(input_tuple)
+            input_tuple = ()
         for item in input_tuple:
             if (
                 isinstance(item, torch.Tensor)
@@ -759,7 +763,14 @@ class Benchmark:
                     execution.completed_timings += 1
                     metric.candidate_source = "reference"
             if "speedup" in self.to_bench_metrics:
-                metric.speedup = metric.latency_base / metric.latency
+                if metric.latency:
+                    metric.speedup = metric.latency_base / metric.latency
+                else:
+                    # Kernel-only timing yields 0.0 for ops that legitimately
+                    # launch no device work (e.g. tma_align_input_scale's
+                    # contiguous-alias contract). Report a neutral speedup
+                    # instead of dividing by zero and failing the run.
+                    metric.speedup = 1.0
             if Config.base_data is not None and metric.latency:
                 self._compare_against_base(
                     metric, dtype, base_rec, miss_reason

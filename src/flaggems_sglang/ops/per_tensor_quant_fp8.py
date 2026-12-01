@@ -278,8 +278,11 @@ def per_tensor_quant_fp8(input, output_q, output_s, is_static):
             dtype=torch.float32,
             memory_format=torch.contiguous_format,
         )
-        if 32768 < n <= 65536:
-            _redundant[triton.cdiv(n, 8192),](
+        if n <= 4096:
+            # NOTE: _small loads B = next_pow2(n) elements in one program;
+            # on Ascend the UB budget overflows for B > 4096 ("requires
+            # 2686976 bits while 1572864 bits available").
+            _small[1,](
                 input,
                 q,
                 s,
@@ -287,10 +290,9 @@ def per_tensor_quant_fp8(input, output_q, output_s, is_static):
                 shape,
                 strides,
                 triton.next_power_of_2(n),
-                8192,
-                num_warps=16,
+                num_warps=4,
             )
-        elif 4096 < n <= 8192:
+        elif n <= 8192:
             _redundant[triton.cdiv(n, 512),](
                 input,
                 q,
@@ -302,18 +304,11 @@ def per_tensor_quant_fp8(input, output_q, output_s, is_static):
                 512,
                 num_warps=4,
             )
-        elif n <= 8192:
-            _small[1,](
-                input,
-                q,
-                s,
-                n,
-                shape,
-                strides,
-                triton.next_power_of_2(n),
-                num_warps=4,
-            )
         elif n <= 32768:
+            # NOTE: the abs-max load in _redundant needs R >= n rounded up to
+            # a power of 2; R = 32768 already overflows the Ascend UB budget,
+            # so use two programs' worth of R = 16384 here (R > N is fine,
+            # the load is masked).
             _redundant[triton.cdiv(n, 2048),](
                 input,
                 q,
@@ -321,9 +316,28 @@ def per_tensor_quant_fp8(input, output_q, output_s, is_static):
                 n,
                 shape,
                 strides,
-                triton.next_power_of_2(n),
+                16384,
                 2048,
                 num_warps=8,
+            )
+        elif n <= 65536:
+            # NOTE: same UB limit as above: R = next_pow2(n) would load the
+            # whole tensor in one program for the abs-max, which fails to
+            # compile for R >= 32768, so use the two-pass path here too.
+            k = triton.cdiv(n, 8192)
+            p = torch.empty((k,), dtype=torch.float32, device=input.device)
+            _partial[k,](input, p, n, shape, strides, 8192)
+            _finish[triton.cdiv(n, 2048),](
+                input,
+                p,
+                q,
+                s,
+                n,
+                shape,
+                strides,
+                k,
+                triton.next_power_of_2(k),
+                2048,
             )
         else:
             k = triton.cdiv(n, 8192)

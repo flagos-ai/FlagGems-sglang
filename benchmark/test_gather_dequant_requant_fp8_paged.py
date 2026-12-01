@@ -35,19 +35,25 @@ def _input_fn(shape, cur_dtype, device):
     (num_tokens,) = shape
     g = torch.Generator(device=device).manual_seed(0)
     # Packed 656-byte rows: fp8 nope, fp32 group scales, bf16 rope.
-    cache = torch.empty(
+    cache_u8 = torch.empty(
         (_TOTAL_CACHED, 1, _DIM),
-        dtype=torch.float8_e4m3fn,
+        dtype=torch.uint8,
         device=device,
     )
-    flat = cache.view(_TOTAL_CACHED, _DIM)
-    flat[:, :512] = torch.randn(
-        _TOTAL_CACHED,
-        512,
-        dtype=torch.float32,
-        device=device,
-        generator=g,
-    ).to(torch.float8_e4m3fn)
+    flat = cache_u8.view(_TOTAL_CACHED, _DIM)
+    flat[:, :512] = (
+        torch.randn(
+            _TOTAL_CACHED,
+            512,
+            dtype=torch.float32,
+            device=device,
+            generator=g,
+        )
+        .cpu()
+        .to(torch.float8_e4m3fn)
+        .view(torch.uint8)
+        .npu()
+    )
     scales = 0.05 * (
         1.0
         + torch.rand(
@@ -58,7 +64,7 @@ def _input_fn(shape, cur_dtype, device):
             generator=g,
         )
     )
-    flat[:, 512:528] = scales.view(torch.float8_e4m3fn)
+    flat[:, 512:528] = scales.view(torch.uint8)
     rope = torch.randn(
         _TOTAL_CACHED,
         64,
@@ -66,7 +72,8 @@ def _input_fn(shape, cur_dtype, device):
         device=device,
         generator=g,
     ).to(torch.bfloat16)
-    flat[:, 528:] = rope.view(torch.float8_e4m3fn)
+    flat[:, 528:] = rope.view(torch.uint8)
+    cache = cache_u8.view(torch.float8_e4m3fn)
 
     page_table = torch.randint(
         0,
@@ -77,12 +84,19 @@ def _input_fn(shape, cur_dtype, device):
         dtype=torch.int32,
     )
     # A dirty persistent destination: every byte must be overwritten.
-    out = torch.full(
-        (num_tokens + _EXTRA_ROWS, 1, 576),
-        3.0,
-        dtype=torch.float32,
-        device=device,
-    ).to(torch.float8_e4m3fn)
+    out = (
+        torch.full(
+            (num_tokens + _EXTRA_ROWS, 1, 576),
+            3.0,
+            dtype=torch.float32,
+            device=device,
+        )
+        .cpu()
+        .to(torch.float8_e4m3fn)
+        .view(torch.uint8)
+        .npu()
+        .view(torch.float8_e4m3fn)
+    )
     yield dict(
         quant_k_cache=cache,
         page_table_1_flattened=page_table,

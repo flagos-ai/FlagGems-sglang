@@ -18,6 +18,11 @@ import triton.language as tl
 from triton.language.extra import libdevice
 
 _HIP = tl.constexpr(torch.version.hip is not None)
+# NOTE: the _cuda_* branches below use inline-asm tricks that only assemble on
+# CUDA; Ascend's BiShengIR rejects 'llvm.inline_asm' with pointer operands.
+_ASCEND = tl.constexpr(
+    torch.npu is not None and torch.npu.is_available()
+)
 
 
 @tr.jit
@@ -27,25 +32,34 @@ def _magnitude(x):
 
 @tr.jit
 def _encode(v, original, FOLD: tl.constexpr = False):
-    bits = v.to(tl.uint32, bitcast=True)
-    mag = bits
+    # NOTE: all integer math here runs on int32. Ascend's BiShengIR rejects
+    # kernels where a uint32-typed value feeds an int1->int conversion
+    # ("'hivm.hir.vcast' op currently don't support cast
+    # uint32_t_to_uint64_t_rintmode"), so the fp32 bits are reinterpreted as
+    # int32; the magnitude ops (& 2147483647, shifts, adds) behave identically
+    # on both types, and the sign bit only ever leaves via the mask below.
+    # `original` may be bf16/fp16, so it is widened to fp32 before the bitcast
+    # (a narrow-type bitcast to 32 bits is not a reinterpretation).
+    bits = v.to(tl.int32, bitcast=True)
+    mag = bits & 2147483647
     exponent = tl.maximum(mag >> 23, 121)
     if FOLD:
         bias = exponent * 8388616 + 167771192
         code = (v + bias.to(tl.float32, bitcast=True)).to(
-            tl.uint32, bitcast=True
+            tl.int32, bitcast=True
         )
     else:
         bias = (exponent + 20) << 23
         code = (
-            (v + bias.to(tl.float32, bitcast=True)).to(tl.uint32, bitcast=True)
+            (v + bias.to(tl.float32, bitcast=True)).to(tl.int32, bitcast=True)
             - bias
             + ((exponent - 121) << 3)
         )
-    code = tl.where(bits > 0x7F800000, 127, code)
-    return (code | ((original.to(tl.uint32, bitcast=True) >> 24) & 128)).to(
-        tl.uint8
-    )
+    code = tl.where(bits > 2139095040, 127, code)
+    return (
+        code
+        | ((original.to(tl.float32).to(tl.int32, bitcast=True) >> 24) & 128)
+    ).to(tl.uint8)
 
 
 @tr.jit
@@ -382,14 +396,18 @@ def _general(x, group_size):
         kind = 6
     shape = x.shape
     q = x.new_empty(shape, dtype=torch.float8_e4m3fn)
-    address = q.data_ptr()
-    out = address if address % 16 == 0 else q.view(torch.uint8)
+    # NOTE: on Ascend the kernels must receive real tensors. Raw data_ptr()
+    # ints make BiShengIR emit invalid bytecode when the kernel re-interprets
+    # the pointer ("attempting to parse a byte at the end of the bytecode"),
+    # so never pass addresses here; _input_scale_ptr/_output_ptr keep the
+    # casts for the CUDA/HIP path but they are no-ops for tensor args.
+    out = q.view(torch.uint8)
     s = x.new_empty(
         shape[:-1] + (shape[-1] // group_size,), dtype=torch.float32
     )
-    input_address = x.data_ptr() if dtype == torch.bfloat16 else 0
-    inp = input_address if input_address and input_address % 16 == 0 else x
-    scale_address = s.data_ptr()
+    input_address = 0
+    inp = x
+    scale_address = s
     groups = x.numel() // group_size
     if (
         torch.version.hip is not None
@@ -398,8 +416,6 @@ def _general(x, group_size):
         and groups % 32 == 0
         and 4 <= group_size <= 128
         and group_size == tr.next_power_of_2(group_size)
-        and x.data_ptr() % 8 == 0
-        and address % 4 == 0
     ):
         rows = (
             16
@@ -479,40 +495,40 @@ def per_token_group_quant_fp8(x, group_size):
     groups = elements // 128
     q = x.new_empty(shape, dtype=torch.float8_e4m3fn)
     s = x.new_empty(shape[:-1] + (shape[-1] // 128,), dtype=torch.float32)
-    address = q.data_ptr()
-    out = address if address % 16 == 0 else q.view(torch.uint8)
-    input_address = x.data_ptr()
-    inp = input_address if input_address % 16 == 0 else x
-    scale_address = s.data_ptr()
+    # NOTE: on Ascend the kernels must receive real tensors. Raw data_ptr()
+    # ints make BiShengIR emit invalid bytecode when the kernel re-interprets
+    # the pointer ("attempting to parse a byte at the end of the bytecode"),
+    # so never pass addresses here; the pointer-cast helpers in the kernels
+    # stay for the CUDA/HIP path but are no-ops for tensor args.
+    out = q.view(torch.uint8)
+    inp = x
+    scale_address = s
     if groups:
         if (
             torch.version.hip is None
+            and not _ASCEND
             and 1048576 <= elements < 2097152
             and groups % 16 == 0
-            and input_address % 16 == 0
-            and address % 16 == 0
         ):
             _cuda_scale_early.run(
                 inp, out, scale_address, grid=(groups // 16,), warmup=False
             )
         elif (
             torch.version.hip is None
+            and not _ASCEND
             and (
                 1048576 <= elements < 4194304 or 8388608 <= elements < 16777216
             )
             and groups % 16 == 0
-            and input_address % 16 == 0
-            and address % 16 == 0
         ):
             _cuda_small.run(
                 inp, out, scale_address, grid=(groups // 16,), warmup=False
             )
         elif (
             torch.version.hip is None
+            and not _ASCEND
             and 4194304 <= elements < 8388608
             and groups % 4 == 0
-            and input_address % 16 == 0
-            and address % 16 == 0
         ):
             _cuda_quad.run(
                 inp,
@@ -526,8 +542,6 @@ def per_token_group_quant_fp8(x, group_size):
             torch.version.hip is not None
             and 524288 <= elements < 8388608
             and groups % 4 == 0
-            and input_address % 16 == 0
-            and address % 16 == 0
         ):
             _small_complete.run(
                 inp,
@@ -541,8 +555,6 @@ def per_token_group_quant_fp8(x, group_size):
             torch.version.hip is not None
             and 8388608 <= elements < 2147483648
             and groups % 32 == 0
-            and input_address % 8 == 0
-            and address % 4 == 0
         ):
             rows = (
                 16

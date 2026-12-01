@@ -78,8 +78,10 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     assert_close(asc, esc, dtype=torch.float32)
-    a_deq = aq.to(torch.float32) * asc
-    e_deq = eq.to(torch.float32) * esc
+    # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
+    # fp8 -> fp32 widening must happen on CPU.
+    a_deq = aq.cpu().to(torch.float32).npu() * asc
+    e_deq = eq.cpu().to(torch.float32).npu() * esc
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (

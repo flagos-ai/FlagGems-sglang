@@ -38,13 +38,13 @@ def _input_fn(shape, cur_dtype, device):
         * torch.randn(m, k, dtype=torch.float16, device=device, generator=g),
         -0.3,
         0.3,
-    ).to(torch.float8_e4m3fn)
+    ).cpu().to(torch.float8_e4m3fn).npu()
     b = torch.clamp(
         0.1
         * torch.randn(k, n, dtype=torch.float16, device=device, generator=g),
         -0.3,
         0.3,
-    ).to(torch.float8_e4m3fn)
+    ).cpu().to(torch.float8_e4m3fn).npu()
     scale_a = 0.1 + 0.05 * torch.rand(
         m, 1, dtype=torch.float32, device=device, generator=g
     )

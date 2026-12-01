@@ -28,8 +28,13 @@ MORE_SHAPES = [(3584, 448, -1), (128, 16, 32), (256, 32, 64)]
 
 
 def _input_fn(shape, cur_dtype, device):
-    rows, cols = shape
-    group_size = 128
+    if len(shape) == 3:
+        rows, cols, group_size = shape
+        if group_size <= 0:
+            group_size = rows  # -1 encodes a single group covering all rows
+    else:
+        rows, cols = shape
+        group_size = 128
     g = torch.Generator(device=device).manual_seed(0)
     qweight = torch.randint(
         0,

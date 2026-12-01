@@ -25,7 +25,7 @@ from .op_benchmark import OpBenchmark
 _PAGE = 128
 # (t, nkv)
 SHAPES = [(t, nkv) for t in (16, 128, 1024, 4096) for nkv in (1, 2)]
-MORE_SHAPES = [(16, 1, 128), (512, 1, 512)]
+MORE_SHAPES = [(16, 1), (512, 2)]
 
 
 def _input_fn(shape, cur_dtype, device):
@@ -43,9 +43,9 @@ def _input_fn(shape, cur_dtype, device):
     loc = slots.to(torch.int32)
     sf = d // 32
     k_cache = torch.zeros(
-        (num_pages * _PAGE, nkv, d), dtype=torch.float8_e4m3fn, device=device
-    )
-    v_cache = torch.zeros_like(k_cache)
+        (num_pages * _PAGE, nkv, d), dtype=torch.int8, device=device
+    ).view(torch.float8_e4m3fn)
+    v_cache = torch.zeros_like(k_cache.view(torch.int8)).view(torch.float8_e4m3fn)
     sfk = torch.zeros(
         (num_pages, nkv, 32, _PAGE // 32, sf), dtype=torch.uint8, device=device
     )

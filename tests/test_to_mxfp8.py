@@ -52,10 +52,12 @@ def _check(actual, expected):
     eq, esc = expected
     torch.testing.assert_close(asc, esc)
     rep = aq.shape[-1] // asc.shape[-1]
-    a_deq = aq.to(torch.float32) * torch.exp2(
+    # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
+    # fp8 -> fp32 widening must happen on CPU.
+    a_deq = aq.cpu().to(torch.float32).npu() * torch.exp2(
         asc.float() - 127.0
     ).repeat_interleave(rep, dim=-1)
-    e_deq = eq.to(torch.float32) * torch.exp2(
+    e_deq = eq.cpu().to(torch.float32).npu() * torch.exp2(
         esc.float() - 127.0
     ).repeat_interleave(rep, dim=-1)
     mismatch = (a_deq - e_deq).abs() > (2e-2 + 2e-2 * e_deq.abs())

@@ -74,12 +74,16 @@ def _case(t, nkv, d, num_pages, seed=0, dtype=torch.bfloat16):
     loc = slots.to(torch.int32)
 
     sf = d // 32
+    # aclnnInplaceZero has no fp8 kernel on Ascend; allocate the cache as
+    # int8 storage and view the bytes as fp8.
     k_cache = torch.zeros(
         (num_pages * _PAGE, nkv, d),
-        dtype=torch.float8_e4m3fn,
+        dtype=torch.int8,
         device=flaggems_sglang.device,
+    ).view(torch.float8_e4m3fn)
+    v_cache = torch.zeros_like(k_cache.view(torch.uint8)).view(
+        torch.float8_e4m3fn
     )
-    v_cache = torch.zeros_like(k_cache)
     sfk = torch.zeros(
         (num_pages, nkv, 32, _PAGE // 32, sf),
         dtype=torch.uint8,
@@ -104,11 +108,12 @@ def _check(actual, expected):
     e_kc, e_vc, e_sk, e_sv = expected
     assert_close(a_sk, e_sk)
     assert_close(a_sv, e_sv)
+    # aclnnInplaceCopy has no fp8 kernel on Ascend; widen via CPU.
     assert_close(
-        a_kc.to(torch.float32), e_kc.to(torch.float32), atol=0, rtol=0
+        a_kc.cpu().float().npu(), e_kc.cpu().float().npu(), atol=0, rtol=0
     )
     assert_close(
-        a_vc.to(torch.float32), e_vc.to(torch.float32), atol=0, rtol=0
+        a_vc.cpu().float().npu(), e_vc.cpu().float().npu(), atol=0, rtol=0
     )
 
 

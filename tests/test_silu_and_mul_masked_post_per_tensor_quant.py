@@ -65,8 +65,10 @@ def _check_factory(masked_m):
             n = int(masked_m[e].item())
             if n <= 0:
                 continue
-            a = actual[e, :n].to(torch.float32)
-            b = expected[e, :n].to(torch.float32)
+            # fp8 casts are not implemented in aclnnInplaceCopy on Ascend;
+            # dequantize via CPU to keep the comparison byte-identical.
+            a = actual[e, :n].cpu().to(torch.float32).npu()
+            b = expected[e, :n].cpu().to(torch.float32).npu()
             atol, rtol = 2e-2, 2e-2
             mismatch = (a - b).abs() > (atol + rtol * b.abs())
             assert (

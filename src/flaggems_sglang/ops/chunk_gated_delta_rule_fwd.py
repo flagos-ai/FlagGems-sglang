@@ -204,7 +204,7 @@ def _gdn_fwd_kernel(
     else:
         S = tl.zeros((BLOCK_V, BLOCK_K), dtype=tl.float32)
 
-    for t in tl.range(t_lo, t_hi, num_stages=4):
+    for t in tl.range(t_lo, t_hi):
         kt = tl.load(k_base + t * s_qt + offs_k, mask=mk, other=0.0).to(
             tl.float32
         )

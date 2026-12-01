@@ -67,28 +67,32 @@ def _check_factory(dim_nope=512, group_size=128):
     num_tiles = dim_nope // group_size
 
     def _check(actual, expected):
-        a_q = actual[:, :dim_nope]
-        a_s = actual[:, dim_nope : dim_nope + num_tiles * 4].view(
+        # fp8 ops are not implemented on the NPU; move the raw bytes to
+        # CPU and do all slicing/casting there.
+        a_bytes = actual.view(torch.uint8).cpu()
+        e_bytes = expected.view(torch.uint8).cpu()
+        a_q = a_bytes[:, :dim_nope].view(torch.float8_e4m3fn).to(
             torch.float32
         )
-        a_r = actual[:, dim_nope + num_tiles * 4 :].view(torch.bfloat16)
-        e_q = expected[:, :dim_nope]
-        e_s = expected[:, dim_nope : dim_nope + num_tiles * 4].view(
+        a_s = a_bytes[:, dim_nope : dim_nope + num_tiles * 4].view(
             torch.float32
         )
-        e_r = expected[:, dim_nope + num_tiles * 4 :].view(torch.bfloat16)
+        a_r = a_bytes[:, dim_nope + num_tiles * 4 :].view(torch.bfloat16)
+        e_q = e_bytes[:, :dim_nope].view(torch.float8_e4m3fn).to(
+            torch.float32
+        )
+        e_s = e_bytes[:, dim_nope : dim_nope + num_tiles * 4].view(
+            torch.float32
+        )
+        e_r = e_bytes[:, dim_nope + num_tiles * 4 :].view(torch.bfloat16)
 
         assert torch.equal(
             a_r, e_r
         ), "rope passthrough bytes must match exactly"
-        assert_close(a_s, e_s, dtype=torch.float32)
+        assert_close(a_s.cpu(), e_s.cpu(), dtype=torch.float32)
 
-        a_deq = a_q.to(torch.float32) * a_s.repeat_interleave(
-            group_size, dim=-1
-        )
-        e_deq = e_q.to(torch.float32) * e_s.repeat_interleave(
-            group_size, dim=-1
-        )
+        a_deq = a_q.cpu() * a_s.repeat_interleave(group_size, dim=-1)
+        e_deq = e_q.cpu() * e_s.repeat_interleave(group_size, dim=-1)
         atol, rtol = 2e-2, 2e-2
         mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
         assert (

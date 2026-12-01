@@ -72,8 +72,14 @@ def _check(actual, expected):
     # Only [:m] is defined: the baseline allocates x_q/x_s with new_empty and
     # the kernel's grid is (m, b), so the alignment padding is never written.
     assert_close(a_s[:, :m], e_s[:, :m], dtype=torch.float32)
-    a_deq = a_q[:, :m].to(torch.float32)
-    e_deq = e_q[:, :m].to(torch.float32)
+    # fp8->float casts have no NPU kernel on Ascend; the byte detour through
+    # CPU keeps the values exact and produces float32 on device.
+    a_deq = (
+        a_q.view(torch.uint8)[:, :m].contiguous().cpu().float().npu()
+    )
+    e_deq = (
+        e_q.view(torch.uint8)[:, :m].contiguous().cpu().float().npu()
+    )
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (

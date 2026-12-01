@@ -51,8 +51,10 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     torch.testing.assert_close(asc.float(), esc.float(), rtol=2e-3, atol=1e-6)
-    a_deq = aq.to(torch.float32) * asc.float()
-    e_deq = eq.to(torch.float32) * esc.float()
+    # fp8 -> fp32 casts are not implemented on Ascend; dequantize via a
+    # CPU round trip to keep the comparison byte-identical.
+    a_deq = aq.cpu().to(torch.float32).npu() * asc.float()
+    e_deq = eq.cpu().to(torch.float32).npu() * esc.float()
     mismatch = (a_deq - e_deq).abs() > (2e-2 + 2e-2 * e_deq.abs())
     assert (
         mismatch.float().mean() < 1e-2
@@ -66,7 +68,9 @@ def _case(m, k, is_static=False, seed=0):
     )
     return dict(
         input=x,
-        output_q=torch.zeros(
+        # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; the op writes
+        # every element, so an uninitialized buffer is equivalent.
+        output_q=torch.empty(
             m, k, dtype=torch.float8_e4m3fn, device=flaggems_sglang.device
         ),
         output_s=torch.ones(

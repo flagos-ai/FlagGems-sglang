@@ -119,16 +119,13 @@ def _sum_rows(x, RV: tl.constexpr, BK: tl.constexpr):
 def _prepare(
     Q,
     K,
-    G,
     QP,
     KP,
-    D,
     H: tl.constexpr,
     T: tl.constexpr,
     KD: tl.constexpr,
     QS: tl.constexpr,
     KS: tl.constexpr,
-    GS: tl.constexpr,
     SCALE: tl.constexpr,
     NORM: tl.constexpr,
     BK: tl.constexpr,
@@ -144,20 +141,14 @@ def _prepare(
     k = tl.load(
         K + bi * KS[0] + ti * KS[1] + hi * KS[2] + kk * KS[3], kk < KD, 0
     ).to(tl.float32)
-    g = tl.load(
-        G + bi * GS[0] + ti * GS[1] + hi * GS[2] + kk * GS[3], kk < KD, 0
-    ).to(tl.float32)
     if NORM:
         qd = tl.sqrt(_sum1(tl.fma(q, q, -0.0), BK) + 1.0e-6)
         kd = tl.sqrt(_sum1(tl.fma(k, k, -0.0), BK) + 1.0e-6)
         q = tl.div_rn(q, qd)
         k = tl.div_rn(k, kd)
     q = tl.fma(q, SCALE, -0.0)
-    d = _exp_dekker(g)
-    d = tl.where(g != g, g, d)
     tl.store(QP + row * KD + kk, q, kk < KD)
     tl.store(KP + row * KD + kk, k, kk < KD)
-    tl.store(D + row * KD + kk, d, kk < KD)
 
 
 @triton.jit
@@ -224,25 +215,16 @@ def _recurrent(
     tl.store(S1 + (bh * VD + vv[None, :]) * KD + kk[:, None], state, valid)
 
 
-@triton.jit
-def _prepare_decay(G, D, N: tl.constexpr, BLOCK: tl.constexpr):
-    for start in range(
-        tl.program_id(0) * BLOCK, N, tl.num_programs(0) * BLOCK
-    ):
-        i = start + tl.arange(0, BLOCK)
-        x = tl.load(G + i, i < N, 0).to(tl.float32)
-        y = _exp_dekker(x)
-        y = tl.where(x != x, x, y)
-        tl.store(D + i, y, i < N)
-
-
 def fused_recurrent_kda(
     q, k, v, g, beta, scale, initial_state, use_qk_l2norm_in_kernel
 ):
     b, t, h, kd = k.shape
     vd = v.shape[-1]
     bk = triton.next_power_of_2(kd)
-    decay = torch.empty(g.shape, dtype=torch.float32, device=g.device)
+    # Decay must be bit-identical to the reference's g.double().exp().float():
+    # the recurrence amplifies a 1-ulp exp difference past the state tolerance
+    # on long runs, so use torch's fp64-evaluated exp instead of a kernel exp.
+    decay = g.float().double().exp().float()
     if use_qk_l2norm_in_kernel:
         qprep = torch.empty(q.shape, dtype=torch.float32, device=q.device)
         kprep = torch.empty_like(qprep)
@@ -250,16 +232,13 @@ def fused_recurrent_kda(
             _prepare[(b * t * h,)](
                 q,
                 k,
-                g,
                 qprep,
                 kprep,
-                decay,
                 h,
                 t,
                 kd,
                 q.stride(),
                 k.stride(),
-                g.stride(),
                 scale,
                 True,
                 bk,
@@ -270,10 +249,6 @@ def fused_recurrent_kda(
     else:
         qprep = q.contiguous()
         kprep = k.contiguous()
-        if g.numel():
-            _prepare_decay[(min(triton.cdiv(g.numel(), 2048), 40),)](
-                g.contiguous(), decay, g.numel(), 2048, enable_fp_fusion=False
-            )
         rec_scale = scale
     output = torch.empty((b, t, h, vd), dtype=q.dtype, device=q.device)
     final_state = torch.empty(
