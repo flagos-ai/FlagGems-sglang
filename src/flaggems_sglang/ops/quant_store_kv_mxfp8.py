@@ -60,79 +60,61 @@ def _store(
     SKS: tl.constexpr,
     SVS: tl.constexpr,
     R: tl.constexpr,
-    P: tl.constexpr,
+    GX: tl.constexpr,
     LARGE: tl.constexpr,
 ):
     SF: tl.constexpr = D // 32
     GROUPS: tl.constexpr = T * H * SF
-    for step in range(tr.cdiv(GROUPS, R * P)):
-        group = (tl.program_id(0) + step * P) * R + tl.arange(0, R)
-        if LARGE:
-            group = group.to(tl.int64)
-        token = group // (H * SF)
-        head = (group // SF) % H
-        block = group % SF
-        col = block[:, None] * 32 + tl.arange(0, 32)[None, :]
-        mask = group[:, None] < GROUPS
-        loc = tl.load(L + token * LS, group < GROUPS, 0)
-        if LARGE:
-            loc = loc.to(tl.int64)
-        else:
-            loc = loc.to(tl.int32)
-        page = loc // PAGE
-        off = loc % PAGE
-        x = tl.load(
-            K + token[:, None] * KS[0] + head[:, None] * KS[1] + col * KS[2],
-            mask,
-            0,
-        ).to(tl.float32)
-        q, s = _quant(x)
-        tl.store(
-            KC + loc[:, None] * KCS[0] + head[:, None] * KCS[1] + col * KCS[2],
-            q,
-            mask,
-        )
-        si = (
-            page * SKS[0]
-            + head * SKS[1]
-            + (off % 32) * SKS[2]
-            + (off // 32) * SKS[3]
-            + block * SKS[4]
-        )
-        tl.store(SK + si, s, group < GROUPS)
-        x = tl.load(
-            V + token[:, None] * VS[0] + head[:, None] * VS[1] + col * VS[2],
-            mask,
-            0,
-        ).to(tl.float32)
-        q, s = _quant(x)
-        tl.store(
-            VC + loc[:, None] * VCS[0] + head[:, None] * VCS[1] + col * VCS[2],
-            q,
-            mask,
-        )
-        si = (
-            page * SVS[0]
-            + head * SVS[1]
-            + (off % 32) * SVS[2]
-            + (off // 32) * SVS[3]
-            + block * SVS[4]
-        )
-        tl.store(SV + si, s, group < GROUPS)
+    kv = tl.program_id(1) % 2
+    tile = tl.program_id(0) + (tl.program_id(1) // 2) * GX
+    group = tile * R + tl.arange(0, R)
+    if LARGE:
+        group = group.to(tl.int64)
+    token = group // (H * SF)
+    head = (group // SF) % H
+    block = group % SF
+    col = block[:, None] * 32 + tl.arange(0, 32)[None, :]
+    mask = group[:, None] < GROUPS
+    loc = tl.load(L + token * LS, group < GROUPS, 0)
+    if LARGE:
+        loc = loc.to(tl.int64)
+    else:
+        loc = loc.to(tl.int32)
+    X = tl.where(kv == 0, K, V)
+    C = tl.where(kv == 0, KC, VC)
+    S = tl.where(kv == 0, SK, SV)
+    xo = (
+        token[:, None] * tl.where(kv == 0, KS[0], VS[0])
+        + head[:, None] * tl.where(kv == 0, KS[1], VS[1])
+        + col * tl.where(kv == 0, KS[2], VS[2])
+    )
+    x = tl.load(X + xo, mask, 0).to(tl.float32)
+    q, s = _quant(x)
+    co = (
+        loc[:, None] * tl.where(kv == 0, KCS[0], VCS[0])
+        + head[:, None] * tl.where(kv == 0, KCS[1], VCS[1])
+        + col * tl.where(kv == 0, KCS[2], VCS[2])
+    )
+    tl.store(C + co, q, mask)
+    off = loc % PAGE
+    si = (
+        (loc // PAGE) * tl.where(kv == 0, SKS[0], SVS[0])
+        + head * tl.where(kv == 0, SKS[1], SVS[1])
+        + (off % 32) * tl.where(kv == 0, SKS[2], SVS[2])
+        + (off // 32) * tl.where(kv == 0, SKS[3], SVS[3])
+        + block * tl.where(kv == 0, SKS[4], SVS[4])
+    )
+    tl.store(S + si, s, group < GROUPS)
 
 
 def quant_store_kv_mxfp8(k, v, loc, k_cache, v_cache, sfk, sfv, page_size):
     t, h, d = k.shape
     groups = t * h * (d // 32)
     if groups:
-        r = (
-            8
-            if any(
-                x.stride(-1) != 1 for x in (k, v, k_cache, v_cache, sfk, sfv)
-            )
-            else 16
-        )
-        p = min(tr.cdiv(groups, r), 40)
+        r = 32
+        tiles = tr.cdiv(groups, r)
+        p = min(tiles, 65535)
+        gy = tr.cdiv(tiles, p)
         large = (
             max(
                 t * h * d,
@@ -143,7 +125,7 @@ def quant_store_kv_mxfp8(k, v, loc, k_cache, v_cache, sfk, sfv, page_size):
             )
             >= 2147483648
         )
-        _store[(p,)](
+        _store[(p, gy * 2)](
             k,
             v,
             loc,

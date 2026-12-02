@@ -135,11 +135,12 @@ def test_per_token_group_quant_fp8_moe_mn_major(case_idx):
         **kwargs
     )
 
-    try:
-        from flaggems_sglang.ops.per_token_group_quant_fp8_moe_mn_major import (
-            per_token_group_quant_fp8_moe_mn_major,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_token_group_quant_fp8_moe_mn_major = flaggems_sglang.get_op(
+        "per_token_group_quant_fp8_moe_mn_major"
+    )
+    if per_token_group_quant_fp8_moe_mn_major is None:
         pytest.skip(
             "quantization/per_token_group_quant_fp8_moe_mn_major ops module not found"
         )

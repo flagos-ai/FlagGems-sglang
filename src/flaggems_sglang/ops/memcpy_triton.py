@@ -8,51 +8,18 @@
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied. See the License for the specific language governing permissions and
 # limitations under the License.
 
 # SPDX-License-Identifier: Apache-2.0
-import torch  # noqa: F401
+import torch
 import triton
 import triton.language as tl
 
 
 @triton.jit
-def _copy_flat(
-    D,
-    S,
-    OFF,
-    SZ,
-    N: tl.constexpr,
-    W: tl.constexpr,
-    FROM: tl.constexpr,
-    WIDE: tl.constexpr,
-    B: tl.constexpr,
-):
-    """Flat contiguous 1D copy: source rows form one contiguous element span
-    and destination rows form another, so the whole copy reduces to a single
-    flat masked load/store pair. Element addresses stay 32-bit whenever both
-    tensors are small enough, which is the fast path on Ascend."""
-    tile = tl.program_id(0) + tl.program_id(1) * tl.num_programs(0)
-    if WIDE:
-        tile = tile.to(tl.int64)
-    i = tile * B + tl.arange(0, B)
-    off = tl.load(OFF) * W
-    size = tl.load(SZ) * W
-    if FROM:
-        source = i + off
-        dest = i
-    else:
-        source = i
-        dest = i + off
-    valid = (i < N) & (i < size)
-    value = tl.load(S + source, valid, other=0)
-    tl.store(D + dest, value, valid)
-
-
-@triton.jit
-def _copy_strided(
+def _copy(
     D,
     S,
     OFF,
@@ -63,27 +30,19 @@ def _copy_strided(
     DS: tl.constexpr,
     SS: tl.constexpr,
     FROM: tl.constexpr,
-    WIDE: tl.constexpr,
     B: tl.constexpr,
+    T: tl.constexpr,
+    PERSIST: tl.constexpr,
 ):
-    """Strided copy: source rows are contiguous in memory and destination
-    rows are written out at strided row pitch (or vice versa). One flat masked
-    load/store pair per tile; the in-row tail is walked back down the shape
-    tuple to recover multi-axis coordinates."""
-    tile = tl.program_id(0) + tl.program_id(1) * tl.num_programs(0)
-    if WIDE:
-        tile = tile.to(tl.int64)
-    i = tile * B + tl.arange(0, B)
-    offset = tl.load(OFF)
-    size = tl.load(SZ)
-    tail = i % W
+    pid = tl.program_id(0) + tl.program_id(1) * 32768
+    offset = tl.load(OFF).to(tl.int64)
+    size = tl.load(SZ).to(tl.int64)
+    tile = pid
+    i = (tile * B + tl.arange(0, B)).to(tl.int64)
     row = i // W
-    if FROM:
-        sr = row + offset
-        dr = row
-    else:
-        sr = row
-        dr = row + offset
+    tail = i % W
+    sr = row + offset if FROM else row
+    dr = row if FROM else row + offset
     sa = sr * SS[0]
     da = dr * DS[0]
     for j in tl.static_range(len(SH) - 1, 0, -1):
@@ -96,17 +55,27 @@ def _copy_strided(
     tl.store(D + da, value, valid)
 
 
-def _grid_for(t):
-    """Grid covering every tile. The Ascend launcher rejects grid products
-    above 65535 (coreDim), so a single 1D axis is used whenever it fits and a
-    balanced 2D grid (both axes <= 32768) covers larger tile counts; the
-    kernels fold the second axis back in with
-    `program_id(0) + program_id(1) * num_programs(0)`."""
-    if t <= 65535:
-        return (t,)
-    axis1 = triton.cdiv(t, 32768)
-    axis0 = triton.cdiv(t, axis1)
-    return (axis0, axis1)
+@triton.jit
+def _linear_fast(
+    D,
+    S,
+    OFF,
+    SZ,
+    N: tl.constexpr,
+    W: tl.constexpr,
+    FROM: tl.constexpr,
+    B: tl.constexpr,
+    I32: tl.constexpr,
+):
+    dt: tl.constexpr = tl.int32 if I32 else tl.int64
+    pid = tl.program_id(0).to(dt) + tl.program_id(1).to(dt) * 32768
+    i = pid * B + tl.arange(0, B).to(dt)
+    off = tl.load(OFF).to(dt) * W
+    size = tl.load(SZ).to(dt) * W
+    source = i + off if FROM else i
+    dest = i if FROM else i + off
+    value = tl.load(S + source, (i < N) & (i < size), other=0)
+    tl.store(D + dest, value, (i < N) & (i < size))
 
 
 def _frozen_fast(dst, src, dim, offset, sz, offset_src):
@@ -116,21 +85,11 @@ def _frozen_fast(dst, src, dim, offset, sz, offset_src):
         w *= size
     n = min(dst.shape[0], src.shape[0]) * w
     if n:
-        # Address-width guard: n and off*W both feed 32-bit address math in
-        # the kernels, so switch to the 64-bit tile path before either can
-        # exceed 2**31 (off is a runtime scalar, hence the pessimistic bound).
-        wide = n * 2 >= 2**31 or w * max(src.shape[0], dst.shape[0]) >= 2**31
         if dst.is_contiguous() and src.is_contiguous():
-            # Small copies are per-core-latency-bound (a 1-tile launch is 2x
-            # slower than 8 tiles at [8,4096]); large copies want wide tiles
-            # (B=32768 is ~13x faster than B=2048 at [16384,4096] and still
-            # UB-safe for 1- and 2-byte dtypes). ~4M elements is the crossover.
-            if n <= 1 << 22:
-                b = max(4096, triton.next_power_of_2(triton.cdiv(n, 8)))
-                b = min(b, 16384)
-            else:
-                b = 32768
-            _copy_flat[_grid_for(triton.cdiv(n, b))](
+            b = 2048
+            t = triton.cdiv(n, b)
+            narrow = max(dst.numel(), src.numel()) + b < 2**31
+            _linear_fast[(min(t, 32768), triton.cdiv(t, 32768))](
                 dst,
                 src,
                 offset,
@@ -138,14 +97,15 @@ def _frozen_fast(dst, src, dim, offset, sz, offset_src):
                 n,
                 w,
                 offset_src,
-                wide,
                 b,
+                narrow,
                 num_warps=4,
                 num_stages=1,
             )
             return dst
         b = 1024
-        _copy_strided[_grid_for(triton.cdiv(n, b))](
+        t = triton.cdiv(n, b)
+        _copy[(min(t, 32768), triton.cdiv(t, 32768))](
             dst,
             src,
             offset,
@@ -156,8 +116,9 @@ def _frozen_fast(dst, src, dim, offset, sz, offset_src):
             tuple(dst.stride()),
             tuple(src.stride()),
             offset_src,
-            wide,
             b,
+            t,
+            False,
             num_warps=4,
             num_stages=1,
         )
@@ -180,13 +141,9 @@ def _alias_strided(
     FROM_SRC: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    """Shared-storage copy: dst and src view the same underlying storage, so
-    the result must be materialized into a fresh buffer to avoid a read-after-
-    overwrite hazard. For every element we keep the original value when the
-    row is outside the copied span and take the new value when it is inside."""
     i = (
         tl.cast(tl.program_id(0), tl.int64)
-        + tl.cast(tl.program_id(1), tl.int64) * tl.num_programs(0)
+        + tl.cast(tl.program_id(1), tl.int64) * 32768
     ) * BLOCK + tl.arange(0, BLOCK).to(tl.int64)
     row = i // W
     tail = i % W
@@ -219,7 +176,7 @@ def _shared_storage_copy(dst, src, offset, sz, offset_src):
         width *= size
     if dst.numel():
         tiles = triton.cdiv(dst.numel(), 256)
-        _alias_strided[_grid_for(tiles)](
+        _alias_strided[(min(tiles, 32768), triton.cdiv(tiles, 32768))](
             dst,
             src,
             out,

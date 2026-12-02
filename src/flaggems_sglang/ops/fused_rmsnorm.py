@@ -20,40 +20,6 @@ import triton.language as tl
 
 
 @triton.jit
-def _fused_rmsnorm_rows_kernel(
-    x_ptr,
-    weight_ptr,
-    out_ptr,
-    eps,
-    n_rows,
-    row_width: tl.constexpr,
-    rows_per_cta: tl.constexpr,
-):
-    """Multi-row grid-stride: each program owns rows_per_cta rows of one
-    row_width-wide tile and loads the weight vector once.
-
-    At [4096, 1024] the one-row-per-CTA kernel spent its whole budget on
-    CTA launch/dispatch (4096 CTAs x 1024 lanes = 0.164 ms, 0.59x the
-    reference).  Re-batching rows into wider tiles cuts dispatch by the
-    row factor: ROWS=16 x 256 CTAs measured 0.0165 ms (10x faster) with
-    identical results.  The weight load amortizes across rows too.
-    """
-    pid = tl.program_id(0)
-    nprog = tl.num_programs(0)
-    columns = tl.arange(0, row_width)
-    weight = tl.load(weight_ptr + columns).to(tl.float32)
-    for rb in range(pid, tl.cdiv(n_rows, rows_per_cta), nprog):
-        rows = rb * rows_per_cta + tl.arange(0, rows_per_cta)
-        rmask = rows < n_rows
-        base = rows.to(tl.int64)[:, None] * row_width + columns[None, :]
-        m = rmask[:, None]
-        x = tl.load(x_ptr + base, mask=m, other=0.0).to(tl.float32)
-        mean_square = tl.sum(x * x, axis=1) / row_width
-        inv_rms = 1.0 / tl.sqrt(mean_square + eps)
-        tl.store(out_ptr + base, x * inv_rms[:, None] * weight[None, :], mask=m)
-
-
-@triton.jit
 def _fused_rmsnorm_kernel(
     x_ptr,
     weight_ptr,
@@ -88,30 +54,6 @@ def fused_rmsnorm(
     output = torch.empty_like(x)
     row_count = x.numel() // row_width
     block_size = triton.next_power_of_2(row_width)
-    # num_warps scaled by row width: 2 warps was 0.56x the reference at
-    # [4096, 1024]; 8 warps there reached 0.0013 ms (6x faster) and
-    # 16 warps won at 4096/8192-wide rows.  num_warps=4 was best at
-    # [512, 1024].
-    num_warps = 16 if row_width >= 4096 else (8 if row_width >= 1024 else 4)
-    # Many-row tensors: re-batch rows into multi-row tiles.  One row per CTA
-    # burns the budget on CTA dispatch (0.59x reference at [4096, 1024]);
-    # ROWS=16 x 256 CTAs measured 10x faster there with identical results.
-    # Tiles stay <= 8192 lanes (rows_per_cta * row_width).
-    if row_count >= 1024 and row_width <= 8192:
-        rows_per_cta = max(1, 8192 // row_width)
-        nprog = triton.cdiv(row_count, rows_per_cta)
-        _fused_rmsnorm_rows_kernel[(nprog,)](
-            x,
-            weight,
-            output,
-            eps,
-            row_count,
-            row_width=row_width,
-            rows_per_cta=rows_per_cta,
-            num_warps=8,
-            num_stages=1,
-        )
-        return output
     _fused_rmsnorm_kernel[(row_count,)](
         x,
         weight,
@@ -119,7 +61,7 @@ def fused_rmsnorm(
         eps,
         row_width=row_width,
         block_size=block_size,
-        num_warps=num_warps,
+        num_warps=2,
     )
     return output
 

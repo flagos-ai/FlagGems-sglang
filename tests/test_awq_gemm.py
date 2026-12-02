@@ -116,9 +116,10 @@ def test_awq_gemm(case_idx):
 
     expected = get_reference("awq_gemm")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.awq_gemm import awq_gemm
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    awq_gemm = flaggems_sglang.get_op("awq_gemm")
+    if awq_gemm is None:
         pytest.skip("quantization/awq_gemm ops module not found")
         return
 

@@ -147,11 +147,10 @@ def test_quant_store_kv_mxfp8(case_idx):
 
     expected = get_reference("quant_store_kv_mxfp8")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.quant_store_kv_mxfp8 import (
-            quant_store_kv_mxfp8,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    quant_store_kv_mxfp8 = flaggems_sglang.get_op("quant_store_kv_mxfp8")
+    if quant_store_kv_mxfp8 is None:
         pytest.skip("quantization/quant_store_kv_mxfp8 ops module not found")
         return
 

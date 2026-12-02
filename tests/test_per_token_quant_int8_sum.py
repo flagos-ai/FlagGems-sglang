@@ -98,11 +98,12 @@ def test_per_token_quant_int8_sum(case_idx):
 
     expected = get_reference("per_token_quant_int8_sum")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.per_token_quant_int8_sum import (
-            per_token_quant_int8_sum,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_token_quant_int8_sum = flaggems_sglang.get_op(
+        "per_token_quant_int8_sum"
+    )
+    if per_token_quant_int8_sum is None:
         pytest.skip(
             "quantization/per_token_quant_int8_sum ops module not found"
         )
