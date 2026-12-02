@@ -170,7 +170,9 @@ def _moe_gemm_kernel(
         for k in range(0, K, BLOCK_K):
             a = tl.load(A_ptr + a_off[:, None] + (k + offs_k)[None, :])
             b = tl.load(
-                B_ptr + b_off + (k + offs_k)[None, :], mask=n_mask[:, None], other=0.0
+                B_ptr + b_off + (k + offs_k)[None, :],
+                mask=n_mask[:, None],
+                other=0.0,
             )
             acc += tl.dot(a, tl.trans(b))
         w = tl.load(W_ptr + tl.minimum(j, NREAL - 1)).to(tl.float32)
@@ -264,7 +266,9 @@ def fused_moe_gemm(
         return output
 
     bm = max(32, min(_BLOCK_M, triton.next_power_of_2(top_k)))
-    sorted_ids, expert_ids, npad, maxpad = _moe_align(topk_ids_work, bm, int(B.shape[0]))
+    sorted_ids, expert_ids, npad, maxpad = _moe_align(
+        topk_ids_work, bm, int(B.shape[0])
+    )
 
     # C is the padded row layout; callers index [t * top_k + s] through the
     # rank of that slot, which equals its padded row because rows inside an

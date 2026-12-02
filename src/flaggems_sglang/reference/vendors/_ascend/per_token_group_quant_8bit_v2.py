@@ -30,11 +30,5 @@ def reference(input, output_q, output_s, group_size, eps, min_8bit, max_8bit):
     y = (x / scale).clamp(min_8bit, max_8bit)
     # fp8 casts must happen off-device on Ascend; int8 keeps the bytes intact
     # for the device round trip.
-    q = (
-        y.cpu()
-        .to(output_q.dtype)
-        .view(torch.uint8)
-        .npu()
-        .view(output_q.dtype)
-    )
+    q = y.cpu().to(output_q.dtype).view(torch.uint8).npu().view(output_q.dtype)
     return q.reshape(output_q.shape), scale.reshape(output_s.shape).float()

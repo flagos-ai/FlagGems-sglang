@@ -62,8 +62,12 @@ def _c2_dense_two_i64(
     da = tl.arange(0, A64)
     db = tl.arange(0, B64)
     ob = rows[:, None] * D64
-    a = tl.load(pa + rows[:, None] * A64 + da[None, :], mask=rm[:, None], other=0)
-    b = tl.load(pb + rows[:, None] * B64 + db[None, :], mask=rm[:, None], other=0)
+    a = tl.load(
+        pa + rows[:, None] * A64 + da[None, :], mask=rm[:, None], other=0
+    )
+    b = tl.load(
+        pb + rows[:, None] * B64 + db[None, :], mask=rm[:, None], other=0
+    )
     tl.store(po + ob + da[None, :], a, mask=rm[:, None])
     tl.store(po + ob + A64 + db[None, :], b, mask=rm[:, None])
 
@@ -212,9 +216,7 @@ def concat_mla_absorb_q(a, b):
     d = a_last + b_last
     rows = (a.numel() // a_last) if a_last else (b.numel() // b_last)
     if rows == 0 or d == 0:
-        return torch.empty(
-            a.shape[:-1] + (d,), dtype=a.dtype, device=a.device
-        )
+        return torch.empty(a.shape[:-1] + (d,), dtype=a.dtype, device=a.device)
 
     if not a.is_contiguous():
         a = a.contiguous()
@@ -222,9 +224,7 @@ def concat_mla_absorb_q(a, b):
         b = b.contiguous()
 
     if (a_last & (a_last - 1)) == 0 and (b_last & (b_last - 1)) == 0:
-        out = torch.empty(
-            a.shape[:-1] + (d,), dtype=a.dtype, device=a.device
-        )
+        out = torch.empty(a.shape[:-1] + (d,), dtype=a.dtype, device=a.device)
         r, w = _tier(rows)
         epl = 8 // a.element_size()
         use_i64 = _row_bytes_ok(a, b)

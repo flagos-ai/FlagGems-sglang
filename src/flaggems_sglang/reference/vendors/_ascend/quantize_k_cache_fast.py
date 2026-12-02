@@ -53,12 +53,12 @@ def reference(k_nope, k_rope, group_size=128):
         output_u8[
             :,
             dim_nope + tile_idx * 4 : dim_nope + tile_idx * 4 + 4,
-        ] = scale.unsqueeze(-1).view(torch.uint8).npu()
+        ] = (
+            scale.unsqueeze(-1).view(torch.uint8).npu()
+        )
 
         quant = (tile / scale.unsqueeze(-1)).clamp(_FP8_MIN, _FP8_MAX)
-        output_u8[:, lo:hi] = (
-            quant.to(_FP8_DTYPE).view(torch.uint8).npu()
-        )
+        output_u8[:, lo:hi] = quant.to(_FP8_DTYPE).view(torch.uint8).npu()
 
     return output_u8.view(_FP8_DTYPE)
 

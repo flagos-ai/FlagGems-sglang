@@ -42,7 +42,6 @@ def reference(
 ):
     num_experts = num_recv_tokens_per_expert.shape[0]
     t, topk = recv_topk.shape
-    hidden = recv_x.shape[1]
 
     # Pass 1: padded-per-expert start offsets, and the m_indices map (expert id
     # for the valid rows of each expert's slab, -1 for its padding tail).

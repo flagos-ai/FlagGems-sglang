@@ -86,9 +86,7 @@ def _single_w4_s3_kernel(
     # new_state = [s1, s2, x]: shift the flat state tile left by one and
     # overwrite every third lane with x (three gathers + a where, no loop).
     shifted = tl.gather(state_flat, tl.minimum(linear3 + 1, BLOCK * 3 - 1), 0)
-    x_gathered = tl.gather(
-        x_value, tl.minimum(linear3 // 3, BLOCK - 1), 0
-    )
+    x_gathered = tl.gather(x_value, tl.minimum(linear3 // 3, BLOCK - 1), 0)
     new_values = tl.where(linear3 % 3 == 2, x_gathered, shifted)
     tl.store(
         new_state + row_base * 3 + linear3,
@@ -134,18 +132,22 @@ def _extend_w4_s3_kernel(
     for t0 in range(0, seqlen, BLOCK_T):
         t = t0 + tl.arange(0, BLOCK_T)
         tmask = mask[:, None] & (t[None, :] < seqlen)
-        xt = tl.load(
-            x_base[:, None] + t[None, :], mask=tmask, other=0.0
-        ).to(tl.float32)
+        xt = tl.load(x_base[:, None] + t[None, :], mask=tmask, other=0.0).to(
+            tl.float32
+        )
         tsel0 = t[None, :]
         s_t0 = tl.load(
             s_base[:, None] + tsel0, mask=tmask & (tsel0 < 3), other=0.0
         ).to(tl.float32)
         s_t1 = tl.load(
-            s_base[:, None] + (tsel0 + 1), mask=tmask & (tsel0 + 1 < 3), other=0.0
+            s_base[:, None] + (tsel0 + 1),
+            mask=tmask & (tsel0 + 1 < 3),
+            other=0.0,
         ).to(tl.float32)
         s_t2 = tl.load(
-            s_base[:, None] + (tsel0 + 2), mask=tmask & (tsel0 + 2 < 3), other=0.0
+            s_base[:, None] + (tsel0 + 2),
+            mask=tmask & (tsel0 + 2 < 3),
+            other=0.0,
         ).to(tl.float32)
         x_t0 = tl.load(
             x_base[:, None] + (tsel0 - 3), mask=tmask & (tsel0 >= 3), other=0.0
@@ -160,14 +162,20 @@ def _extend_w4_s3_kernel(
         c1 = tl.where(tsel0 + 1 < 3, s_t1, x_t1)
         c2 = tl.where(tsel0 + 2 < 3, s_t2, x_t2)
         acc = (
-            c0 * w0[:, None] + c1 * w1[:, None] + c2 * w2[:, None] + xt * w3[:, None]
+            c0 * w0[:, None]
+            + c1 * w1[:, None]
+            + c2 * w2[:, None]
+            + xt * w3[:, None]
         )
         if has_bias:
             acc += bv[:, None]
         if use_silu:
             acc *= tl.sigmoid(acc)
         tl.store(
-            out + batch_idx * (dim * seqlen) + dim_idx[:, None] * seqlen + t[None, :],
+            out
+            + batch_idx * (dim * seqlen)
+            + dim_idx[:, None] * seqlen
+            + t[None, :],
             acc,
             mask=tmask,
         )
@@ -177,7 +185,9 @@ def _extend_w4_s3_kernel(
     nmask = mask[:, None] & (nj[None, :] < 3)
     from_state = (seqlen + nj)[None, :] < 3
     s_val = tl.load(
-        s_base[:, None] + (seqlen + nj)[None, :], mask=nmask & from_state, other=0.0
+        s_base[:, None] + (seqlen + nj)[None, :],
+        mask=nmask & from_state,
+        other=0.0,
     )
     x_val = tl.load(
         x_base[:, None] + (seqlen + nj - 3)[None, :],
@@ -438,13 +448,13 @@ def _native_update(x, conv_state, weight, bias, activation, squeeze_last):
     off = state_len + 1 - width
     wf = weight.float()
     if seqlen == 1:
-        val = (x_cat_f[:, :, off:off + width] * wf.unsqueeze(0)).sum(-1)
+        val = (x_cat_f[:, :, off : off + width] * wf.unsqueeze(0)).sum(-1)
         if bias is not None:
             val = val + bias.float()
     else:
         val = None
         for j in range(width):
-            term = x_cat_f[:, :, off + j:off + j + seqlen] * wf[:, j:j + 1]
+            term = x_cat_f[:, :, off + j : off + j + seqlen] * wf[:, j : j + 1]
             val = term if val is None else val + term
         if bias is not None:
             val = val + bias.float().unsqueeze(-1)

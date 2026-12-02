@@ -2001,8 +2001,6 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
             repair_b904 = b
             repair_bs904 = b_scale_bytes828
             repair_out904 = out
-            repair_fa904 = fa
-            repair_fb904 = fb
             _range_guarded_flags_pointer904.run(
                 repair_a904,
                 repair_as904,
@@ -2111,7 +2109,6 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
 
 def mxfp8_block_scaled_matmul(a, a_scale, b, b_scale, output_dtype):
     m, k = a.shape
-    n = b.shape[0]
     # The single-kernel fused path loses to the decode+gemm pipeline on this
     # toolchain: mspti reports per-kernel latency, and the pipeline's small
     # kernels (0.001-0.004ms each) beat the fused kernel (0.083ms for

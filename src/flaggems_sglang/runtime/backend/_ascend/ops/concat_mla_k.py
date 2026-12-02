@@ -104,7 +104,9 @@ def _concat_mla_k_kernel(
             block_shape=(1, BLOCK_H, BLOCK_N),
             order=(2, 1, 0),
         )
-        nope = tl.load(src_nope, boundary_check=(0, 1, 2), padding_option="zero")
+        nope = tl.load(
+            src_nope, boundary_check=(0, 1, 2), padding_option="zero"
+        )
         tl.store(dst_nope, nope, boundary_check=(0, 1, 2))
         src_rope = tl.make_block_ptr(
             base=rope_ptr,
@@ -122,7 +124,9 @@ def _concat_mla_k_kernel(
             block_shape=(1, BLOCK_H, BLOCK_R),
             order=(2, 1, 0),
         )
-        rope = tl.load(src_rope, boundary_check=(0, 1, 2), padding_option="zero")
+        rope = tl.load(
+            src_rope, boundary_check=(0, 1, 2), padding_option="zero"
+        )
         rope = tl.broadcast_to(rope, (1, BLOCK_H, BLOCK_R))
         tl.store(dst_rope, rope, boundary_check=(0, 1, 2))
 
@@ -154,9 +158,7 @@ def concat_mla_k(k, k_nope, k_rope):
         return out
     if tokens * heads * nope_dim >= 2 * 1024 * 1024:
         # Bandwidth regime: the native cat kernels beat the Triton scatter.
-        torch.cat(
-            [k_nope, k_rope.expand(-1, heads, -1)], dim=-1, out=out
-        )
+        torch.cat([k_nope, k_rope.expand(-1, heads, -1)], dim=-1, out=out)
         return out
     if _can_fuse_fused_row(tokens, heads, nope_dim, rope_dim, k_nope, k_rope):
         # One contiguous full-row store per token; no partial cache lines.

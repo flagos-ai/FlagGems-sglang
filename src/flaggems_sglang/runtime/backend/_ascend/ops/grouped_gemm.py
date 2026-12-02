@@ -15,6 +15,7 @@
 import torch
 import triton
 import triton.language as tl
+from triton.language import int32 as i32
 
 
 @triton.jit(do_not_specialize=["OFFS", "SCHED"])

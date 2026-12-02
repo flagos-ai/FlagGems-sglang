@@ -65,7 +65,9 @@ def _qk_ln_rows(
             xc = x - mean[:, None]
             var = tl.sum(xc * xc, axis=1) / D
             y = xc * tl.rsqrt(var + eps)[:, None]
-            tl.store(k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty), mask=km)
+            tl.store(
+                k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty), mask=km
+            )
     else:
         qm = (rows < q_rows)[:, None]
         km = (rows < k_rows)[:, None]

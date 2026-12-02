@@ -44,22 +44,16 @@ def reference(quant_k_cache, group_size=128):
     bytes_cpu = quant_k_cache.view(torch.uint8).cpu()
 
     nope_q_u8 = bytes_cpu[:, :_DIM_NOPE]
-    nope_s = bytes_cpu[
-        :, _DIM_NOPE : _DIM_NOPE + num_tiles * 4
-    ].view(torch.float32)
-    rope = bytes_cpu[:, _DIM_NOPE + num_tiles * 4 :].view(
-        torch.bfloat16
+    nope_s = bytes_cpu[:, _DIM_NOPE : _DIM_NOPE + num_tiles * 4].view(
+        torch.float32
     )
+    rope = bytes_cpu[:, _DIM_NOPE + num_tiles * 4 :].view(torch.bfloat16)
     output[:, _DIM_NOPE:] = rope.npu()
 
     for tile_idx in range(num_tiles):
         lo = tile_idx * group_size
         hi = lo + group_size
-        cur_nope = (
-            nope_q_u8[:, lo:hi]
-            .view(_FP8_DTYPE)
-            .to(torch.float32)
-        )
+        cur_nope = nope_q_u8[:, lo:hi].view(_FP8_DTYPE).to(torch.float32)
         cur_scale = nope_s[:, tile_idx].unsqueeze(-1)
         output[:, lo:hi] = (cur_nope * cur_scale).npu()
 

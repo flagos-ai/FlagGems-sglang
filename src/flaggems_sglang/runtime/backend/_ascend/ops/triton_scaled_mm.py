@@ -277,7 +277,9 @@ def _decode_mode(dtype):
     return 0
 
 
-def _scaled_mm_torch_fp8(input, weight, scale_a, scale_b, out_dtype, bias=None):
+def _scaled_mm_torch_fp8(
+    input, weight, scale_a, scale_b, out_dtype, bias=None
+):
     # fp8 path for Ascend. On-NPU fp8 upcasts are unsupported
     # (aclnnInplaceCopy has no fp8 kernel) and no native fp8 tl.dot exists
     # on this hardware, so decoding happens on the host — exactly like the

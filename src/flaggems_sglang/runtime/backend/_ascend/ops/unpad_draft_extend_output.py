@@ -44,8 +44,16 @@ _MIN_CTAS = 32  # keep at least this many programs in flight
 
 
 @triton.jit
-def _copy_req(X, C, Y, BS, TH: tl.constexpr, HD: tl.constexpr, B: tl.constexpr,
-              NB: tl.constexpr):
+def _copy_req(
+    X,
+    C,
+    Y,
+    BS,
+    TH: tl.constexpr,
+    HD: tl.constexpr,
+    B: tl.constexpr,
+    NB: tl.constexpr,
+):
     pid = tl.program_id(0)
     for r in tl.static_range(NB):
         b = pid * NB + r

@@ -57,13 +57,7 @@ def reference(A, expert_offsets, problem_sizes, group_size):
     q = torch.where(valid[:, None], q, torch.zeros_like(q))
     # fp8 casts must happen off-device on Ascend; uint8 keeps the bytes
     # intact for the device round trip.
-    a_q = (
-        q.cpu()
-        .to(_FP8_DTYPE)
-        .view(torch.uint8)
-        .npu()
-        .view(_FP8_DTYPE)
-    )
+    a_q = q.cpu().to(_FP8_DTYPE).view(torch.uint8).npu().view(_FP8_DTYPE)
     sfa = torch.zeros((M, groups), dtype=torch.float32, device=A.device)
     gi = torch.arange(groups, device=A.device)
     dest = (

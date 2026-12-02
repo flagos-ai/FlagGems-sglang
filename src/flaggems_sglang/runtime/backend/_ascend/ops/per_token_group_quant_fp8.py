@@ -387,7 +387,6 @@ def per_token_group_quant_fp8(x, group_size):
         shape[:-1] + (shape[-1] // group_size,), dtype=torch.float32
     )
     scale_address = s
-    input_address = 0
     inp = x
     groups = x.numel() // group_size
     if groups:

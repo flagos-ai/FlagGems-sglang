@@ -30,9 +30,7 @@ _DIM_ROPE = 64
 def reference(
     quant_k_cache, page_table_1_flattened, group_size, extra_rows, out
 ):
-    cache = quant_k_cache.view(torch.uint8).view(
-        -1, quant_k_cache.shape[-1]
-    )
+    cache = quant_k_cache.view(torch.uint8).view(-1, quant_k_cache.shape[-1])
     num_tokens = page_table_1_flattened.shape[0]
     num_tiles = _DIM_NOPE // group_size
     total_rows = num_tokens + extra_rows

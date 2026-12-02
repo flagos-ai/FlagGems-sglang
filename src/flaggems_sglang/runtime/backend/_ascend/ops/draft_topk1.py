@@ -155,7 +155,9 @@ def _draft_topk1_direct_draft_kernel(
         mask=draft_mask,
         other=0,
     )
-    values = tl.where(draft_columns == DRAFT_TOKEN_COLUMN, selected_index, values)
+    values = tl.where(
+        draft_columns == DRAFT_TOKEN_COLUMN, selected_index, values
+    )
     tl.store(
         out_draft_tokens_ptr
         + row * stride_out_draft_batch
@@ -246,7 +248,9 @@ def _draft_topk1_pick_winner_kernel(
     )
     global_max = tl.max(partial_values, axis=0)
     selected_partition = tl.min(
-        tl.where(partial_values == global_max, partitions, PARTITION_COUNT_POW2)
+        tl.where(
+            partial_values == global_max, partitions, PARTITION_COUNT_POW2
+        )
     )
     row_base = logits_ptr + row * stride_logits_batch
     partition_base = selected_partition * BLOCK_VOCAB

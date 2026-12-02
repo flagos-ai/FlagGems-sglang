@@ -28,10 +28,4 @@ def reference(x, scale_inv, fp8_dtype):
     y = (x.to(torch.float32) * scale_inv).clamp(-fp8_max, fp8_max)
     # fp8 casts must happen off-device on Ascend; uint8 keeps the bytes
     # intact for the device round trip.
-    return (
-        y.cpu()
-        .to(fp8_dtype)
-        .view(torch.uint8)
-        .npu()
-        .view(fp8_dtype)
-    )
+    return y.cpu().to(fp8_dtype).view(torch.uint8).npu().view(fp8_dtype)

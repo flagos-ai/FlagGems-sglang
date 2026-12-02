@@ -91,8 +91,12 @@ def _fused_dual_residual_rmsnorm_rows_kernel(
     pid = tl.program_id(0)
     cols = tl.arange(0, BLOCK_SIZE)
     col_mask = cols < hidden
-    weight1 = tl.load(weight1_ptr + cols, mask=col_mask, other=0.0).to(tl.float32)
-    weight2 = tl.load(weight2_ptr + cols, mask=col_mask, other=0.0).to(tl.float32)
+    weight1 = tl.load(weight1_ptr + cols, mask=col_mask, other=0.0).to(
+        tl.float32
+    )
+    weight2 = tl.load(weight2_ptr + cols, mask=col_mask, other=0.0).to(
+        tl.float32
+    )
     rows = pid * ROWS + tl.arange(0, ROWS)
     tile_mask = (rows < n_rows)[:, None] & col_mask[None, :]
     offsets = rows[:, None] * stride_x + cols[None, :]
@@ -109,7 +113,9 @@ def _fused_dual_residual_rmsnorm_rows_kernel(
     )
     mid = (residual + normalized1).to(residual_ptr.dtype.element_ty)
     tl.store(
-        mid_ptr + rows[:, None] * stride_mid + cols[None, :], mid, mask=tile_mask
+        mid_ptr + rows[:, None] * stride_mid + cols[None, :],
+        mid,
+        mask=tile_mask,
     )
 
     # The reference rounds the first normalized value before adding residual,

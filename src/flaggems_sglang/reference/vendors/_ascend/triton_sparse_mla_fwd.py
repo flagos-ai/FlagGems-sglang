@@ -36,9 +36,12 @@ def reference(q_nope, q_rope, kv, indices, sm_scale, d_v):
     q = torch.cat([widen(q_nope), widen(q_rope)], dim=-1)
     idx = indices.reshape(seq, topk)
     valid = idx >= 0
-    gathered = kv.reshape(-1, dim).cpu().float().npu()[
-        idx.clamp(min=0).to(torch.int64)
-    ]
+    gathered = (
+        kv.reshape(-1, dim)
+        .cpu()
+        .float()
+        .npu()[idx.clamp(min=0).to(torch.int64)]
+    )
 
     # kv[idx, :d_v] serves as both K's main half and V.
     qk = torch.einsum("shd,skd->shk", q, gathered) * sm_scale

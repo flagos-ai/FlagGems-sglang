@@ -80,7 +80,11 @@ def gate_topk(x, k):
     # M=4096) and matches torch.topk semantics by construction -- the
     # reference IS torch.topk.  The Triton kernel stays as the fallback for
     # non-contiguous or non-floating inputs where aclnn dispatch may differ.
-    if x.is_contiguous() and x.dtype in (torch.bfloat16, torch.float16, torch.float32):
+    if x.is_contiguous() and x.dtype in (
+        torch.bfloat16,
+        torch.float16,
+        torch.float32,
+    ):
         values, indices = torch.topk(x, k, dim=-1, sorted=True)
         return values, indices.to(torch.int32)
     M, N = x.shape

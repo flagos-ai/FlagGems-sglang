@@ -101,7 +101,9 @@ def _qkv_lora_b_even(
     accumulator = tl.dot(x_tile, weight_tile)
     base = tl.load(base_ptr + rows[:, None] * STRIDE_OUT_ROW + cols_n[None, :])
     result = base + accumulator * scaling
-    tl.store(out_ptr + rows[:, None] * STRIDE_OUT_ROW + cols_n[None, :], result)
+    tl.store(
+        out_ptr + rows[:, None] * STRIDE_OUT_ROW + cols_n[None, :], result
+    )
 
 
 @triton.jit
@@ -178,7 +180,9 @@ def _qkv_lora_b_cleanup(
         rows = row_tail + tl.arange(0, BLOCK_S)
         row_mask = rows < seg_end
         x_tile = tl.load(
-            x_ptr + rows[:, None] * STRIDE_X_ROW + (slice_id * R + cols_r[None, :]),
+            x_ptr
+            + rows[:, None] * STRIDE_X_ROW
+            + (slice_id * R + cols_r[None, :]),
             mask=row_mask[:, None] & rank_mask[None, :],
             other=0,
         )
@@ -208,7 +212,9 @@ def _qkv_lora_b_cleanup(
         cols = col_tail + tl.arange(0, BLOCK_N)
         col_mask = cols < output_end
         x_tile = tl.load(
-            x_ptr + rows[:, None] * STRIDE_X_ROW + (slice_id * R + cols_r[None, :]),
+            x_ptr
+            + rows[:, None] * STRIDE_X_ROW
+            + (slice_id * R + cols_r[None, :]),
             mask=row_mask[:, None] & rank_mask[None, :],
             other=0,
         )

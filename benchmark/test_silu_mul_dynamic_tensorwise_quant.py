@@ -39,9 +39,9 @@ def _input_fn(shape, cur_dtype, device):
     # view as fp8 (bytes are identical to a zeroed fp8 buffer).
     yield dict(
         input=inp.contiguous(),
-        output=torch.zeros(
-            (t, inter), dtype=torch.int8, device=device
-        ).view(torch.float8_e4m3fn),
+        output=torch.zeros((t, inter), dtype=torch.int8, device=device).view(
+            torch.float8_e4m3fn
+        ),
         scale=torch.zeros(1, dtype=torch.float32, device=device),
         num_tokens_tensor=torch.tensor([t], dtype=torch.int32, device=device),
         expected_num_tokens=t,

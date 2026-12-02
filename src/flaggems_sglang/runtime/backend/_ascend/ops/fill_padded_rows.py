@@ -71,9 +71,7 @@ def _fill_strided_kernel(
         mask=mask & keep,
         other=fill_value,
     )
-    tl.store(
-        out_ptr + row * stride_o0 + col * stride_o1, v, mask=mask
-    )
+    tl.store(out_ptr + row * stride_o0 + col * stride_o1, v, mask=mask)
 
 
 def fill_padded_rows(x, num_token_non_padded, fill_value):

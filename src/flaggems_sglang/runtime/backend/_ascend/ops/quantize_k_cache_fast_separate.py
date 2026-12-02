@@ -34,9 +34,7 @@ def _encode_fp8_e4m3(x_f32):
 
 
 @triton.jit
-def _quantize_nope_rope_tiny(
-    kn_ptr, kr_ptr, q_ptr, qi_ptr, r_ptr, num_rows
-):
+def _quantize_nope_rope_tiny(kn_ptr, kr_ptr, q_ptr, qi_ptr, r_ptr, num_rows):
     """Tiny-T path: grid = (T * 8,). Eight CTAs per row -- four 128-elem
     quant tiles plus four 16-element rope chunks -- so even one row engages
     multiple cores. The scale word for each tile goes out as a single int32

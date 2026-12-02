@@ -33,11 +33,7 @@ def reference(k_nope, k_pe, v, k_scale_inv, v_scale_inv, fp8_dtype):
 
     fp8_max = torch.finfo(fp8_dtype).max
     k_out = (
-        (k * k_scale_inv)
-        .clamp(-fp8_max, fp8_max)
-        .cpu()
-        .to(fp8_dtype)
-        .npu()
+        (k * k_scale_inv).clamp(-fp8_max, fp8_max).cpu().to(fp8_dtype).npu()
     )
     v_out = (
         (v.to(torch.float32) * v_scale_inv)

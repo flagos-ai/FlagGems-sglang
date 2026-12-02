@@ -54,9 +54,7 @@ def reference(quant_k_cache, page_table_1_flattened, group_size=128):
     for tile_idx in range(num_tiles):
         lo = tile_idx * group_size
         hi = lo + group_size
-        cur_nope = (
-            nope_q_u8[:, lo:hi].view(_FP8_DTYPE).to(torch.float32)
-        )
+        cur_nope = nope_q_u8[:, lo:hi].view(_FP8_DTYPE).to(torch.float32)
         cur_scale = nope_s[:, tile_idx].unsqueeze(-1)
         output[:, lo:hi] = (cur_nope * cur_scale).npu()
 

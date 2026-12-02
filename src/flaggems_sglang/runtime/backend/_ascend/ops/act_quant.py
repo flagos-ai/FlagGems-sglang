@@ -15,7 +15,6 @@
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cann import extension as al
 
 
 @triton.jit
@@ -116,11 +115,16 @@ def _kernel(X, Q, S, META: tl.constexpr):
         if not ROUND and BLOCK == GROUP and (BLOCK >= 2):
             code = _encode(quantized, ROUND, True)
             pairs = tl.arange(0, BLOCK)
-            tl.store(Q + groups[:, None] * GROUP + pairs[None, :], code.to(tl.int8))
+            tl.store(
+                Q + groups[:, None] * GROUP + pairs[None, :], code.to(tl.int8)
+            )
         else:
             code = _encode(quantized, ROUND)
             if BLOCK == GROUP:
-                tl.store(Q + groups[:, None] * GROUP + lanes[None, :], code.to(tl.int8))
+                tl.store(
+                    Q + groups[:, None] * GROUP + lanes[None, :],
+                    code.to(tl.int8),
+                )
             else:
                 tl.store(
                     Q + groups[:, None] * GROUP + lanes[None, :],
@@ -334,7 +338,9 @@ def _strided_kernel(
             quantized = tl.div_rn(value, scale[:, None])
         code = _encode(quantized, ROUND)
         if BLOCK == GROUP:
-            tl.store(Q + groups[:, None] * GROUP + lanes[None, :], code.to(tl.int8))
+            tl.store(
+                Q + groups[:, None] * GROUP + lanes[None, :], code.to(tl.int8)
+            )
         else:
             tl.store(
                 Q + groups[:, None] * GROUP + lanes[None, :],

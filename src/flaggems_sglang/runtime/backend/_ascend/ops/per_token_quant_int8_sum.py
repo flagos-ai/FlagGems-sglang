@@ -12,14 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import struct
-
 import torch
 import triton
 import triton.language as tl
-from triton.language import bfloat16 as bf16
-from triton.language import float32 as fp32
-from triton.language import int8 as i8
 
 
 @triton.jit

@@ -69,7 +69,15 @@ def _pack_tiny(kn_ptr, kr_ptr, q_ptr, qi_ptr, num_rows):
 
 
 @tr.jit
-def _copy(X, output_ptr, N: tl.constexpr, D: tl.constexpr, XS: tl.constexpr, XC: tl.constexpr, B: tl.constexpr):
+def _copy(
+    X,
+    output_ptr,
+    N: tl.constexpr,
+    D: tl.constexpr,
+    XS: tl.constexpr,
+    XC: tl.constexpr,
+    B: tl.constexpr,
+):
     i = tl.program_id(0) * B + tl.arange(0, B)
     value = tl.load(X + i // D * XS + i % D * XC, i < N * D, 0)
     tl.store(output_ptr + i, value, i < N * D)
@@ -119,9 +127,15 @@ def _pack_bytes2(X, R, Q, M: tl.constexpr, BR: tl.constexpr):
     scale_bits = scale.to(tl.int32, bitcast=True)
     gm = (groups < N * NG) & (tl.arange(0, BG) < BR * NG)
     tl.store(Q + rows * QS + D + tiles * 4, scale_bits.to(tl.uint8), gm)
-    tl.store(Q + rows * QS + D + tiles * 4 + 1, (scale_bits >> 8).to(tl.uint8), gm)
-    tl.store(Q + rows * QS + D + tiles * 4 + 2, (scale_bits >> 16).to(tl.uint8), gm)
-    tl.store(Q + rows * QS + D + tiles * 4 + 3, (scale_bits >> 24).to(tl.uint8), gm)
+    tl.store(
+        Q + rows * QS + D + tiles * 4 + 1, (scale_bits >> 8).to(tl.uint8), gm
+    )
+    tl.store(
+        Q + rows * QS + D + tiles * 4 + 2, (scale_bits >> 16).to(tl.uint8), gm
+    )
+    tl.store(
+        Q + rows * QS + D + tiles * 4 + 3, (scale_bits >> 24).to(tl.uint8), gm
+    )
     rr = tl.program_id(0) * BR + tl.arange(0, BR)
     rc = tl.arange(0, 2 * RB)
     mask = (rr[:, None] < N) & (rc[None, :] < 2 * DR)
@@ -425,7 +439,9 @@ def quantize_k_cache_fast(k_nope, k_rope, group_size=128):
     width = d + ng * 4 + dr * 2
     if n < 4096:
         physical = width
-        output = torch.empty((n, width), dtype=torch.uint8, device=k_nope.device)
+        output = torch.empty(
+            (n, width), dtype=torch.uint8, device=k_nope.device
+        )
     else:
         physical = tr.cdiv(width, 128) * 128
         output = torch.empty_strided(

@@ -101,9 +101,9 @@ def _mrope_fused_kernel(
         ),
     )
     cache_base = cos_sin_cache_ptr + position * cache_stride
-    cos = tl.load(
-        cache_base + pair[None, :], mask=pair_mask, other=0.0
-    ).to(tl.float32)
+    cos = tl.load(cache_base + pair[None, :], mask=pair_mask, other=0.0).to(
+        tl.float32
+    )
     sin = tl.load(
         cache_base + HALF_ROTARY + pair[None, :], mask=pair_mask, other=0.0
     ).to(tl.float32)
@@ -113,8 +113,7 @@ def _mrope_fused_kernel(
     # ---- q heads ----
     head_q = tl.arange(0, Q_HEADS)
     q_row = (
-        offs_t[:, None, None] * q_stride
-        + head_q[None, :, None] * HEAD_SIZE
+        offs_t[:, None, None] * q_stride + head_q[None, :, None] * HEAD_SIZE
     )
     first_q = tl.load(
         q_ptr + q_row + pair[None, None, :],
@@ -145,8 +144,7 @@ def _mrope_fused_kernel(
     # ---- k heads ----
     head_k = tl.arange(0, K_HEADS)
     k_row = (
-        offs_t[:, None, None] * k_stride
-        + head_k[None, :, None] * HEAD_SIZE
+        offs_t[:, None, None] * k_stride + head_k[None, :, None] * HEAD_SIZE
     )
     first_k = tl.load(
         k_ptr + k_row + pair[None, None, :],

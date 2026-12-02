@@ -65,17 +65,13 @@ def _dequant_k_cache_fast_tiny(q_ptr, o_ptr, num_rows):
             )
         if sub >= 4:
             k = sub - 4
-            rraw = tl.load(
-                q_ptr + row * 656 + 528 + k * 32 + tl.arange(0, 32)
-            )
+            rraw = tl.load(q_ptr + row * 656 + 528 + k * 32 + tl.arange(0, 32))
             r2 = tl.reshape(rraw, (16, 2))
             r_lo, r_hi = tl.split(r2)
             word = (r_lo.to(tl.uint16) | (r_hi.to(tl.uint16) << 8)).to(
                 tl.bfloat16, bitcast=True
             )
-            tl.store(
-                o_ptr + row * 576 + 512 + k * 16 + tl.arange(0, 16), word
-            )
+            tl.store(o_ptr + row * 576 + 512 + k * 16 + tl.arange(0, 16), word)
 
 
 @triton.jit

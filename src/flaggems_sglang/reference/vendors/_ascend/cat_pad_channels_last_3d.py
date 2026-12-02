@@ -46,4 +46,6 @@ def reference(x, cache_x, padding, keep_cache_t):
     h0, h1 = ph_t, ph_t + x.shape[3]
     w0, w1 = pw_l, pw_l + x.shape[4]
     cache = out[:, :, out.shape[2] - keep_t :, h0:h1, w0:w1]
-    return out, cache.permute(0, 2, 3, 4, 1).contiguous().permute(0, 4, 1, 2, 3)
+    return out, cache.permute(0, 2, 3, 4, 1).contiguous().permute(
+        0, 4, 1, 2, 3
+    )

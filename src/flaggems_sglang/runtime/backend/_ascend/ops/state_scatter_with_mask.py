@@ -39,8 +39,11 @@ def _state_scatter_rows(
     rows_ptr,  # [n_live] int64 cache rows (destinations)
     steps_ptr,  # [n_live] int64 steps
     E,
-    ss_layer, ss_req, ss_draft,
-    so_layer, so_cache,
+    ss_layer,
+    ss_req,
+    ss_draft,
+    so_layer,
+    so_cache,
     BLOCK: tl.constexpr,
 ):
     i = tl.program_id(0)

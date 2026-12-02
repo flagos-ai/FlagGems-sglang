@@ -67,11 +67,17 @@ def _gdn_gating_kernel(
     mask = rmask & hm[None, :]
     a_log = tl.load(A + head * ALS, mask=hm, other=0).to(tl.float32)
     bias = tl.load(Bias + head * DBS, mask=hm, other=0).to(tl.float32)
-    a = tl.load(X + row[:, None] * AS0 + head[None, :] * AS1, mask=mask, other=0).to(tl.float32)
-    b = tl.load(B + row[:, None] * BS0 + head[None, :] * BS1, mask=mask, other=0).to(tl.float32)
+    a = tl.load(
+        X + row[:, None] * AS0 + head[None, :] * AS1, mask=mask, other=0
+    ).to(tl.float32)
+    b = tl.load(
+        B + row[:, None] * BS0 + head[None, :] * BS1, mask=mask, other=0
+    ).to(tl.float32)
     x = a + bias[None, :]
     bt = BETA * x
-    softplus = tl.where(bt <= THRESHOLD, (1.0 / BETA) * tl.log(1.0 + tl.exp(bt)), x)
+    softplus = tl.where(
+        bt <= THRESHOLD, (1.0 / BETA) * tl.log(1.0 + tl.exp(bt)), x
+    )
     gate = -tl.exp(a_log)[None, :] * softplus
     output_gate = tl.sigmoid(b)
     # The output buffer is freshly allocated contiguous; address it with its
@@ -86,7 +92,9 @@ def fused_gdn_gating(A_log, a, b, dt_bias, beta=1.0, threshold=20.0):
     # One allocation for both outputs: on Ascend each extra tensor allocation
     # costs ~25-30 us of host time that lands inside the device-only timing
     # window and dominated the large-batch row.
-    buf = torch.empty((2, 1, batch, heads), dtype=torch.float32, device=a.device)
+    buf = torch.empty(
+        (2, 1, batch, heads), dtype=torch.float32, device=a.device
+    )
     g = buf[0]
     output_gate = buf[1]
     if batch * heads == 0:

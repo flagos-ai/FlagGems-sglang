@@ -573,7 +573,9 @@ def _sample_from_cdf_kernel(
     keeps the grid within the 65535 core limit for large V."""
     row = tl.program_id(0)
     cdf_base = CDF + row * V
-    threshold = tl.load(Sums + row).to(tl.float32) * tl.load(Coins + row).to(tl.float32)
+    threshold = tl.load(Sums + row).to(tl.float32) * tl.load(Coins + row).to(
+        tl.float32
+    )
     best = V - 1
     for tile in range(TILES):
         index = tile * WIDTH + tl.arange(0, WIDTH)

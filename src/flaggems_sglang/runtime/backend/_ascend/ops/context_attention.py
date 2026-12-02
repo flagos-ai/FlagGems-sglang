@@ -173,9 +173,9 @@ def _context_attn_kernel(
             )
             v_tile = tl.load(v_ptrs).to(tl.float32)
 
-            acc = acc * alpha[:, None] + tl.dot(
-                p.to(v_tile.dtype), v_tile
-            ).to(tl.float32)
+            acc = acc * alpha[:, None] + tl.dot(p.to(v_tile.dtype), v_tile).to(
+                tl.float32
+            )
             l_i = l_i * alpha + tl.sum(p, axis=1)
             m_i = m_new
 
@@ -215,9 +215,9 @@ def _context_attn_kernel(
                 v_ptrs, mask=mask_n[:, None] & mask_d[None, :], other=0.0
             ).to(tl.float32)
 
-            acc = acc * alpha[:, None] + tl.dot(
-                p.to(v_tile.dtype), v_tile
-            ).to(tl.float32)
+            acc = acc * alpha[:, None] + tl.dot(p.to(v_tile.dtype), v_tile).to(
+                tl.float32
+            )
             l_i = l_i * alpha + tl.sum(p, axis=1)
             m_i = m_new
 

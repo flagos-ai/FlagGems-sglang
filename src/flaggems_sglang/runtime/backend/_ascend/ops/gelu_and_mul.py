@@ -33,7 +33,6 @@ CTAs through 65536 tiles and was 250x slower than the reference at
 prefill sizes -- neither path loops that way.
 """
 
-import torch
 import triton
 import triton.language as tl
 

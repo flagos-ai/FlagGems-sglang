@@ -129,7 +129,9 @@ def _sigmoid_gate_topk_renorm_kernel(
 
     # Promote the scale to a (ROWS,) vector so scalar and per-row scales share
     # one code path.
-    scale = route_scale_f * global_scale_f + tl.zeros((ROWS,), dtype=tl.float32)
+    scale = route_scale_f * global_scale_f + tl.zeros(
+        (ROWS,), dtype=tl.float32
+    )
     routed_out = topk_probs / denom[:, None] * scale[:, None]
     shared_out = shared_probs / denom[:, None] * scale[:, None]
 

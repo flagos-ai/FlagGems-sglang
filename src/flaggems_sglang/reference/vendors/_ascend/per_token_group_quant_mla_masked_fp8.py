@@ -40,16 +40,8 @@ def reference(x, group_size, eps):
 
     # fp8 casts/zeros must happen off-device on Ascend; uint8 keeps the
     # bytes intact for the device round trip.
-    q_bytes = (
-        q.reshape(b, m, k)
-        .cpu()
-        .to(_FP8_DTYPE)
-        .view(torch.uint8)
-        .npu()
-    )
-    x_q = torch.zeros(
-        (b, aligned_m, k), dtype=torch.uint8, device=x.device
-    )
+    q_bytes = q.reshape(b, m, k).cpu().to(_FP8_DTYPE).view(torch.uint8).npu()
+    x_q = torch.zeros((b, aligned_m, k), dtype=torch.uint8, device=x.device)
     x_q[:, :m] = q_bytes
     x_q = x_q.view(_FP8_DTYPE)
     x_s = torch.zeros(

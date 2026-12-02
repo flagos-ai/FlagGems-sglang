@@ -70,18 +70,15 @@ def _top_p_select_binary(
         p = tl.full((), PV, tl.float32)
     target = 1.0 - p
 
-    # ---- Pass 1: total mass + min/max (search bounds) ----
+    # ---- Pass 1: min/max (search bounds) ----
     low = tl.full((), float("inf"), tl.float32)
     high = tl.full((), 0.0, tl.float32)
-    mass_hi = tl.full((BLOCK,), 0.0, tl.float32)
     for start in range(triton.cdiv(V, BLOCK)):
         cols = start * BLOCK + offsets
         valid = cols < V
         x = tl.load(P + row * S0 + cols * S1, valid, other=0).to(tl.float32)
         low = tl.minimum(low, tl.min(tl.where(valid, x, float("inf")), 0))
         high = tl.maximum(high, tl.max(tl.where(valid, x, 0.0), 0))
-        mass_hi += tl.where(valid, x, 0.0)
-    mass = tl.sum(mass_hi, 0)
 
     # Monotone integer key of a float bit pattern (radix-order transform):
     # non-negative floats keep their bits, negatives are complemented.
@@ -101,15 +98,15 @@ def _top_p_select_binary(
             for start in range(triton.cdiv(V, BLOCK)):
                 cols = start * BLOCK + offsets
                 valid = cols < V
-                x = tl.load(P + row * S0 + cols * S1, valid, other=0).to(tl.float32)
+                x = tl.load(P + row * S0 + cols * S1, valid, other=0).to(
+                    tl.float32
+                )
                 m += tl.where(x <= pivot, x, 0.0)
             enough = tl.sum(m, 0) >= target
             hi_key = tl.where(enough, mid, hi_key)
             lo_key = tl.where(enough, lo_key, mid + 1)
 
-    pivot = tl.where(lo_key < 0, ~lo_key, lo_key).to(
-        tl.float32, bitcast=True
-    )
+    pivot = tl.where(lo_key < 0, ~lo_key, lo_key).to(tl.float32, bitcast=True)
 
     # ---- Pass 3: kept mass = mass(x >= pivot) ----
     total = tl.full((BLOCK,), 0.0, tl.float32)

@@ -46,7 +46,9 @@ def _input_fn(shape, cur_dtype, device):
     k_cache = torch.zeros(
         (num_pages * _PAGE, nkv, d), dtype=torch.int8, device=device
     ).view(torch.float8_e4m3fn)
-    v_cache = torch.zeros_like(k_cache.view(torch.int8)).view(torch.float8_e4m3fn)
+    v_cache = torch.zeros_like(k_cache.view(torch.int8)).view(
+        torch.float8_e4m3fn
+    )
     sfk = torch.zeros(
         (num_pages, nkv, 32, _PAGE // 32, sf), dtype=torch.uint8, device=device
     )

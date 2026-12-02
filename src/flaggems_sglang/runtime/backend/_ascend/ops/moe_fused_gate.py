@@ -553,9 +553,7 @@ def _moe_fused_gate_grouped_rows_kernel(
             axis=1,
             tie_break_left=False,
         )[:, None]
-        kept_experts = kept_experts | (
-            group_of_expert[None, :] == best_group
-        )
+        kept_experts = kept_experts | (group_of_expert[None, :] == best_group)
         remaining_groups = tl.where(
             group_offsets[None, :] == best_group,
             -float("inf"),
@@ -592,7 +590,9 @@ def _moe_fused_gate_grouped_rows_kernel(
             remaining,
         )
 
-    shared_mask = (rank_offsets[None, :] >= K_ROUTED) & (rank_offsets[None, :] < K)
+    shared_mask = (rank_offsets[None, :] >= K_ROUTED) & (
+        rank_offsets[None, :] < K
+    )
     values = tl.where(
         shared_mask,
         routed_sum / ROUTED_SCALE,
@@ -611,9 +611,7 @@ def _moe_fused_gate_grouped_rows_kernel(
     output_offsets = row_offsets[:, None] * K + rank_offsets[None, :]
     output_mask = valid_rows[:, None] & (rank_offsets[None, :] < K)
     tl.store(weights_ptr + output_offsets, values, mask=output_mask)
-    tl.store(
-        indices_ptr + output_offsets, output_indices, mask=output_mask
-    )
+    tl.store(indices_ptr + output_offsets, output_indices, mask=output_mask)
 
 
 def moe_fused_gate(
@@ -680,11 +678,7 @@ def moe_fused_gate(
     max_grid_x = 32768
     if M <= max_grid_x:
         use_rows = M >= 2 and num_expert_group == 1 and block_n <= 256
-        use_grouped_rows = (
-            M >= 2
-            and num_expert_group > 1
-            and grouped_shape_ok
-        )
+        use_grouped_rows = M >= 2 and num_expert_group > 1 and grouped_shape_ok
         if use_grouped_rows:
             if block_n >= 256:
                 block_m = 16
@@ -788,9 +782,7 @@ def moe_fused_gate(
         index_chunk = indices[row_start:row_stop]
         use_rows = grid_rows >= 2 and num_expert_group == 1 and block_n <= 256
         use_grouped_rows = (
-            grid_rows >= 2
-            and num_expert_group > 1
-            and grouped_shape_ok
+            grid_rows >= 2 and num_expert_group > 1 and grouped_shape_ok
         )
         if use_grouped_rows:
             if block_n >= 256:
@@ -798,7 +790,9 @@ def moe_fused_gate(
             else:
                 block_m = 8
             grouped_warps = max(2, min(16, (block_m * block_n) // 1024))
-            _moe_fused_gate_grouped_rows_kernel[(triton.cdiv(grid_rows, block_m),)](
+            _moe_fused_gate_grouped_rows_kernel[
+                (triton.cdiv(grid_rows, block_m),)
+            ](
                 score_chunk,
                 bias,
                 weight_chunk,
