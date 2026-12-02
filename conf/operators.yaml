@@ -1562,6 +1562,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: kpool_build_ragged_layout
+    description: |
+      Concatenates each ragged row's valid page IDs into a flat K-pool page table.
+      Expands page-prefix offsets into per-query key starts and adds pooled KV lengths to form key ends.
+    for:
+      - kpool_build_ragged_layout
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: l2norm
     description: |
       Row-wise L2 normalization. Scales each row by the reciprocal of its L2 norm with an epsilon floor.
