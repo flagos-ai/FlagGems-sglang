@@ -23,17 +23,22 @@
 #
 #   1. uv
 #   2. a virtual environment, based on that interpreter
-#   3. build tools
-#   4. FlagGems-sglang itself, plus its test dependencies
-#   5. sglang
-#   6. triton_kernels
-#   7. verification
+#   3. torch (pinned, from the PyTorch CUDA wheel index)
+#   4. build tools
+#   5. FlagGems-sglang itself, plus its test dependencies
+#   6. sglang
+#   7. triton_kernels
+#   8. verification
 #
-# torch and the Triton/FlagTree compiler are NOT installed here. They are
-# vendor-specific and come from the runner's base image or an earlier FlagGems
-# setup step. Every step above only ever layers on top of them, and verifies
-# it left them untouched: a silently swapped torch wheel turns into a confusing
-# kernel failure much later in the run.
+# torch is installed here, not inherited. Earlier revisions layered the
+# environment on top of whichever torch the runner happened to have, and
+# located it by walking the filesystem for an interpreter that owned one.
+# That produced environments whose torch build nobody declared: a CPU-only
+# `torch-fl-cuda-build` left behind in /tmp/tf was picked up in preference to a
+# working wheel, and the only symptom was `AssertionError: Torch not compiled
+# with CUDA enabled` at import time, far from the cause. Pinning one exact
+# CUDA wheel makes the runtime a property of this repo rather than of the
+# runner. Set INSTALL_TORCH=0 to go back to inheriting the runner's build.
 #
 # Usage:
 #   .github/scripts/prepare_ci_env.sh
@@ -44,15 +49,19 @@
 #                          interpreter on this machine owns a torch install).
 #                          May be a space-separated list of candidates, in
 #                          which case the first one that can `import torch`
-#                          wins. Normally leave it unset: the search below
-#                          finds the vendor runtime wherever it currently is.
+#                          wins. Only consulted when INSTALL_TORCH=0.
+#   INSTALL_TORCH          1 (default) install TORCH_VERSION from the PyTorch
+#                          CUDA index, 0 to inherit whatever torch the runner
+#                          provides instead
+#   TORCH_VERSION          exact torch version to install, e.g. "2.13.0+cu130"
+#   TORCH_INDEX_URL        wheel index to install it from
+#                          (default: https://download.pytorch.org/whl/cu130)
 #   TORCH_SEARCH           1 to search the filesystem for the interpreter
 #                          owning torch when none on PATH has it, 0 to skip
-#                          the search (default: REQUIRE_TORCH, so the search
-#                          only costs time where torch is actually needed)
+#                          the search. Only used with INSTALL_TORCH=0.
 #   TORCH_SEARCH_ROOTS     space-separated directories to search, in order
 #                          (default: the common locations, then / as a
-#                          catch-all)
+#                          catch-all). Only used with INSTALL_TORCH=0.
 #   TORCH_SEARCH_DEPTH     find -maxdepth for that search, relative to each
 #                          root (default: 8; the catch-all / gets 4 more,
 #                          since it starts higher up)
@@ -111,13 +120,28 @@ export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}"
 UV_VERSION="${UV_VERSION:-0.11.22}"
 
 # ── Settings ─────────────────────────────────────────────────
+# Pin the runtime instead of inheriting it. The CUDA wheel index is the same
+# one torch itself documents; the version has to stay exact (including the
+# +cuXXX local tag) because that tag is what selects the CUDA build at all.
+INSTALL_TORCH="${INSTALL_TORCH:-1}"
+TORCH_VERSION="${TORCH_VERSION:-2.13.0+cu130}"
+TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu130}"
+
 # Default the environment to a fixed path under $HOME rather than into the
 # workspace. actions/checkout runs `git clean -ffdx` before every run, and -x
 # deletes ignored files, so a workspace venv is destroyed each time and has to
 # be rebuilt from scratch. Under $HOME it survives on a self-hosted runner and
 # the reuse path below turns the whole preparation into a near no-op.
 VENV_PATH="${VENV_PATH:-${HOME}/.cache/flaggems-sglang-ci/venv}"
-VENV_SYSTEM_SITE_PACKAGES="${VENV_SYSTEM_SITE_PACKAGES:-1}"
+# Isolation is the point of the pinned install: a venv that also reads the
+# base interpreter's site-packages can still import a torch from there, which
+# is exactly the shadowing the pin exists to prevent. Only inherit when the
+# runtime is meant to come from the runner (INSTALL_TORCH=0).
+if [ "${INSTALL_TORCH}" = "1" ]; then
+  VENV_SYSTEM_SITE_PACKAGES="${VENV_SYSTEM_SITE_PACKAGES:-0}"
+else
+  VENV_SYSTEM_SITE_PACKAGES="${VENV_SYSTEM_SITE_PACKAGES:-1}"
+fi
 VENV_REUSE="${VENV_REUSE:-1}"
 
 INSTALL_PROJECT="${INSTALL_PROJECT:-1}"
@@ -128,16 +152,24 @@ SGLANG_VERSION="${SGLANG_VERSION:-0.5.19}"
 SGLANG_INSTALL_DEPS="${SGLANG_INSTALL_DEPS:-1}"
 
 INSTALL_TRITON_KERNELS="${INSTALL_TRITON_KERNELS:-1}"
-TRITON_KERNELS_REF="${TRITON_KERNELS_REF:-v3.6.0}"
+# torch 2.13.0 requires triton==3.7.1, and triton_kernels is installed from a
+# separate git ref. Keep that ref on the matching release: the compiler and
+# triton_kernels are only compatible within a Triton release.
+TRITON_KERNELS_REF="${TRITON_KERNELS_REF:-v3.7.1}"
 TRITON_REPO="${TRITON_REPO:-https://github.com/triton-lang/triton.git}"
 TRITON_KERNELS_DEPS="${TRITON_KERNELS_DEPS:-0}"
 TRITON_KERNELS_URL="${TRITON_KERNELS_URL:-triton_kernels @ git+${TRITON_REPO}@${TRITON_KERNELS_REF}#subdirectory=python/triton_kernels}"
 
 REQUIRE_PROJECT="${REQUIRE_PROJECT:-1}"
 REQUIRE_TORCH="${REQUIRE_TORCH:-0}"
+
 # Searching the filesystem is only worth its time where a missing torch is
-# fatal anyway, so this follows REQUIRE_TORCH unless set explicitly.
+# fatal anyway, so this follows REQUIRE_TORCH unless set explicitly. With a
+# pinned install there is nothing to search for.
 TORCH_SEARCH="${TORCH_SEARCH:-${REQUIRE_TORCH}}"
+if [ "${INSTALL_TORCH}" = "1" ]; then
+  TORCH_SEARCH="0"
+fi
 # The usual places a vendor image or a FlagGems checkout keeps its venv come
 # first, so the common case stays cheap. The trailing / is deliberate: a
 # runner is reprovisioned without reference to this repo, and when its runtime
@@ -244,20 +276,26 @@ fi
 # Inside an activated venv (or after actions/setup-python) `python` is the
 # right interpreter; fall back to python3 on bare systems.
 #
-# Where the vendor torch lives in a venv of its own instead — which is how
-# accelerator runners commonly ship it — neither of those has torch, and an
-# environment layered on top of nothing fails at `import torch` in every test,
-# far from the cause. The path to that venv is not ours to hardcode: it is
-# reprovisioned without reference to this repo, and has already moved once on
-# h20. So locate it by what interpreters actually contain. In order:
+# With INSTALL_TORCH=1 (the default) that is all this section does: the
+# interpreter is chosen for its Python version, and torch comes later from the
+# pinned wheel. There is deliberately no preference for whichever interpreter
+# already has one — picking it is how the environment ended up on an
+# undeclared build before.
+#
+# With INSTALL_TORCH=0 the script falls back to the runner's runtime, and then
+# the interpreter that owns it matters. Where the vendor torch lives in a venv
+# of its own — which is how accelerator runners commonly ship it — neither
+# python nor python3 on PATH has torch, and an environment layered on top of
+# nothing fails at `import torch` in every test, far from the cause. The path
+# to that venv is not ours to hardcode: it is reprovisioned without reference
+# to this repo, and has already moved once on h20. So locate it by what
+# interpreters actually contain. In order:
 #
 #   1. the PYTHON_BIN candidates, if any were given
 #   2. python, then python3 from PATH
 #   3. a filesystem search for an interpreter that owns a torch install
 #
-# The first candidate with an importable torch wins. Setting PYTHON_BIN
-# remains supported and skips the search when it finds torch, but is no longer
-# needed: step 3 covers a runtime that moved.
+# That first candidate with an importable torch wins.
 #
 # Collect the interpreters to try, in preference order. A single PYTHON_BIN
 # value still behaves exactly as before.
@@ -277,12 +315,13 @@ fi
 
 # Executable, and does it have torch? Keep both answers: a usable interpreter
 # without torch is still the right thing to build on when nothing has one.
+# With a pinned install, torch is not a selection criterion at all.
 _usable=()
 _with_torch=""
 for _candidate in "${_candidates[@]}"; do
   command -v "${_candidate}" &>/dev/null || continue
   _usable+=("${_candidate}")
-  if [ -z "${_with_torch}" ] &&
+  if [ "${INSTALL_TORCH}" != "1" ] && [ -z "${_with_torch}" ] &&
      "${_candidate}" -c "import torch" >/dev/null 2>&1; then
     _with_torch="${_candidate}"
   fi
@@ -402,8 +441,8 @@ fi
 # ── Virtual environment ──────────────────────────────────────
 # Everything below installs into a venv of our own rather than into the
 # interpreter found above. That keeps the runner's base image unmodified (it
-# may well be shared between jobs) while the vendor torch and Triton/FlagTree
-# compiler living there stay importable.
+# may well be shared between jobs) and, with INSTALL_TORCH=1, gives the pinned
+# torch a site-packages of its own so no other build can shadow it.
 if [ "${VENV_PATH}" != "none" ]; then
   step "Virtual environment"
 
@@ -601,8 +640,97 @@ printf "Python:    %s (%s)\n" "$("${PYTHON_BIN}" --version)" "${PYTHON_BIN}"
 printf "uv:        %s (%s)\n" "$(uv --version)" "$(command -v uv)"
 printf "Index:     %s\n" "${UV_INDEX:-${PIP_INDEX_URL:-<uv default>}}"
 
+# ── torch ────────────────────────────────────────────────────
+# Installed from the PyTorch CUDA wheel index rather than taken from the
+# runner. torch is a normal dependency of this project, and leaving it
+# implicit meant any torch on the machine would do — including a CPU-only
+# build, whose only symptom is an AssertionError at import time.
+#
+# The version is asserted afterwards: the +cuXXX local tag is part of the
+# requested version, so a resolver that silently substituted a plain wheel
+# would otherwise look identical until the first kernel launch. CUDA
+# availability is checked too; it needs no GPU for the version itself, but a
+# build compiled without CUDA raises exactly the failure this pin prevents.
+if [ "${INSTALL_TORCH}" = "1" ]; then
+  step "torch ${TORCH_VERSION}"
+  # `uv pip install` is idempotent: an environment that already has the exact
+  # version is audited in a few milliseconds and nothing is downloaded. The
+  # pre-check below skips even the index round-trip, so a reused venv on a
+  # persistent runner does no network work here at all.
+  installed_torch="$("${PYTHON_BIN}" - <<'PY' 2>/dev/null || true
+try:
+    import torch
+except Exception:
+    raise SystemExit(0)
+if torch.version.cuda is None:
+    raise SystemExit(0)
+print(torch.__version__)
+PY
+)"
+  if [ "${installed_torch}" = "${TORCH_VERSION}" ]; then
+    printf "torch %s already installed" "${TORCH_VERSION}"
+    ok
+  else
+    if [ -n "${installed_torch}" ]; then
+      printf "Replacing torch %s with %s ...\n" \
+        "${installed_torch}" "${TORCH_VERSION}"
+    fi
+    printf "Installing torch from %s ...\n" "${TORCH_INDEX_URL}"
+    # The CUDA index is the *default* index, not an extra one. uv's
+    # first-index strategy only considers versions published on the first
+    # index that carries a package, so making PyPI primary would hide the
+    # +cu130 builds entirely. The CUDA index also mirrors the pure-Python
+    # dependencies (sympy, networkx, ...) at their released versions, so no
+    # secondary index is needed and pre-releases never enter the graph.
+    uv_pip install -q \
+      --default-index "${TORCH_INDEX_URL}" \
+      "torch==${TORCH_VERSION}" \
+      || fail
+  fi
+  printf "Verifying the installed build ..."
+  if ! TORCH_CHECK="$("${PYTHON_BIN}" - "${TORCH_VERSION}" <<'PY' 2>&1
+import importlib.metadata as md
+import sys
+
+import torch
+
+expected = sys.argv[1]
+installed = torch.__version__
+if installed != expected:
+    print(f"torch {installed} installed, expected {expected}")
+    sys.exit(1)
+if torch.version.cuda is None:
+    print(
+        f"torch {installed} has no CUDA support "
+        f"(torch.version.cuda is None); the wheel build or the platform is wrong"
+    )
+    sys.exit(1)
+
+try:
+    triton_version = md.version("triton")
+except md.PackageNotFoundError:
+    triton_version = "not installed"
+print(f" {installed} (cuda {torch.version.cuda}, triton {triton_version})")
+PY
+)"; then
+    printf "\n%s\n" "${TORCH_CHECK}"
+    echo "::error::the pinned torch install did not produce ${TORCH_VERSION} \
+with CUDA support. Check TORCH_VERSION against the wheels published at \
+${TORCH_INDEX_URL}, and that the interpreter's Python version is supported."
+    fail
+  fi
+  printf "%s" "${TORCH_CHECK}"
+  ok
+else
+  warn "INSTALL_TORCH=0; inheriting the runner's torch build"
+fi
+
+# Everything below layers on top of the runtime and must leave it alone, so
+# the snapshot the guard compares against is taken here — after torch, not
+# before. With INSTALL_TORCH=0 this is the runner's runtime; with a pinned
+# install it is the wheel this script just put in place.
 runtime_snapshot >"${BEFORE}"
-printf "Runtime layer before install:\n"
+printf "Runtime layer under the install (held constant from here on):\n"
 if [ -s "${BEFORE}" ]; then
   sed 's/^/  /' "${BEFORE}"
 else
@@ -610,10 +738,13 @@ else
 fi
 
 # ── Build tools ──────────────────────────────────────────────
+# setuptools is held at >=77 because torch 2.13.0 itself declares
+# `setuptools>=77.0.3`; the old <77 cap predates that and would make torch's
+# own dependency unsatisfiable.
 step "Build tools"
 printf "Installing build tools ..."
 uv_pip install -q \
-  "setuptools>=64.0,<77" \
+  "setuptools>=77.0.3,<82" \
   "wheel==0.45.0" \
   "scikit-build-core==0.12.2" \
   "pybind11==3.0.3" \
@@ -1007,15 +1138,22 @@ if [ "${REQUIRE_TORCH}" = "1" ]; then
   printf "torch importable ..."
   if ! TORCH_OUT="$("${PYTHON_BIN}" -c "import torch; print(torch.__file__)" 2>&1)"; then
     printf "\n%s\n" "${TORCH_OUT}"
-    # torch is never installed by this script: it belongs to the runner. So
-    # this means the environment was built on an interpreter that cannot see
-    # it, and the search above found no interpreter that can.
-    echo "::error::torch is not importable from ${PYTHON_BIN}, and no \
+    if [ "${INSTALL_TORCH}" = "1" ]; then
+      echo "::error::torch ${TORCH_VERSION} was installed into ${PYTHON_BIN} \
+but does not import. The install step reported success, so this is either a \
+broken wheel for this platform or an uninstallable CUDA runtime dependency; \
+check the torch step's output above."
+    else
+      # INSTALL_TORCH=0: this script does not install torch, it expects the
+      # runner to provide one. So this means the environment was built on an
+      # interpreter that cannot see it, and the search found none that can.
+      echo "::error::torch is not importable from ${PYTHON_BIN}, and no \
 interpreter owning a torch install was found under ${TORCH_SEARCH_ROOTS}. \
-This environment layers on top of the runner's torch rather than installing \
-one. Either the runner is missing its vendor runtime, or that runtime lives \
-outside those roots — widen TORCH_SEARCH_ROOTS, or name the interpreter \
-through PYTHON_BIN (the action's base-python input)."
+INSTALL_TORCH=0 makes this environment layer on top of the runner's torch \
+instead of installing one. Either the runner is missing its vendor runtime, \
+or that runtime lives outside those roots — widen TORCH_SEARCH_ROOTS, or name \
+the interpreter through PYTHON_BIN (the action's base-python input)."
+    fi
     fail
   fi
   printf " %s" "${TORCH_OUT}"
