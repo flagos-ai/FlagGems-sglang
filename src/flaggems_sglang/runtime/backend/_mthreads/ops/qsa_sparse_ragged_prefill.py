@@ -133,7 +133,9 @@ def _count(
         F + group * NB + tl.maximum(ix0, 0) // 4, bits, mask, sem="relaxed"
     )
     overflow = ((word & bits) != 0) & mask
-    if tl.max((~regular | overflow).to(tl.int32), 0) | (tl.sum(mask.to(tl.int32), 0) == 0):
+    if tl.max((~regular | overflow).to(tl.int32), 0) | (
+        tl.sum(mask.to(tl.int32), 0) == 0
+    ):
         tl.atomic_or(BAD + group, 1, sem="relaxed")
 
 
