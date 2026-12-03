@@ -3078,3 +3078,17 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: fp8_verify_moe_projection
+    description: |
+      Compact local route tiles and use persistent TME FP8 projections on MUSA.
+    for:
+      - compact_fp8_verify_moe_routing
+      - fp8_verify_moe_projection
+    labels:
+      - sglang
+      - musa
+      - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
