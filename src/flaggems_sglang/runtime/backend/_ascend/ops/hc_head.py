@@ -156,6 +156,7 @@ def _hc_head_mix_block_kernel(
     hc_scale_ptr,
     hc_base_ptr,
     pre_ptr,  # [T, HC_MULT] fp32 scratch
+    rs_ptr,  # [T] fp32 precomputed 1/sqrt(mean(x^2) + norm_eps)
     T,
     HC_MULT: tl.constexpr,
     HIDDEN: tl.constexpr,
@@ -163,7 +164,6 @@ def _hc_head_mix_block_kernel(
     DOT_BF16: tl.constexpr,  # error-compensated bf16 dot pair (pre-cast fn)
     USE_IEEE: tl.constexpr,  # exact-ieee fp32 dot (fp32 x); else hf32
     EVEN_K: tl.constexpr,
-    norm_eps,
     hc_eps,
     stride_xt,
     stride_fj,
@@ -180,7 +180,10 @@ def _hc_head_mix_block_kernel(
 
     # Phase 1: matmul-style reduction over K.
     #   mixes[m, :] = (x_flat[m] @ hc_fn.T) * rsqrt(m)
-    sum_sq = tl.zeros([BLOCK_M], dtype=tl.float32)
+    # NOTE: the RMSNorm rsqrt is computed on the host side (separate elementwise
+    # kernel) instead of accumulated here: mixing a [BLOCK_M] loop-carried
+    # reduction with tl.dot in the same loop miscompiles intermittently on this
+    # backend (sum silently dropped or dot accumulator corrupted).
     mixes = tl.zeros([BLOCK_M, HC_MULT_PAD], dtype=tl.float32)
 
     j_pad = tl.arange(0, HC_MULT_PAD)  # [HC_MULT_PAD]
@@ -225,7 +228,6 @@ def _hc_head_mix_block_kernel(
                     other=0.0,
                 )
         xb = xk.to(tl.float32)
-        sum_sq += tl.sum(xb * xb, axis=1)  # [BLOCK_M]
 
         # w = hc_fn.T -> [BLOCK_K, HC_MULT_PAD]
         w = tl.trans(fn_hi)
@@ -239,7 +241,7 @@ def _hc_head_mix_block_kernel(
         else:
             mixes += tl.dot(xb, w.to(tl.float32), input_precision="hf32")
 
-    rsqrt = 1.0 / tl.sqrt(sum_sq / K + norm_eps)  # [BLOCK_M]
+    rsqrt = tl.load(rs_ptr + m_rows, mask=m_mask, other=1.0)  # [BLOCK_M]
     mixes = mixes * rsqrt[:, None]  # [BLOCK_M, HC_MULT_PAD]
 
     scale = tl.load(hc_scale_ptr + tl.arange(0, 1))  # [1]
@@ -503,6 +505,14 @@ def hc_head(x, hc_fn, hc_scale, hc_base, norm_eps, hc_eps):
 
         num_m_tiles = (T + BLOCK_M - 1) // BLOCK_M
         grid_mix = (num_m_tiles,)
+        # RMSNorm rsqrt on the host side: accumulating it inside the MMA loop
+        # miscompiles on this backend (see note in the mix kernel). One extra
+        # fused elementwise pass over x costs ~1/3 of a mix-kernel pass at the
+        # worst case and only on the large-T path.
+        x_f32 = x.view(torch.float32) if dtype == torch.float32 else x
+        rs = torch.rsqrt(
+            x_f32.reshape(T, -1).square().sum(-1) / K + norm_eps
+        ).float()
         _hc_head_mix_block_kernel[grid_mix](
             x,
             fn_hi,
@@ -510,6 +520,7 @@ def hc_head(x, hc_fn, hc_scale, hc_base, norm_eps, hc_eps):
             hc_scale,
             hc_base,
             pre,
+            rs,
             T,
             HC_MULT=hc_mult,
             HIDDEN=hidden,
@@ -517,7 +528,6 @@ def hc_head(x, hc_fn, hc_scale, hc_base, norm_eps, hc_eps):
             DOT_BF16=dot_bf16,
             USE_IEEE=use_ieee,
             EVEN_K=even_k,
-            norm_eps=norm_eps,
             hc_eps=hc_eps,
             stride_xt=x.stride(0),
             stride_fj=fn_hi.stride(0),

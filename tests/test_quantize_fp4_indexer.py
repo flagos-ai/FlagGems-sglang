@@ -95,11 +95,10 @@ def test_quantize_fp4_indexer(case_idx):
 
     expected = get_reference("quantize_fp4_indexer")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.quantize_fp4_indexer import (
-            quantize_fp4_indexer,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # Resolve through the package so the Ascend vendor implementation is
+    # picked up; importing flaggems_sglang.ops.* would bypass dispatch.
+    quantize_fp4_indexer = flaggems_sglang.get_op("quantize_fp4_indexer")
+    if quantize_fp4_indexer is None:
         pytest.skip("quantization/quantize_fp4_indexer ops module not found")
         return
 

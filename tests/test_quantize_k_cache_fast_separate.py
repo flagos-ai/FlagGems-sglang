@@ -64,7 +64,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _FP8_DTYPE = torch.float8_e4m3fn
 _DIM_NOPE = 512
 _DIM_ROPE = 64
@@ -81,18 +80,18 @@ def _check_factory(dim_nope=512, group_size=128):
             a_r, e_r
         ), "rope passthrough bytes must match exactly"
 
-        a_q = a_nope_u8[..., :dim_nope].view(_FP8_DTYPE)
-        a_s = a_nope_u8[..., dim_nope:].view(torch.float32)
-        e_q = e_nope_u8[..., :dim_nope].view(_FP8_DTYPE)
-        e_s = e_nope_u8[..., dim_nope:].view(torch.float32)
+        # fp8 reads are not implemented on the NPU; move raw bytes to CPU
+        # and decode there (the CPU tensors need no device round trip).
+        a_bytes = a_nope_u8.cpu()
+        e_bytes = e_nope_u8.cpu()
+        a_q = a_bytes[..., :dim_nope].view(_FP8_DTYPE).to(torch.float32)
+        a_s = a_bytes[..., dim_nope:].view(torch.float32)
+        e_q = e_bytes[..., :dim_nope].view(_FP8_DTYPE).to(torch.float32)
+        e_s = e_bytes[..., dim_nope:].view(torch.float32)
         assert_close(a_s, e_s, dtype=torch.float32)
 
-        a_deq = a_q.to(torch.float32) * a_s.repeat_interleave(
-            group_size, dim=-1
-        )
-        e_deq = e_q.to(torch.float32) * e_s.repeat_interleave(
-            group_size, dim=-1
-        )
+        a_deq = a_q * a_s.repeat_interleave(group_size, dim=-1)
+        e_deq = e_q * e_s.repeat_interleave(group_size, dim=-1)
         atol, rtol = 2e-2, 2e-2
         mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
         assert (
@@ -124,9 +123,7 @@ _CASE_FACTORIES = [
     lambda: _case(256),
 ] + [(lambda t: lambda: _case(t))(t) for t in (1, 128, 2048, 8192)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

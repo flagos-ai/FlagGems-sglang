@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -84,8 +85,10 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     assert_close(asc, esc, dtype=torch.float32)
-    a_deq = aq.to(torch.float32) * asc
-    e_deq = eq.to(torch.float32) * esc
+    # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
+    # fp8 -> fp32 widening must happen on CPU.
+    a_deq = widen_fp8(aq) * asc
+    e_deq = widen_fp8(eq) * esc
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (
@@ -108,9 +111,7 @@ _CASE_FACTORIES = [
     for ns in (1, 32, 512, 4096)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

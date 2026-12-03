@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -64,7 +65,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _DIM = 656
 _GROUP = 128
 
@@ -76,19 +76,23 @@ def _check(actual, expected):
 def _case(total_cached, num_tokens, extra_rows, seed=0):
     g = create_generator(cfg.device, seed=seed)
     # Build the packed 656-byte rows: fp8 nope, fp32 group scales, bf16 rope.
-    cache = torch.empty(
+    # All fp8 casts go through CPU (device fp8 casts fail on the NPU).
+    cache_u8 = torch.empty(
         (total_cached, 1, _DIM),
-        dtype=torch.float8_e4m3fn,
+        dtype=torch.uint8,
         device=cfg.device,
     )
-    flat = cache.view(total_cached, _DIM)
-    flat[:, :512] = torch.randn(
-        total_cached,
-        512,
-        dtype=torch.float32,
-        device=cfg.device,
-        generator=g,
-    ).to(torch.float8_e4m3fn)
+    flat = cache_u8.view(total_cached, _DIM)
+    flat[:, :512] = narrow_cast(
+        torch.randn(
+            total_cached,
+            512,
+            dtype=torch.float32,
+            device=cfg.device,
+            generator=g,
+        ),
+        torch.float8_e4m3fn,
+    ).view(torch.uint8)
     scales = 0.05 * (
         1.0
         + torch.rand(
@@ -99,7 +103,7 @@ def _case(total_cached, num_tokens, extra_rows, seed=0):
             generator=g,
         )
     )
-    flat[:, 512:528] = scales.view(torch.float8_e4m3fn)
+    flat[:, 512:528] = scales.view(torch.uint8)
     rope = torch.randn(
         total_cached,
         64,
@@ -107,7 +111,8 @@ def _case(total_cached, num_tokens, extra_rows, seed=0):
         device=cfg.device,
         generator=g,
     ).to(torch.bfloat16)
-    flat[:, 528:] = rope.view(torch.float8_e4m3fn)
+    flat[:, 528:] = rope.view(torch.uint8)
+    cache = cache_u8.view(torch.float8_e4m3fn)
 
     page_table = torch.randint(
         0,
@@ -119,12 +124,15 @@ def _case(total_cached, num_tokens, extra_rows, seed=0):
     )
     # A dirty persistent destination: the kernel must overwrite every byte,
     # including the landing-pad rows.
-    out = torch.full(
-        (num_tokens + extra_rows, 1, 576),
-        3.0,
-        dtype=torch.float32,
-        device=cfg.device,
-    ).to(torch.float8_e4m3fn)
+    out = narrow_cast(
+        torch.full(
+            (num_tokens + extra_rows, 1, 576),
+            3.0,
+            dtype=torch.float32,
+            device=cfg.device,
+        ),
+        torch.float8_e4m3fn,
+    )
     return dict(
         quant_k_cache=cache,
         page_table_1_flattened=page_table,
@@ -144,9 +152,7 @@ _CASE_FACTORIES = [
     for t in (16, 128, 1024, 4096, 16384)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

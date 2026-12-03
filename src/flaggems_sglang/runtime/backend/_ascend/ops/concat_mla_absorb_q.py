@@ -42,6 +42,62 @@ def _c2_dense_two(
 
 
 @triton.jit
+def _c2_dense_two_i64(
+    o_ptr,
+    a_ptr,
+    b_ptr,
+    n_rows,
+    A64: tl.constexpr,
+    B64: tl.constexpr,
+    D64: tl.constexpr,
+    ROWS: tl.constexpr,
+):
+    """两段式 8 字节视图版: 每元素按 int64 搬运, 行数不足 ROWS 时用行掩码."""
+    pa = a_ptr.to(tl.pointer_type(tl.int64))
+    pb = b_ptr.to(tl.pointer_type(tl.int64))
+    po = o_ptr.to(tl.pointer_type(tl.int64))
+    pid = tl.program_id(0)
+    rows = pid * ROWS + tl.arange(0, ROWS)
+    rm = rows < n_rows
+    da = tl.arange(0, A64)
+    db = tl.arange(0, B64)
+    ob = rows[:, None] * D64
+    a = tl.load(
+        pa + rows[:, None] * A64 + da[None, :], mask=rm[:, None], other=0
+    )
+    b = tl.load(
+        pb + rows[:, None] * B64 + db[None, :], mask=rm[:, None], other=0
+    )
+    tl.store(po + ob + da[None, :], a, mask=rm[:, None])
+    tl.store(po + ob + A64 + db[None, :], b, mask=rm[:, None])
+
+
+@triton.jit
+def _c2_dense_two_i64_exact(
+    o_ptr,
+    a_ptr,
+    b_ptr,
+    A64: tl.constexpr,
+    B64: tl.constexpr,
+    D64: tl.constexpr,
+    ROWS: tl.constexpr,
+):
+    """两段式 8 字节视图版, 无掩码: 要求总行数被 ROWS 整除."""
+    pa = a_ptr.to(tl.pointer_type(tl.int64))
+    pb = b_ptr.to(tl.pointer_type(tl.int64))
+    po = o_ptr.to(tl.pointer_type(tl.int64))
+    pid = tl.program_id(0)
+    rows = pid * ROWS + tl.arange(0, ROWS)
+    da = tl.arange(0, A64)
+    db = tl.arange(0, B64)
+    ob = rows[:, None] * D64
+    a = tl.load(pa + rows[:, None] * A64 + da[None, :])
+    b = tl.load(pb + rows[:, None] * B64 + db[None, :])
+    tl.store(po + ob + da[None, :], a)
+    tl.store(po + ob + A64 + db[None, :], b)
+
+
+@triton.jit
 def _c2_dense_one(
     o_ptr,
     a_ptr,
@@ -95,6 +151,8 @@ def _c2_rows(
     tl.store(o_ptr + ob + A_LAST + db[None, :], b, mask=bm)
 
 
+# 单程序 tile 预算 (元素数). ROWS*D 的 bf16 字节数不得超过 2*该值, 否则
+# bishengir 报 "ub overflow" (实测 1572864 bits 上限 = 24576 bf16 元素).
 _PAYLOAD_ELEMS_BF16 = 24576
 
 
@@ -102,14 +160,21 @@ def cap(dtype):
     return max(1, (_PAYLOAD_ELEMS_BF16 * 2) // dtype.itemsize)
 
 
+# 稠密路径 per-program 行数档位, 由本机 sweep 标定 (t=1/8/64/512/4096,
+# do_bench_npu 事件计时): 小形状要保证 grid >= 8 才吃满多核; 512 tokens
+# (65536 行) 的最优档是 ROWS=128/grid=512 (40.1us vs ROWS=32 的 77.9us);
+# 4096 tokens (524288 行) 回落 ROWS=64/grid=8192 (1187us vs ROWS=128 的
+# 1215us, 8192 程序已覆盖全部 48 个 AI Core 簇). 以元素计的 UB 上限对
+# 8 字节视图同样成立: ROWS*144 个 int64 <= 24576 (即 ROWS <= 170).
 _DENSE_TIERS = (
-    (4096, 16, 4),  # t1 (rows=128, grid=8) / t8 (rows=1024, grid=64)
-    (32768, 32, 4),  # t64: rows=8192, grid=256
-    (262144, 64, 4),  # t512: rows=65536, grid=1024
-    (1 << 62, 128, 8),  # t4096: rows=524288, grid=4096
+    (512, 8, 4),  # t1: rows=128, grid=16 (grid>=8 才吃满多核)
+    (2048, 32, 4),  # t8: rows=1024, grid=32 (R=8/grid=128 反而慢一倍)
+    (8192, 64, 8),  # t64: rows=8192, grid=128
+    (131072, 128, 8),  # t512: rows=65536, grid=512
+    (1 << 62, 64, 8),  # t4096: rows=524288, grid=8192
 )
 
-# 稠密单段式 (_c2_dense_one) 是否优于两段式: 由本机 sweep 标定 (t4096 一次
+# 单段式 (_c2_dense_one) 是否优于两段式: 由本机 sweep 标定 (t4096 一次
 # 事件计时 1342us vs 两段式 1304us, 单段式不优), 保持两段式.
 _DENSE_ONE = False
 
@@ -126,14 +191,32 @@ def _tier(rows):
     return _DENSE_TIERS[-1][1], _DENSE_TIERS[-1][2]
 
 
+def _row_bytes_ok(a, b):
+    """两个输入的每行字节数都必须是 8 的倍数, 才能 8 字节视图搬运."""
+    if a.element_size() not in (2, 4):
+        return False
+    esz = a.element_size()
+    return (a.shape[-1] * esz) % 8 == 0 and (b.shape[-1] * esz) % 8 == 0
+
+
+# 大张量走原生 torch.cat: 本机 sweep 标定, a.numel() >= 1M 后原生 cat
+# 带宽高于所有 Triton 搬运核 (t=64: 7.5us vs 8.1us; t=512: 27.9us vs 40.0us),
+# 且 3D cat 快于 2D 视图 + out= (后者多了形状处理与显式 empty 开销).
+_CAT_MIN_ELEMS = 1 << 20  # 1M
+
+
 def concat_mla_absorb_q(a, b):
+    # 大张量先短路: 原生 cat 的设备端带宽是搬运类操作的上限, 大形状
+    # 只付一次 numel 检查的成本, 形状/连续性检查全部留给小形状路径.
+    if a.numel() >= _CAT_MIN_ELEMS:
+        return torch.cat([a, b], dim=-1)
+
     a_last = a.shape[-1]
     b_last = b.shape[-1]
     d = a_last + b_last
-    out = torch.empty(a.shape[:-1] + (d,), dtype=a.dtype, device=a.device)
     rows = (a.numel() // a_last) if a_last else (b.numel() // b_last)
     if rows == 0 or d == 0:
-        return out
+        return torch.empty(a.shape[:-1] + (d,), dtype=a.dtype, device=a.device)
 
     if not a.is_contiguous():
         a = a.contiguous()
@@ -141,20 +224,58 @@ def concat_mla_absorb_q(a, b):
         b = b.contiguous()
 
     if (a_last & (a_last - 1)) == 0 and (b_last & (b_last - 1)) == 0:
+        out = torch.empty(a.shape[:-1] + (d,), dtype=a.dtype, device=a.device)
         r, w = _tier(rows)
-        while r > 1 and (rows % r or r * d > cap(a.dtype)):
-            r //= 2
-        _c2_dense_two[(rows // r,)](
-            out,
-            a,
-            b,
-            A_LAST=a_last,
-            B_LAST=b_last,
-            D=d,
-            ROWS=r,
-            num_warps=w,
-            num_stages=_DENSE_STAGES,
-        )
+        epl = 8 // a.element_size()
+        use_i64 = _row_bytes_ok(a, b)
+        if use_i64:
+            # 8 字节视图下以 int64 元素计的 UB 预算同样要满足.
+            use_i64 = r * (d // epl) <= cap(a.dtype)
+        else:
+            while r > 1 and (rows % r or r * d > cap(a.dtype)):
+                r //= 2
+        # grid 超过 65535 会触发 rtKernelLaunch coreDim 校验失败, 加倍 ROWS.
+        while r > 1 and (-(-rows // r)) > 65535:
+            r *= 2
+        if use_i64:
+            a64, b64, d64 = a_last // epl, b_last // epl, d // epl
+            if rows % r == 0:
+                _c2_dense_two_i64_exact[(rows // r,)](
+                    out,
+                    a,
+                    b,
+                    A64=a64,
+                    B64=b64,
+                    D64=d64,
+                    ROWS=r,
+                    num_warps=w,
+                    num_stages=_DENSE_STAGES,
+                )
+            else:
+                _c2_dense_two_i64[(-(-rows // r),)](
+                    out,
+                    a,
+                    b,
+                    rows,
+                    A64=a64,
+                    B64=b64,
+                    D64=d64,
+                    ROWS=r,
+                    num_warps=w,
+                    num_stages=_DENSE_STAGES,
+                )
+        else:
+            _c2_dense_two[(rows // r,)](
+                out,
+                a,
+                b,
+                A_LAST=a_last,
+                B_LAST=b_last,
+                D=d,
+                ROWS=r,
+                num_warps=w,
+                num_stages=_DENSE_STAGES,
+            )
         return out
     bb = max(triton.next_power_of_2(b_last), 1)
     _c2_rows[(-(-rows // _GEN_ROWS),)](

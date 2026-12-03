@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -63,27 +64,29 @@ def _case(m, n, k, dtype=torch.bfloat16, seed=0, *, scale_range=(0.0, 1e-2)):
     g = create_generator(flaggems_sglang.device, seed=seed)
     block_n, block_k = _BLOCK
     fp8_max = torch.finfo(_FP8_DTYPE).max
-    A = (
+
+    def _to_fp8(t):
+        # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
+        # narrow cast runs on CPU and the bytes move back intact.
+        return narrow_cast(t, _FP8_DTYPE)
+
+    A = _to_fp8(
         torch.randn(
             m,
             k,
             dtype=torch.float32,
             device=flaggems_sglang.device,
             generator=g,
-        )
-        .clamp(-fp8_max, fp8_max)
-        .to(_FP8_DTYPE)
+        ).clamp(-fp8_max, fp8_max)
     )
-    B = (
+    B = _to_fp8(
         torch.randn(
             n,
             k,
             dtype=torch.float32,
             device=flaggems_sglang.device,
             generator=g,
-        )
-        .clamp(-fp8_max, fp8_max)
-        .to(_FP8_DTYPE)
+        ).clamp(-fp8_max, fp8_max)
     )
     scale_min, scale_max = scale_range
     As = (
@@ -154,11 +157,10 @@ def test_w8a8_block_fp8_matmul(case_idx):
 
     expected = get_reference("w8a8_block_fp8_matmul")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.w8a8_block_fp8_matmul import (
-            w8a8_block_fp8_matmul,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    w8a8_block_fp8_matmul = flaggems_sglang.get_op("w8a8_block_fp8_matmul")
+    if w8a8_block_fp8_matmul is None:
         pytest.skip("quantization/w8a8_block_fp8_matmul ops module not found")
         return
 

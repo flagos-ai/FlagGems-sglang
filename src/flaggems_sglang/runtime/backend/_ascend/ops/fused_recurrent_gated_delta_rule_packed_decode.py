@@ -105,7 +105,14 @@ def _gdn_packed_decode_kernel(
     x = a_val + d_val
     sp = tl.where(x <= 20.0, tl.log(1.0 + tl.exp(tl.minimum(x, 20.0))), x)
     decay = tl.exp(-tl.exp(A_val) * sp)
-    beta = tl.sigmoid(b_val).to(b_ptr.dtype.element_ty).to(tl.float32)
+    # Round-trip beta through bf16 as the reference does. On Ascend the
+    # .to(bf16).to(fp32) cast pair is elided when beta is a scalar, so do the
+    # round-to-nearest-even manually on the fp32 bits (sigmoid is in (0,1),
+    # so no special-value handling is needed).
+    sig = tl.sigmoid(b_val)
+    sig_u = sig.to(tl.int32, bitcast=True)
+    sig_u = (sig_u + 0x7FFF + ((sig_u >> 16) & 1)) & -65536
+    beta = sig_u.to(tl.float32, bitcast=True)
 
     s_ptrs = (
         state_ptr
@@ -117,18 +124,24 @@ def _gdn_packed_decode_kernel(
     s_mask = v_mask[:, None] & k_mask[None, :]
     state = tl.load(s_ptrs, mask=s_mask, other=0.0).to(tl.float32)
 
-    state = state * decay
-    pred = tl.sum(state * k_vec[None, :], axis=1)
+    # Reference-order arithmetic: decay multiplies the *sums*, not the state,
+    # and the corrected value joins the undecayed state. Applying decay to
+    # the state first (state*decay, then dot) rounds differently enough to
+    # break the state tolerance on Ascend.
+    sk = tl.sum(state * k_vec[None, :], axis=1)
+    sq = tl.sum(state * q_vec[None, :], axis=1)
+    pred = decay * sk
     v_vec = tl.load(
         tok_base + 2 * q_dim + i_hv * v_dim + v_off, mask=v_mask, other=0.0
     ).to(tl.float32)
     vc = (v_vec - pred) * beta
-    state = state + vc[:, None] * k_vec[None, :]
+    new_state = decay * state + vc[:, None] * k_vec[None, :]
 
-    o = tl.sum(state * q_vec[None, :], axis=1)
+    kq = tl.sum(k_vec * q_vec, axis=0)
+    o = decay * sq + vc * kq[None, :]
 
     tl.store(o_ptrs, o.to(out_ptr.dtype.element_ty), mask=v_mask)
-    tl.store(s_ptrs, state.to(state_ptr.dtype.element_ty), mask=s_mask)
+    tl.store(s_ptrs, new_state.to(state_ptr.dtype.element_ty), mask=s_mask)
 
 
 def fused_recurrent_gated_delta_rule_packed_decode(

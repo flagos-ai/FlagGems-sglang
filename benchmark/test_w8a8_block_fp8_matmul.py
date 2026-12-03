@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
@@ -38,15 +39,20 @@ def _input_fn(shape, cur_dtype, device):
     block_n, block_k = _BLOCK
     fp8_max = torch.finfo(_FP8_DTYPE).max
     g = create_generator(device, seed=0)
-    A = (
-        torch.randn(m, k, dtype=torch.float32, device=device, generator=g)
-        .clamp(-fp8_max, fp8_max)
-        .to(_FP8_DTYPE)
+
+    def _to_fp8(t):
+        # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend; cast on CPU.
+        return narrow_cast(t, _FP8_DTYPE)
+
+    A = _to_fp8(
+        torch.randn(
+            m, k, dtype=torch.float32, device=device, generator=g
+        ).clamp(-fp8_max, fp8_max)
     )
-    B = (
-        torch.randn(n, k, dtype=torch.float32, device=device, generator=g)
-        .clamp(-fp8_max, fp8_max)
-        .to(_FP8_DTYPE)
+    B = _to_fp8(
+        torch.randn(
+            n, k, dtype=torch.float32, device=device, generator=g
+        ).clamp(-fp8_max, fp8_max)
     )
     As = (
         1e-2

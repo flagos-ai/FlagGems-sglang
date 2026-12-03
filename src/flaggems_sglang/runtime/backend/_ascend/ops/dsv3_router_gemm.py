@@ -12,6 +12,7 @@
 # implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
+import torch
 import triton
 import triton.experimental.tle.language as tle
 import triton.language as tl
@@ -103,6 +104,22 @@ def _dsv3_router_gemm_row_tiles_kernel(
     tl.store(out_ptr + rows * NUM_EXPERTS + cols, out)
 
 
+_ROUTER_CUBE_ZERO = None
+
+
+def _cube_zero(device):
+    """fp32 scalar zero used to promote the addmm result to float32.
+
+    ``torch.matmul`` on bf16 inputs returns bf16, and ``out=`` must match the
+    input dtype, so the only torch path that emits an fp32 result straight
+    from the cube is ``addmm`` with an fp32 ``self`` (beta=0 discards it).
+    """
+    global _ROUTER_CUBE_ZERO
+    if _ROUTER_CUBE_ZERO is None:
+        _ROUTER_CUBE_ZERO = torch.zeros(1, dtype=torch.float32, device=device)
+    return _ROUTER_CUBE_ZERO
+
+
 def dsv3_router_gemm(
     hidden_states,
     router_weights,
@@ -112,6 +129,22 @@ def dsv3_router_gemm(
     num_experts = router_weights.shape[0]
     out = hidden_states.new_empty((num_rows, num_experts), dtype=out_dtype)
     if hidden_states.is_contiguous() and router_weights.is_contiguous():
+        if num_rows >= 4:
+            # The tle kernel is a vector-FMA design: it streams the full
+            # K*num_experts weight matrix per row and wins only while the
+            # launch is dominated by grid setup (num_rows <= 2). Past that
+            # the cube units take over and a single addmm is 2.5-7x faster
+            # (fp32 accumulate on the cube, matching the reference numerics
+            # to well under the fp32 test tolerance).
+            torch.addmm(
+                _cube_zero(out.device),
+                hidden_states,
+                router_weights.t(),
+                beta=0,
+                alpha=1,
+                out=out,
+            )
+            return out
         _dsv3_router_gemm_two_rows_kernel.run(
             hidden_states,
             router_weights,

@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
@@ -46,6 +47,31 @@ def _input_fn(shape, cur_dtype, device):
         -0.3,
         0.3,
     ).to(torch.float8_e4m3fn)
+    g = torch.Generator(device=device).manual_seed(0)
+    # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final narrow
+    # cast runs on CPU and the bytes move back intact.
+    a = narrow_cast(
+        torch.clamp(
+            0.1
+            * torch.randn(
+                m, k, dtype=torch.float16, device=device, generator=g
+            ),
+            -0.3,
+            0.3,
+        ),
+        torch.float8_e4m3fn,
+    )
+    b = narrow_cast(
+        torch.clamp(
+            0.1
+            * torch.randn(
+                k, n, dtype=torch.float16, device=device, generator=g
+            ),
+            -0.3,
+            0.3,
+        ),
+        torch.float8_e4m3fn,
+    )
     scale_a = 0.1 + 0.05 * torch.rand(
         m, 1, dtype=torch.float32, device=device, generator=g
     )

@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -75,10 +76,12 @@ def _check_factory(masked_m):
                 continue
             assert_close(asc[e, :n], esc[e, :n], dtype=torch.float32)
             ratio = aq.shape[-1] // asc.shape[-1]
-            a_deq = aq[e, :n].to(torch.float32) * asc[e, :n].repeat_interleave(
+            # fp8 casts are not implemented in aclnnInplaceCopy on Ascend;
+            # dequantize via CPU to keep the comparison byte-identical.
+            a_deq = widen_fp8(aq[e, :n]) * asc[e, :n].repeat_interleave(
                 ratio, dim=-1
             )
-            e_deq = eq[e, :n].to(torch.float32) * esc[e, :n].repeat_interleave(
+            e_deq = widen_fp8(eq[e, :n]) * esc[e, :n].repeat_interleave(
                 ratio, dim=-1
             )
             atol, rtol = 2e-2, 2e-2
@@ -127,9 +130,7 @@ _CASE_FACTORIES = [
     for e in (4, 8, 32)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

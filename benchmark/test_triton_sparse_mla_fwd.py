@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
@@ -37,8 +38,13 @@ def _input_fn(shape, cur_dtype, device):
     seq, topk = shape
     g = create_generator(device, seed=0)
 
+    def _to_fp8(t):
+        # aclnnInplaceCopy lacks an fp8e4m3fn kernel on Ascend; narrow_cast
+        # routes that cast through CPU and keeps the bytes intact via uint8.
+        return narrow_cast(t, cur_dtype)
+
     def _q(width):
-        return (
+        return _to_fp8(
             0.5
             * torch.randn(
                 seq,
@@ -48,9 +54,9 @@ def _input_fn(shape, cur_dtype, device):
                 device=device,
                 generator=g,
             )
-        ).to(cur_dtype)
+        )
 
-    kv = (
+    kv = _to_fp8(
         0.5
         * torch.randn(
             _NUM_PAGES,
@@ -60,7 +66,7 @@ def _input_fn(shape, cur_dtype, device):
             device=device,
             generator=g,
         )
-    ).to(cur_dtype)
+    )
     idx = torch.randint(
         0,
         _NUM_PAGES,

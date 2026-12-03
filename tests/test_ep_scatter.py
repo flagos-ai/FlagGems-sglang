@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast, widen_fp8
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -91,10 +92,14 @@ def _case(t, topk, hidden, num_experts, seed=0, drop=0.0):
     total = int(padded.sum())
 
     # fp8 keeps the payload bit-exact through the copy, which is all this
-    # operator does to it; the scales carry the magnitudes.
-    recv_x = torch.randn(
-        t, hidden, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(torch.float8_e4m3fn)
+    # operator does to it; the scales carry the magnitudes. aclnnInplaceCopy
+    # has no fp8 kernel on Ascend, so the cast happens on CPU.
+    recv_x = narrow_cast(
+        torch.randn(
+            t, hidden, dtype=torch.float32, device=cfg.device, generator=g
+        ),
+        torch.float8_e4m3fn,
+    )
     recv_x_scale = torch.rand(
         t,
         hidden // _QUANT_BLOCK,
@@ -113,8 +118,8 @@ def _case(t, topk, hidden, num_experts, seed=0, drop=0.0):
             num_experts, dtype=torch.int32, device=cfg.device
         ),
         output_tensor=torch.zeros(
-            (total, hidden), dtype=torch.float8_e4m3fn, device=cfg.device
-        ),
+            (total, hidden), dtype=torch.int8, device=cfg.device
+        ).view(torch.float8_e4m3fn),
         output_tensor_scale=torch.zeros(
             (total, hidden // _QUANT_BLOCK),
             dtype=torch.float32,
@@ -162,9 +167,13 @@ def _make_check(ids, recv_x, recv_x_scale, padded, valid):
             live.sum()
         ), "destination rows are not unique"
         # 3. The row actually written matches that token's payload and scale.
+        # aclnnIndex has no fp8 kernel on Ascend, so fancy-index reads go
+        # through the uint8 view; the payload is byte-exact either way.
+        a_out_u8 = a_out.view(torch.uint8)
+        recv_u8 = recv_x.view(torch.uint8)
         assert_close(
-            a_out[flat_slots[live]].to(torch.float32),
-            recv_x[src[live]].to(torch.float32),
+            widen_fp8(a_out_u8[flat_slots[live]]),
+            widen_fp8(recv_u8[src[live]]),
             dtype=torch.float32,
         )
         assert_close(
@@ -190,7 +199,6 @@ _CASE_FACTORIES = [
 ]
 
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

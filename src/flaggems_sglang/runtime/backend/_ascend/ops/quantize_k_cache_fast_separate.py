@@ -16,6 +16,11 @@ import torch
 import triton
 import triton.language as tl
 
+# Below this row count the 8-CTAs-per-row kernel wins over the block-scale
+# kernel, whose per-CTA footprint (BLOCK_T whole rows) is too coarse when
+# there is only one row of work.
+_TINY_T = 64
+
 
 @triton.jit
 def _encode_fp8_e4m3(x_f32):
@@ -26,6 +31,41 @@ def _encode_fp8_e4m3(x_f32):
     code = ((mag + 0x7FFFF + ((mag >> 20) & 1)) >> 20) - 960
     code = tl.minimum(tl.maximum(code, 0), 126)
     return (code | sign).to(tl.uint8)
+
+
+@triton.jit
+def _quantize_nope_rope_tiny(kn_ptr, kr_ptr, q_ptr, qi_ptr, r_ptr, num_rows):
+    """Tiny-T path: grid = (T * 8,). Eight CTAs per row -- four 128-elem
+    quant tiles plus four 16-element rope chunks -- so even one row engages
+    multiple cores. The scale word for each tile goes out as a single int32
+    store through the int32 view of nope_out (offset 132 = 528/4)."""
+    pid = tl.program_id(0)
+    row = pid // 8
+    sub = pid % 8
+    if row < num_rows:
+        if sub < 4:
+            offs = tl.arange(0, 128)
+            x = tl.load(kn_ptr + row * 512 + sub * 128 + offs).to(tl.float32)
+            scale = tl.max(tl.abs(x), 0) / 448.0
+            tl.store(
+                q_ptr + row * 528 + sub * 128 + offs,
+                _encode_fp8_e4m3(x / scale),
+            )
+            tl.store(
+                qi_ptr + row * 132 + 128 + sub,
+                scale.to(tl.int32, bitcast=True),
+            )
+        if sub >= 4:
+            k = sub - 4
+            offs2 = tl.arange(0, 16)
+            v = tl.load(kr_ptr + row * 64 + k * 16 + offs2)
+            v16 = v.to(tl.int16, bitcast=True)
+            lo = (v16 & 0xFF).to(tl.uint8)
+            hi = ((v16 >> 8) & 0xFF).to(tl.uint8)
+            tl.store(
+                r_ptr + row * 128 + k * 32 + tl.arange(0, 32),
+                tl.reshape(tl.join(lo, hi), (32,)),
+            )
 
 
 @triton.jit
@@ -215,6 +255,16 @@ def quantize_k_cache_fast_separate(k_nope, k_rope, group_size=128):
                 nope_out.view(torch.int32),
                 rope_out.view(torch.bfloat16),
                 32,
+            )
+        elif T <= _TINY_T:
+            _quantize_nope_rope_tiny[(T * 8,)](
+                k_nope,
+                k_rope,
+                nope_out.view(T, 528),
+                nope_out.view(torch.int32),
+                rope_out.view(T, 128),
+                T,
+                num_warps=1,
             )
         else:
             for block_t in (8, 4, 2, 1):

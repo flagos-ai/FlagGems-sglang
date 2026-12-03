@@ -19,6 +19,7 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -64,7 +65,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _GROUP = 128
 _EPS = 1e-12
 
@@ -78,8 +78,10 @@ def _check(actual, expected):
     # Only [:m] is defined: the baseline allocates x_q/x_s with new_empty and
     # the kernel's grid is (m, b), so the alignment padding is never written.
     assert_close(a_s[:, :m], e_s[:, :m], dtype=torch.float32)
-    a_deq = a_q[:, :m].to(torch.float32)
-    e_deq = e_q[:, :m].to(torch.float32)
+    # fp8->float casts have no NPU kernel on Ascend; the byte detour through
+    # CPU keeps the values exact and produces float32 on device.
+    a_deq = widen_fp8(a_q.view(torch.uint8)[:, :m].contiguous())
+    e_deq = widen_fp8(e_q.view(torch.uint8)[:, :m].contiguous())
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (
@@ -105,9 +107,7 @@ _CASE_FACTORIES = [
     for m in (16, 128, 1024)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

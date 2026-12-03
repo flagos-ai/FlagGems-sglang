@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -64,10 +65,11 @@ def _quantize_mx(x):
     amax = xg.abs().amax(-1).clamp(min=1e-12)
     exp = torch.ceil(torch.log2(amax / _FP8_MAX)).clamp(-127, 127)
     scale = torch.exp2(exp)
-    xq = (
-        (xg / scale.unsqueeze(-1))
-        .clamp(-_FP8_MAX, _FP8_MAX)
-        .to(torch.float8_e4m3fn)
+    # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
+    # narrow cast runs on CPU and the bytes move back intact.
+    xq = narrow_cast(
+        (xg / scale.unsqueeze(-1)).clamp(-_FP8_MAX, _FP8_MAX),
+        torch.float8_e4m3fn,
     )
     scale_u8 = (exp + 127).to(torch.uint8)
     return xq.reshape(m, k), scale_u8
@@ -122,11 +124,12 @@ def test_mxfp8_block_scaled_matmul(case_idx):
 
     expected = get_reference("mxfp8_block_scaled_matmul")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.mxfp8_block_scaled_matmul import (
-            mxfp8_block_scaled_matmul,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    mxfp8_block_scaled_matmul = flaggems_sglang.get_op(
+        "mxfp8_block_scaled_matmul"
+    )
+    if mxfp8_block_scaled_matmul is None:
         pytest.skip(
             "quantization/mxfp8_block_scaled_matmul ops module not found"
         )

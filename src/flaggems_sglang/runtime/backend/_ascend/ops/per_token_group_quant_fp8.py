@@ -377,16 +377,17 @@ def per_token_group_quant_fp8(x, group_size):
         kind = 6
     shape = x.shape
     q = x.new_empty(shape, dtype=torch.float8_e4m3fn)
-    address = q.data_ptr()
-    out = address if address % 16 == 0 else q.view(torch.uint8)
+    # NOTE: on Ascend the kernels must receive real tensors. Raw data_ptr()
+    # ints make BiShengIR emit invalid bytecode when the kernel re-interprets
+    # the pointer ("attempting to parse a byte at the end of the bytecode"),
+    # so never pass addresses here; _input_scale_ptr/_output_ptr keep the
+    # casts for the CUDA/HIP path but they are no-ops for tensor args.
+    out = q.view(torch.uint8)
     s = x.new_empty(
         shape[:-1] + (shape[-1] // group_size,), dtype=torch.float32
     )
-    scale_address = s.data_ptr()
-    input_address = (
-        x.data_ptr() if dtype == torch.bfloat16 and x.numel() < 8388608 else 0
-    )
-    inp = input_address if input_address and input_address % 16 == 0 else x
+    scale_address = s
+    inp = x
     groups = x.numel() // group_size
     if groups:
         if (

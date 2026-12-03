@@ -26,6 +26,12 @@ class _WordTensor(TensorWrapper):
         self.device = base.device
         self.shape = base.shape
 
+    def size(self, *args):
+        # The NPU profiler-mode launcher introspects tensor arguments via
+        # ``.size()``; a plain TensorWrapper would raise AttributeError
+        # under do_bench_npu.
+        return self.base.size(*args)
+
 
 @triton.jit
 def _encode(v):

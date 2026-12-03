@@ -109,9 +109,10 @@ def test_fp8_quantize(case_idx):
 
     expected = get_reference("fp8_quantize")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.fp8_quantize import fp8_quantize
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    fp8_quantize = flaggems_sglang.get_op("fp8_quantize")
+    if fp8_quantize is None:
         pytest.skip("quantization/fp8_quantize ops module not found")
         return
 

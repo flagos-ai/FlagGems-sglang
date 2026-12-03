@@ -12,14 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import struct
-
 import torch
 import triton
 import triton.language as tl
-from triton.language import bfloat16 as bf16
-from triton.language import float32 as fp32
-from triton.language import int8 as i8
 
 
 @triton.jit
@@ -370,8 +365,7 @@ def per_token_quant_int8_sum(x, scale_dtype, cal_sum):
     scales = x.new_empty(shape[:-1] + (1,), dtype=scale_dtype)
     sums = x.new_empty(shape[:-1]) if cal_sum else scales
     if m:
-        typed460 = x.dtype == torch.bfloat16 and scale_dtype == torch.float32
-        grid536 = (
+        grid = (
             min(
                 m,
                 (
@@ -387,112 +381,21 @@ def per_token_quant_int8_sum(x, scale_dtype, cal_sum):
             if n <= 4096
             else min(m, 65535)
         )
-        carrier536 = typed460 and grid536 >= m
-        if typed460:
-            x_ptr460 = x.data_ptr()
-            q_ptr460 = q.data_ptr()
-            s_ptr460 = scales.data_ptr()
-            u_ptr460 = sums.data_ptr()
-            align460 = (
-                x_ptr460 % 16 == 0,
-                q_ptr460 % 16 == 0,
-                s_ptr460 % 16 == 0,
-                u_ptr460 % 16 == 0,
-            )
-            meta460 = (m, n, cal_sum, align460)
-            if carrier536:
-                x_arg536, q_arg536, s_arg536, u_arg536 = struct.unpack(
-                    "=4d",
-                    struct.pack("=4Q", x_ptr460, q_ptr460, s_ptr460, u_ptr460),
-                )
         if n <= 4096:
             low_sum = not cal_sum or x.dtype in (torch.float16, torch.bfloat16)
             kernel = (
                 _quant_half if n > 2048 and m >= 1024 and low_sum else _quant
             )
-            if typed460:
-                if carrier536:
-                    (
-                        _quant_half_carrier536
-                        if kernel is _quant_half
-                        else _quant_carrier536
-                    ).run(
-                        x_arg536,
-                        q_arg536,
-                        s_arg536,
-                        u_arg536,
-                        meta460,
-                        enable_fp_fusion=False,
-                        grid=(grid536,),
-                        warmup=False,
-                    )
-                else:
-                    (
-                        _quant_half_pointer460
-                        if kernel is _quant_half
-                        else _quant_pointer460
-                    ).run(
-                        x_ptr460,
-                        q_ptr460,
-                        s_ptr460,
-                        u_ptr460,
-                        meta460,
-                        enable_fp_fusion=False,
-                        grid=(grid536,),
-                        warmup=False,
-                    )
-            else:
-                kernel.run(
-                    x,
-                    q,
-                    scales,
-                    sums,
-                    (m, n, cal_sum),
-                    enable_fp_fusion=False,
-                    grid=(grid536,),
-                    warmup=False,
-                )
-        elif typed460:
-            if carrier536:
-                (
-                    _resident_split168_carrier536
-                    if n <= 8192
-                    and 512 <= m <= 65535
-                    and (
-                        not cal_sum
-                        or x.dtype in (torch.float16, torch.bfloat16)
-                    )
-                    else _fused_split_carrier536
-                ).run(
-                    x_arg536,
-                    q_arg536,
-                    s_arg536,
-                    u_arg536,
-                    meta460,
-                    enable_fp_fusion=False,
-                    grid=(grid536,),
-                    warmup=False,
-                )
-            else:
-                (
-                    _resident_split168_pointer460
-                    if n <= 8192
-                    and 512 <= m <= 65535
-                    and (
-                        not cal_sum
-                        or x.dtype in (torch.float16, torch.bfloat16)
-                    )
-                    else _fused_split_pointer460
-                ).run(
-                    x_ptr460,
-                    q_ptr460,
-                    s_ptr460,
-                    u_ptr460,
-                    meta460,
-                    enable_fp_fusion=False,
-                    grid=(grid536,),
-                    warmup=False,
-                )
+            kernel.run(
+                x,
+                q,
+                scales,
+                sums,
+                (m, n, cal_sum),
+                enable_fp_fusion=False,
+                grid=(grid,),
+                warmup=False,
+            )
         else:
             (
                 _resident_split168
@@ -507,7 +410,7 @@ def per_token_quant_int8_sum(x, scale_dtype, cal_sum):
                 sums,
                 (m, n, cal_sum),
                 enable_fp_fusion=False,
-                grid=(grid536,),
+                grid=(grid,),
                 warmup=False,
             )
     return (q, scales, sums) if cal_sum else (q, scales)
@@ -546,95 +449,6 @@ def _cast_pointers460(X, Q, S, U, META: tl.constexpr):
     if META[3][3]:
         U = tl.multiple_of(U, 16)
     return (X, Q, S, U)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _quant_pointer460(
-    X: "*bf16", Q: "*i8", S: "*fp32", U: "*bf16", META: tl.constexpr
-):
-    X, Q, S, U = _cast_pointers460(X, Q, S, U, META)
-    _quant(X, Q, S, U, META)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _quant_half_pointer460(
-    X: "*bf16", Q: "*i8", S: "*fp32", U: "*bf16", META: tl.constexpr
-):
-    X, Q, S, U = _cast_pointers460(X, Q, S, U, META)
-    _quant_half(X, Q, S, U, META)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _resident_split168_pointer460(
-    X: "*bf16", Q: "*i8", S: "*fp32", U: "*bf16", META: tl.constexpr
-):
-    X, Q, S, U = _cast_pointers460(X, Q, S, U, META)
-    _resident_split168(X, Q, S, U, META)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _fused_split_pointer460(
-    X: "*bf16", Q: "*i8", S: "*fp32", U: "*bf16", META: tl.constexpr
-):
-    X, Q, S, U = _cast_pointers460(X, Q, S, U, META)
-    _fused_split(X, Q, S, U, META)
-
-
-@triton.jit
-def _decode_pointers536(X, Q, S, U, META: tl.constexpr):
-    X = X.to(tl.uint64, bitcast=True).to(tl.pointer_type(tl.bfloat16))
-    Q = Q.to(tl.uint64, bitcast=True).to(tl.pointer_type(tl.int8))
-    S = S.to(tl.uint64, bitcast=True).to(tl.pointer_type(tl.float32))
-    U = U.to(tl.uint64, bitcast=True).to(tl.pointer_type(tl.bfloat16))
-    return _cast_pointers460(X, Q, S, U, META)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _quant_carrier536(
-    X: tl.float64,
-    Q: tl.float64,
-    S: tl.float64,
-    U: tl.float64,
-    META: tl.constexpr,
-):
-    X, Q, S, U = _decode_pointers536(X, Q, S, U, META)
-    _quant(X, Q, S, U, META)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _quant_half_carrier536(
-    X: tl.float64,
-    Q: tl.float64,
-    S: tl.float64,
-    U: tl.float64,
-    META: tl.constexpr,
-):
-    X, Q, S, U = _decode_pointers536(X, Q, S, U, META)
-    _quant_half(X, Q, S, U, META)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _resident_split168_carrier536(
-    X: tl.float64,
-    Q: tl.float64,
-    S: tl.float64,
-    U: tl.float64,
-    META: tl.constexpr,
-):
-    X, Q, S, U = _decode_pointers536(X, Q, S, U, META)
-    _resident_split168(X, Q, S, U, META)
-
-
-@triton.jit(do_not_specialize=["X", "Q", "S", "U"])
-def _fused_split_carrier536(
-    X: tl.float64,
-    Q: tl.float64,
-    S: tl.float64,
-    U: tl.float64,
-    META: tl.constexpr,
-):
-    X, Q, S, U = _decode_pointers536(X, Q, S, U, META)
-    _fused_split(X, Q, S, U, META)
 
 
 __all__ = ["per_token_quant_int8_sum"]

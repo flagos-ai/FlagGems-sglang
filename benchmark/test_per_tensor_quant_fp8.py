@@ -33,7 +33,9 @@ def _input_fn(shape, cur_dtype, device):
     x = torch.randn(m, k, device=device, generator=g).to(cur_dtype)
     yield dict(
         input=x,
-        output_q=torch.zeros(m, k, dtype=torch.float8_e4m3fn, device=device),
+        # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; the op writes
+        # every element, so empty is equivalent to zeros.
+        output_q=torch.empty(m, k, dtype=torch.float8_e4m3fn, device=device),
         output_s=torch.zeros(1, dtype=torch.float32, device=device),
         is_static=False,
     )

@@ -70,9 +70,11 @@ def _to_channels_last_3d(x):
 def _case(b, c, t, h, w, with_bias=False, seed=0):
     g = create_generator(cfg.device, seed=seed)
     x = _to_channels_last_3d(
-        torch.randn(b, c, t, h, w, device=cfg.device, generator=g).to(
-            torch.bfloat16
-        )
+        torch.randn(b, c, t, h, w, device=cfg.device, generator=g)
+        .to(torch.bfloat16)
+        .permute(0, 2, 3, 4, 1)
+        .contiguous()
+        .permute(0, 4, 1, 2, 3)
     )
     gamma = torch.randn(c, device=cfg.device, generator=g).to(torch.bfloat16)
     bias = (

@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
@@ -36,19 +37,22 @@ def _input_fn(shape, cur_dtype, device):
     (num_tokens,) = shape
     g = create_generator(device, seed=0)
     # Packed 656-byte rows: fp8 nope, fp32 group scales, bf16 rope.
-    cache = torch.empty(
+    cache_u8 = torch.empty(
         (_TOTAL_CACHED, 1, _DIM),
-        dtype=torch.float8_e4m3fn,
+        dtype=torch.uint8,
         device=device,
     )
-    flat = cache.view(_TOTAL_CACHED, _DIM)
-    flat[:, :512] = torch.randn(
-        _TOTAL_CACHED,
-        512,
-        dtype=torch.float32,
-        device=device,
-        generator=g,
-    ).to(torch.float8_e4m3fn)
+    flat = cache_u8.view(_TOTAL_CACHED, _DIM)
+    flat[:, :512] = narrow_cast(
+        torch.randn(
+            _TOTAL_CACHED,
+            512,
+            dtype=torch.float32,
+            device=device,
+            generator=g,
+        ),
+        torch.float8_e4m3fn,
+    ).view(torch.uint8)
     scales = 0.05 * (
         1.0
         + torch.rand(
@@ -59,7 +63,7 @@ def _input_fn(shape, cur_dtype, device):
             generator=g,
         )
     )
-    flat[:, 512:528] = scales.view(torch.float8_e4m3fn)
+    flat[:, 512:528] = scales.view(torch.uint8)
     rope = torch.randn(
         _TOTAL_CACHED,
         64,
@@ -67,7 +71,8 @@ def _input_fn(shape, cur_dtype, device):
         device=device,
         generator=g,
     ).to(torch.bfloat16)
-    flat[:, 528:] = rope.view(torch.float8_e4m3fn)
+    flat[:, 528:] = rope.view(torch.uint8)
+    cache = cache_u8.view(torch.float8_e4m3fn)
 
     page_table = torch.randint(
         0,
@@ -78,12 +83,15 @@ def _input_fn(shape, cur_dtype, device):
         dtype=torch.int32,
     )
     # A dirty persistent destination: every byte must be overwritten.
-    out = torch.full(
-        (num_tokens + _EXTRA_ROWS, 1, 576),
-        3.0,
-        dtype=torch.float32,
-        device=device,
-    ).to(torch.float8_e4m3fn)
+    out = narrow_cast(
+        torch.full(
+            (num_tokens + _EXTRA_ROWS, 1, 576),
+            3.0,
+            dtype=torch.float32,
+            device=device,
+        ),
+        torch.float8_e4m3fn,
+    )
     yield dict(
         quant_k_cache=cache,
         page_table_1_flattened=page_table,

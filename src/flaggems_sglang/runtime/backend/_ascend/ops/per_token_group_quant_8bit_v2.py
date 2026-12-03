@@ -437,8 +437,8 @@ def per_token_group_quant_8bit_v2(
             kernel = _packed_pair
     if rows and (group_size > 128 or group_size & group_size - 1):
         _wide_scale.run(
-            input.data_ptr(),
-            output_s.data_ptr(),
+            input,
+            output_s,
             rows,
             group_size,
             eps,
@@ -449,9 +449,9 @@ def per_token_group_quant_8bit_v2(
             enable_fp_fusion=False,
         )
         _wide_apply.run(
-            input.data_ptr(),
-            output_q.data_ptr(),
-            output_s.data_ptr(),
+            input,
+            output_q,
+            output_s,
             rows,
             group_size,
             eps,
@@ -464,9 +464,9 @@ def per_token_group_quant_8bit_v2(
         )
     elif rows:
         kernel.run(
-            input.data_ptr(),
-            output_q.data_ptr(),
-            output_s.data_ptr(),
+            input,
+            output_q,
+            output_s,
             (rows, group_size << 8 | br, eps, min_8bit, max_8bit),
             grid=(min(triton.cdiv(rows, br), 40),),
             warmup=False,

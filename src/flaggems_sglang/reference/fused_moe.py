@@ -48,22 +48,31 @@ def reference(
     tw = topk_weights.float()
 
     out = torch.zeros(T, H, device=hidden_states.device, dtype=torch.float32)
-    for j in range(topk):
-        eids = topk_ids[:, j].long()
-        weights = tw[:, j]
-        # Per-token expert weights gathered into [T, N, H] / [T, H, inter].
-        gate_up = torch.einsum("th,tnh->tn", x, w1f[eids])
-        gate = gate_up[:, :inter]
-        up = gate_up[:, inter:]
-        if activation == "silu":
-            act = F.silu(gate)
-        elif activation == "gelu":
-            act = F.gelu(gate)
-        else:
-            raise ValueError(f"Unsupported activation: {activation}")
-        hidden = act * up
-        down = torch.einsum("ti,thi->th", hidden, w2f[eids])
-        out += weights[:, None] * down
+    # The gathered expert weights ``w1f[eids]`` are [T, N, H]; for the largest
+    # benchmark shape (T=4096, N=2816, H=2048) that intermediate alone is
+    # 94 GiB, more than the whole device. Chunk the einsum over tokens so
+    # the gathered slice never exceeds ~8 GiB.  Results are identical
+    # (the reduction is over H, which the chunking never splits).
+    CHUNK = max(1, int(2 * 2**30 // (N * H * 4)))  # ~8 GiB of [Tchunk, N, H]
+    for t0 in range(0, T, CHUNK):
+        t1 = min(t0 + CHUNK, T)
+        xs = x[t0:t1]
+        for j in range(topk):
+            eids = topk_ids[t0:t1, j].long()
+            weights = tw[t0:t1, j]
+            # Per-token expert weights gathered into [Tc, N, H] / [Tc, H, inter].
+            gate_up = torch.einsum("th,tnh->tn", xs, w1f[eids])
+            gate = gate_up[:, :inter]
+            up = gate_up[:, inter:]
+            if activation == "silu":
+                act = F.silu(gate)
+            elif activation == "gelu":
+                act = F.gelu(gate)
+            else:
+                raise ValueError(f"Unsupported activation: {activation}")
+            hidden = act * up
+            down = torch.einsum("ti,thi->th", hidden, w2f[eids])
+            out[t0:t1] += weights[:, None] * down
 
     out = out * routed_scaling_factor
     return out.to(hidden_states.dtype)

@@ -107,9 +107,10 @@ def test_zimage_qk_rmsnorm(case_idx):
 
     expected = get_reference("zimage_qk_rmsnorm")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.zimage_qk_rmsnorm import zimage_qk_rmsnorm
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    zimage_qk_rmsnorm = flaggems_sglang.get_op("zimage_qk_rmsnorm")
+    if zimage_qk_rmsnorm is None:
         pytest.skip("diffusion/zimage_qk_rmsnorm ops module not found")
         return
 

@@ -106,6 +106,112 @@ def base_accept_kernel(
 
 
 @triton.jit
+def base_accept_values_kernel(
+    predicts_ptr,
+    accept_index_ptr,
+    accept_num_ptr,
+    last_slot_ptr,
+    cur_row_ptr,
+    all_accepted_ptr,
+    candidates_ptr,
+    retrive_index_ptr,
+    uniform_ptr,
+    target_ptr,
+    draft_ptr,
+    values_ptr,
+    stride_cand_b,
+    stride_cand_s,
+    stride_idx_b,
+    stride_idx_s,
+    stride_acc_b,
+    stride_acc_s,
+    stride_uni_b,
+    stride_uni_s,
+    stride_tp_b,
+    stride_tp_s,
+    stride_tp_v,
+    stride_dp_b,
+    stride_dp_s,
+    stride_dp_v,
+    S: tl.constexpr,
+    V: tl.constexpr,
+    FMAX: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """Accept loop and residual-distribution write fused into one launch; the
+    separate launches cost more in host dispatch than the values pass itself
+    costs on device for small batches."""
+    pid = tl.program_id(0)
+    root = tl.load(retrive_index_ptr + pid * stride_idx_b)
+    tl.store(accept_index_ptr + pid * stride_acc_b, root)
+    last_slot = root
+    cur_row = 0
+    num_accept = 0
+    still = 1
+    for step in range(1, S):
+        if still:
+            draft_token = tl.load(
+                candidates_ptr + pid * stride_cand_b + step * stride_cand_s
+            )
+            p = tl.load(
+                target_ptr
+                + pid * stride_tp_b
+                + cur_row * stride_tp_s
+                + draft_token * stride_tp_v
+            )
+            q = tl.load(
+                draft_ptr
+                + pid * stride_dp_b
+                + cur_row * stride_dp_s
+                + draft_token * stride_dp_v
+            )
+            coin = tl.load(
+                uniform_ptr + pid * stride_uni_b + (step - 1) * stride_uni_s
+            )
+            if coin * q < p:
+                num_accept += 1
+                tl.store(predicts_ptr + last_slot, draft_token)
+                cur_row = step
+                curr_slot = tl.load(
+                    retrive_index_ptr
+                    + pid * stride_idx_b
+                    + step * stride_idx_s
+                )
+                tl.store(
+                    accept_index_ptr
+                    + pid * stride_acc_b
+                    + num_accept * stride_acc_s,
+                    curr_slot,
+                )
+                last_slot = curr_slot
+            else:
+                still = 0
+    tl.store(accept_num_ptr + pid, num_accept)
+    tl.store(last_slot_ptr + pid, last_slot)
+    tl.store(cur_row_ptr + pid, cur_row)
+    tl.store(all_accepted_ptr + pid, still)
+
+    for base in range(0, V, BLOCK):
+        idx = base + tl.arange(0, BLOCK)
+        p = tl.load(
+            target_ptr + pid * stride_tp_b + cur_row * stride_tp_s + idx,
+            idx < V,
+            0,
+        )
+        val = p.to(tl.float32)
+        if still == 0:
+            q = tl.load(
+                draft_ptr + pid * stride_dp_b + cur_row * stride_dp_s + idx,
+                idx < V,
+                0,
+            ).to(tl.float32)
+            q = tl.where(q != q, 0.0, q)
+            q = tl.minimum(tl.maximum(q, -FMAX), FMAX)
+            val = tl.maximum((val - q).to(p.dtype).to(tl.float32), 0.0)
+        tl.store(values_ptr + pid * V + idx, val, idx < V)
+
+
+@triton.jit
 def base_values_kernel(
     Values,
     Target,
@@ -451,6 +557,52 @@ def _isolated_sampling(
     )
 
 
+@triton.jit
+def _sample_from_cdf_kernel(
+    CDF,
+    Sums,
+    Coins,
+    Slots,
+    Predicts,
+    V: tl.constexpr,
+    TILES: tl.constexpr,
+    WIDTH: tl.constexpr,
+):
+    """Per row: token = min{ i : cdf[i] > coin * sum } else V-1, stored to
+    predicts[slot]. One program per row; a grid-stride loop over V/WIDTH
+    keeps the grid within the 65535 core limit for large V."""
+    row = tl.program_id(0)
+    cdf_base = CDF + row * V
+    threshold = tl.load(Sums + row).to(tl.float32) * tl.load(Coins + row).to(
+        tl.float32
+    )
+    best = V - 1
+    for tile in range(TILES):
+        index = tile * WIDTH + tl.arange(0, WIDTH)
+        value = tl.load(cdf_base + index, index < V, 0.0)
+        hit = (index < V) & (value > threshold)
+        first = tl.min(tl.where(hit, index, V - 1), 0)
+        best = tl.minimum(best, first)
+    slot = tl.load(Slots + row)
+    tl.store(Predicts + slot, best)
+
+
+def _fused_sample_cdf(values, sums, coins, predicts, slots):
+    batch, vocab = values.shape
+    width = min(8192, max(256, triton.next_power_of_2(vocab)))
+    _sample_from_cdf_kernel[batch,](
+        values,
+        sums,
+        coins,
+        slots,
+        predicts,
+        V=vocab,
+        TILES=triton.cdiv(vocab, width),
+        WIDTH=width,
+        num_warps=4,
+    )
+
+
 def _vendor_plain(
     candidates,
     retrive_index,
@@ -493,7 +645,19 @@ def _vendor_plain(
     last_slot = torch.empty(batch, dtype=torch.int32, device=source.device)
     cur_row = torch.empty(batch, dtype=torch.int32, device=source.device)
     all_accepted = torch.empty(batch, dtype=torch.int32, device=source.device)
-    base_accept_kernel[batch,](
+    max_value = (
+        65504.0
+        if target.dtype == torch.float16
+        else (
+            3.3895313892515355e38
+            if target.dtype == torch.bfloat16
+            else 3.4028234663852886e38
+        )
+    )
+    values = torch.empty(
+        (batch, vocab), dtype=target.dtype, device=target.device
+    )
+    base_accept_values_kernel[batch,](
         predicts_i,
         accept_i,
         accept_num,
@@ -505,6 +669,7 @@ def _vendor_plain(
         coins,
         target,
         draft,
+        values,
         source.stride(0) * cand_scale,
         source.stride(1) * cand_scale,
         index.stride(0) * idx_scale,
@@ -520,47 +685,14 @@ def _vendor_plain(
         draft.stride(1) if draft.ndim == 3 else 0,
         draft.stride(2) if draft.ndim == 3 else 1,
         S=steps,
-        num_warps=4,
-    )
-    max_value = (
-        65504.0
-        if target.dtype == torch.float16
-        else (
-            3.3895313892515355e38
-            if target.dtype == torch.bfloat16
-            else 3.4028234663852886e38
-        )
-    )
-    values = torch.empty(
-        (batch, vocab), dtype=target.dtype, device=target.device
-    )
-    sums = torch.empty((batch,), dtype=target.dtype, device=target.device)
-    nt = min(512, 1 << (vocab // 4 if vocab > 128 else vocab).bit_length() - 1)
-    base_values_kernel[min(batch * triton.cdiv(vocab, 256), 65535),](
-        values,
-        target,
-        draft,
-        cur_row,
-        all_accepted,
-        S=steps,
         V=vocab,
         FMAX=max_value,
-        BLOCK=256,
-        enable_fp_fusion=False,
-        B=batch,
+        BLOCK=4096,
+        num_warps=4,
     )
-    base_sum_kernel[batch,](
-        values,
-        sums,
-        predicts_i,
-        last_slot,
-        vocab,
-        nt,
-        nt.bit_length() - 1,
-        min(5, nt.bit_length() - 1),
-        enable_fp_fusion=False,
-    )
-    sample_cdf(values, sums, coins_final, predicts_i, last_slot)
+    sums = values.sum(dim=-1)
+    cumulative = torch.cumsum(values, dim=-1)
+    _fused_sample_cdf(cumulative, sums, coins_final, predicts_i, last_slot)
     if predicts_i is not predicts:
         predicts.copy_(predicts_i.to(predicts.dtype))
     if accept_i is not accept_index:
@@ -772,6 +904,26 @@ def chain_speculative_sampling(
             target_probs,
             draft_probs,
             num_slots,
+        )
+    if batch == 1:
+        # Single row: the isolated pass writes predicts/accept_index with the
+        # real retrive_index directly, so the ordered claim/publish remap is a
+        # no-op that only costs kernels. Return its results as-is.
+        local, local_accept, accepted = _isolated_sampling(
+            candidates,
+            retrive_index,
+            uniform_samples,
+            uniform_samples_for_final_sampling,
+            target_probs,
+            draft_probs,
+            num_slots,
+        )
+        if local.dtype == torch.int64 and target_probs.shape[-1] <= 2147483647:
+            local = local.to(torch.int32)
+        return (
+            local.to(candidates.dtype),
+            local_accept.to(retrive_index.dtype),
+            accepted,
         )
     count = batch * steps
     position_dtype = torch.int32 if count <= 2147483647 else torch.int64

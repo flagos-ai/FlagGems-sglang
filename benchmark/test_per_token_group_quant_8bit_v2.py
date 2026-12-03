@@ -39,7 +39,11 @@ def _input_fn(shape, cur_dtype, device):
     fp8_max = torch.finfo(torch.float8_e4m3fn).max
     yield dict(
         input=x,
-        output_q=torch.zeros(m, k, dtype=torch.float8_e4m3fn, device=device),
+        # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; allocate int8
+        # and view as fp8 (byte layout identical to a zeroed fp8 buffer).
+        output_q=torch.zeros(m, k, dtype=torch.int8, device=device).view(
+            torch.float8_e4m3fn
+        ),
         output_s=torch.zeros(
             m, k // _GROUP, dtype=torch.float32, device=device
         ),

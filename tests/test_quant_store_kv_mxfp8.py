@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -82,12 +83,16 @@ def _case(t, nkv, d, num_pages, seed=0, dtype=torch.bfloat16):
     loc = slots.to(torch.int32)
 
     sf = d // 32
+    # aclnnInplaceZero has no fp8 kernel on Ascend; allocate the cache as
+    # int8 storage and view the bytes as fp8.
     k_cache = torch.zeros(
         (num_pages * _PAGE, nkv, d),
-        dtype=torch.float8_e4m3fn,
+        dtype=torch.int8,
         device=flaggems_sglang.device,
+    ).view(torch.float8_e4m3fn)
+    v_cache = torch.zeros_like(k_cache.view(torch.uint8)).view(
+        torch.float8_e4m3fn
     )
-    v_cache = torch.zeros_like(k_cache)
     sfk = torch.zeros(
         (num_pages, nkv, 32, _PAGE // 32, sf),
         dtype=torch.uint8,
@@ -112,12 +117,9 @@ def _check(actual, expected):
     e_kc, e_vc, e_sk, e_sv = expected
     assert_close(a_sk, e_sk)
     assert_close(a_sv, e_sv)
-    assert_close(
-        a_kc.to(torch.float32), e_kc.to(torch.float32), atol=0, rtol=0
-    )
-    assert_close(
-        a_vc.to(torch.float32), e_vc.to(torch.float32), atol=0, rtol=0
-    )
+    # aclnnInplaceCopy has no fp8 kernel on Ascend; widen via CPU.
+    assert_close(widen_fp8(a_kc), widen_fp8(e_kc), atol=0, rtol=0)
+    assert_close(widen_fp8(a_vc), widen_fp8(e_vc), atol=0, rtol=0)
 
 
 _CORRECTNESS_CASES = [
@@ -145,11 +147,10 @@ def test_quant_store_kv_mxfp8(case_idx):
 
     expected = get_reference("quant_store_kv_mxfp8")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.quant_store_kv_mxfp8 import (
-            quant_store_kv_mxfp8,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    quant_store_kv_mxfp8 = flaggems_sglang.get_op("quant_store_kv_mxfp8")
+    if quant_store_kv_mxfp8 is None:
         pytest.skip("quantization/quant_store_kv_mxfp8 ops module not found")
         return
 

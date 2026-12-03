@@ -87,11 +87,10 @@ def test_per_tensor_absmax_fp8(case_idx):
 
     expected = get_reference("per_tensor_absmax_fp8")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.per_tensor_absmax_fp8 import (
-            per_tensor_absmax_fp8,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_tensor_absmax_fp8 = flaggems_sglang.get_op("per_tensor_absmax_fp8")
+    if per_tensor_absmax_fp8 is None:
         pytest.skip("quantization/per_tensor_absmax_fp8 ops module not found")
         return
 
