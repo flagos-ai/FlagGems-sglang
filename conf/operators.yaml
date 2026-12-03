@@ -3092,3 +3092,18 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: masked_swiglu_fp8
+    description: |
+      Quantize live expert rows after SwiGLU, with separate checked and
+      bounded-dispatch entry points.
+    for:
+      - masked_swiglu_fp8
+      - masked_swiglu_fp8_from_bounded_dispatch
+    labels:
+      - sglang
+      - musa
+      - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'

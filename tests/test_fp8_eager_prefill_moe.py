@@ -118,3 +118,16 @@ def test_fp8_eager_prefill_moe(rows, all_local):
                 rtol=0,
                 atol=0,
             )
+
+
+@pytest.mark.fp8_eager_prefill_moe
+def test_filtered_swiglu_reference_materializes_silu_in_bf16():
+    from flaggems_sglang.reference.fp8_eager_prefill_moe import _filtered_swiglu
+
+    gate = torch.tensor([0.5, -0.5, 10.0, 12.0, -12.0])
+    up = torch.tensor([0.75, -0.75, 10.0, 12.0, -12.0])
+    silu_bf16 = torch.nn.functional.silu(gate.clamp(max=10.0)).bfloat16()
+    expected = (silu_bf16.float() * up.clamp(-10.0, 10.0)).bfloat16()
+    actual = _filtered_swiglu(gate, up)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert actual[0].item() == 0.232421875

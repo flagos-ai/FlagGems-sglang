@@ -82,3 +82,52 @@ def test_masked_swiglu_fp8(shape, limit, keep_fp32):
     active[0] = tokens + 1
     with pytest.raises(ValueError, match="active count"):
         forward()
+
+
+@pytest.mark.masked_swiglu_fp8
+def test_bounded_dispatch_produces_live_rows_for_a_graph_consumer():
+    (op,) = musa_ops("masked_swiglu_fp8_from_bounded_dispatch")
+    experts, tokens, hidden = 4, 16, 384
+    row = torch.arange(2 * hidden).remainder(19).float().sub_(9)
+    host = row.bfloat16().expand(experts, tokens, -1).contiguous()
+    data = host.to("musa")
+    counts = torch.zeros(experts, dtype=torch.int32, device="musa")
+    rows = torch.arange(tokens, device="musa")
+    expected_dtype = torch.float32
+
+    def forward():
+        quant, scale = op(data, counts, swiglu_limit=10.0)
+        live = rows[None, :] < counts[:, None]
+        visible = torch.where(live[:, :, None], quant.to(expected_dtype), 0.0)
+        return quant, scale, visible.sum(dim=(1, 2))
+
+    def step(index, graph, output):
+        current = host if index == 0 else (host.roll(9, dims=-1) * -0.5)
+        lengths = torch.tensor([0, 9, 6, tokens], dtype=torch.int32).roll(
+            index
+        )
+        counts.copy_(lengths)
+        data.copy_(current)
+        quant, scale, reduced = output
+        quant.view(torch.uint8).fill_(127)
+        scale.fill_(float("nan"))
+        reduced.fill_(-2237)
+        graph.replay()
+        ref = get_reference("masked_swiglu_fp8")
+        expected, expected_scale = ref(current, lengths, swiglu_limit=10.0)
+        live = torch.arange(tokens)[None, :] < lengths[:, None]
+        masked = torch.where(live[:, :, None], expected.float(), 0.0)
+        torch.testing.assert_close(
+            quant.view(torch.uint8).cpu()[live],
+            expected.view(torch.uint8)[live],
+            rtol=0,
+            atol=0,
+        )
+        assert (quant.view(torch.uint8).cpu()[~live] == 127).all()
+        assert scale.cpu()[~live].isnan().all()
+        torch.testing.assert_close(
+            scale.cpu()[live], expected_scale[live], rtol=1e-6, atol=1e-10
+        )
+        torch.testing.assert_close(reduced.cpu(), masked.sum(dim=(1, 2)))
+
+    replay_with_updates(forward, step, replays=2)

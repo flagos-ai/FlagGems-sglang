@@ -15,7 +15,6 @@
 import torch
 import triton
 import triton.language as tl
-
 from flaggems_sglang.ops.topk_sigmoid import _mono
 
 __all__ = ["moe_topk_from_router_logits", "moe_topk_from_sigmoid_scores"]
@@ -52,7 +51,9 @@ def _select_experts(
     selected = (columns < 8) & (order < 288)
     if apply_sigmoid:
         chosen = tl.where(
-            selected, tl.gather(activation, tl.where(selected, order, 0), 0), 0.0
+            selected,
+            tl.gather(activation, tl.where(selected, order, 0), 0),
+            0.0,
         )
     else:
         chosen = tl.load(
@@ -75,7 +76,9 @@ def moe_topk_from_sigmoid_scores(scores: torch.Tensor, bias: torch.Tensor):
         or not scores.is_contiguous()
         or not bias.is_contiguous()
     ):
-        raise ValueError("Expected contiguous FP32 scores and bias for 288 experts")
+        raise ValueError(
+            "Expected contiguous FP32 scores and bias for 288 experts"
+        )
     return _route(scores, bias, apply_sigmoid=False)
 
 

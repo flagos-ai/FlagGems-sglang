@@ -14,7 +14,6 @@
 
 import pytest
 import torch
-
 from flaggems_sglang.reference import get_reference
 
 from ._glm53_fp8_moe import musa_ops, replay_with_updates
@@ -44,9 +43,13 @@ def test_moe_topk_from_sigmoid_scores(rows):
         ids.fill_(-999)
         graph.replay()
         ref = get_reference("moe_topk_from_sigmoid_scores")
-        expected, selected = ref(values, torch.zeros_like(bias) if index == 2 else bias)
+        expected, selected = ref(
+            values, torch.zeros_like(bias) if index == 2 else bias
+        )
         torch.testing.assert_close(ids.cpu(), selected.int(), rtol=0, atol=0)
-        torch.testing.assert_close(weights.cpu(), expected, rtol=2e-6, atol=1e-7)
+        torch.testing.assert_close(
+            weights.cpu(), expected, rtol=2e-6, atol=1e-7
+        )
 
     replay_with_updates(forward, step, replays=3)
 
@@ -64,9 +67,9 @@ def test_moe_topk_from_sigmoid_scores(rows):
 def test_moe_topk_from_router_logits(rows, dtype):
     (op,) = musa_ops("moe_topk_from_router_logits")
     cols = torch.arange(288)
-    values = (((torch.arange(rows)[:, None] * 17 + cols * 29) % 293 - 146) * 0.0125).to(
-        dtype
-    )
+    values = (
+        ((torch.arange(rows)[:, None] * 17 + cols * 29) % 293 - 146) * 0.0125
+    ).to(dtype)
     bias = ((cols * 37 % 293) - 146).float() * 0.00002
     device_input = torch.empty((rows, 576), dtype=dtype, device="musa")[:, ::2]
     device_bias = torch.empty(576, dtype=torch.float32, device="musa")[::2]
@@ -97,6 +100,8 @@ def test_moe_topk_from_router_logits(rows, dtype):
         graph.replay()
         expected, selected = reference(current.float().sigmoid(), correction)
         torch.testing.assert_close(ids.cpu(), selected, rtol=0, atol=0)
-        torch.testing.assert_close(weights.cpu(), expected, rtol=2e-6, atol=1e-7)
+        torch.testing.assert_close(
+            weights.cpu(), expected, rtol=2e-6, atol=1e-7
+        )
 
     replay_with_updates(forward, step, replays=3)

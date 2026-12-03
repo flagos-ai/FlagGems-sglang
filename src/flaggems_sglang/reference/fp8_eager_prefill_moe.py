@@ -17,6 +17,13 @@ import torch
 from .fp8_prefill_moe_plan import projection, quantize
 
 
+def _filtered_swiglu(gate, value):
+    gate = gate.clamp(max=10.0)
+    # SGLang's filtered SwiGLU materializes SiLU as BF16 before multiplication.
+    activated = (gate * gate.sigmoid()).bfloat16().float()
+    return (activated * value.clamp(-10.0, 10.0)).bfloat16()
+
+
 def reference(
     activation,
     up,
@@ -47,10 +54,7 @@ def reference(
             .float()
         )
         gate, value = gate_up.chunk(2, dim=-1)
-        gate = gate.clamp(max=10.0)
-        intermediate = (
-            gate * gate.sigmoid() * value.clamp(-10.0, 10.0)
-        ).bfloat16()
+        intermediate = _filtered_swiglu(gate, value)
         packed, scale = quantize(intermediate)
         result = projection(packed, scale, down[expert], down_scale[expert])
         result = result * weights.flatten().index_select(0, route)[:, None]

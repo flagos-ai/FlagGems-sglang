@@ -36,9 +36,7 @@ from ._glm53_fp8_moe import (
     "rows,down", [(256, False), (1024, True), (4096, False), (4096, True)]
 )
 def test_fp8_prefill_moe_plan(rows, down):
-    make_plan, run = musa_ops(
-        "fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan"
-    )
+    make_plan, run = musa_ops("fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan")
     pytest.importorskip("triton.experimental.tle.language")
     width = INNER if down else HIDDEN
     count = rows * TOP_K if down else rows
@@ -49,18 +47,12 @@ def test_fp8_prefill_moe_plan(rows, down):
         dtype=torch.bfloat16 if down else torch.uint8,
         device=device,
     )
-    scale = (
-        None
-        if down
-        else torch.full((count, width // GROUP), 0.5, device=device)
-    )
+    scale = None if down else torch.full((count, width // GROUP), 0.5, device=device)
     activation = data if down else data.view(FP8)
     ids, probabilities = routing(rows)
     ids_device = ids.to(device)
     weights = probabilities.to(device)
-    out = torch.empty(
-        (rows * TOP_K, HIDDEN), dtype=torch.bfloat16, device=device
-    )
+    out = torch.empty((rows * TOP_K, HIDDEN), dtype=torch.bfloat16, device=device)
     plan, workspace = make_plan(
         activation,
         weight,
@@ -80,9 +72,7 @@ def test_fp8_prefill_moe_plan(rows, down):
     def step(index, graph, result):
         current, _ = routing(rows, shift=11 * index)
         ids_device.copy_(current)
-        data[:, 0].fill_(
-            (-0.5 if index else 0.5) if down else (184 if index else 56)
-        )
+        data[:, 0].fill_((-0.5 if index else 0.5) if down else (184 if index else 56))
         result.fill_(float("nan"))
         graph.replay()
         scale_values = expert_scale[current.clamp_min(0).long()]
@@ -109,9 +99,7 @@ def test_fp8_prefill_moe_plan(rows, down):
     [(257, False), (1025, False), (3072, True), (4096, True), (4097, False)],
 )
 def test_dense_groups_and_dynamic_route_graph(rows, down):
-    make_plan, run = musa_ops(
-        "fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan"
-    )
+    make_plan, run = musa_ops("fp8_prefill_moe_plan", "run_fp8_prefill_moe_plan")
     pytest.importorskip("triton.experimental.tle.language")
     device = torch.device("musa")
     width = INNER if down else HIDDEN
@@ -130,15 +118,11 @@ def test_dense_groups_and_dynamic_route_graph(rows, down):
     data = torch.zeros((count, width), dtype=torch.bfloat16, device=device)
     activation = data if down else data.to(FP8)
     scale = (
-        None
-        if down
-        else torch.full((width // GROUP, count), 0.125, device=device).T
+        None if down else torch.full((width // GROUP, count), 0.125, device=device).T
     )
     ids = torch.full((rows, TOP_K), -1, dtype=torch.int32, device=device)
     weights = torch.zeros((rows, TOP_K), dtype=torch.float32, device=device)
-    out = torch.empty(
-        (rows, TOP_K, HIDDEN), dtype=torch.bfloat16, device=device
-    )
+    out = torch.empty((rows, TOP_K, HIDDEN), dtype=torch.bfloat16, device=device)
     top_k = 1 if down else TOP_K
     plan, _ = make_plan(
         activation,
@@ -169,12 +153,7 @@ def test_dense_groups_and_dynamic_route_graph(rows, down):
             cases = []
         if frame == 3:
             ids[0, 0] = EXPERTS
-        values = (
-            ((torch.arange(width, device=device) % 8) < 4)
-            .float()
-            .mul_(2)
-            .sub_(1)
-        )
+        values = ((torch.arange(width, device=device) % 8) < 4).float().mul_(2).sub_(1)
         values *= 1 + torch.arange(width, device=device).div(
             GROUP, rounding_mode="floor"
         ).remainder(3)
@@ -194,12 +173,8 @@ def test_dense_groups_and_dynamic_route_graph(rows, down):
         result.fill_(float("nan"))
         graph.replay()
         assert status.item() == (1 if frame == 3 else 0)
-        expected = ref(
-            activation, scale, weight, weight_scale, routes, top_k, weights
-        )
-        torch.testing.assert_close(
-            result.view_as(expected), expected, rtol=0, atol=0
-        )
+        expected = ref(activation, scale, weight, weight_scale, routes, top_k, weights)
+        torch.testing.assert_close(result.view_as(expected), expected, rtol=0, atol=0)
 
     replay_with_updates(forward, step, replays=4)
 
@@ -214,9 +189,7 @@ def test_invalid_bindings_do_not_launch(monkeypatch):
     x = torch.zeros((rows * TOP_K, INNER), device=device, dtype=torch.bfloat16)
     ids = torch.zeros((rows, TOP_K), device=device, dtype=torch.int32)
     routing_weights = torch.zeros_like(ids, dtype=torch.float32)
-    out = torch.full(
-        (rows * TOP_K, HIDDEN), 7, device=device, dtype=torch.bfloat16
-    )
+    out = torch.full((rows * TOP_K, HIDDEN), 7, device=device, dtype=torch.bfloat16)
     plan, workspace = make(
         x,
         weight,
@@ -263,9 +236,7 @@ def test_invalid_bindings_do_not_launch(monkeypatch):
             None,
             ids,
             routing_weights,
-            torch.empty(
-                (HIDDEN, rows * TOP_K), device=device, dtype=out.dtype
-            ).T,
+            torch.empty((HIDDEN, rows * TOP_K), device=device, dtype=out.dtype).T,
         ),
         (x, None, ids, routing_weights, out[:1]),
     ]:
@@ -275,3 +246,28 @@ def test_invalid_bindings_do_not_launch(monkeypatch):
         assert "topk_ids" not in plan.d
     assert torch.all(workspace.counts == 61).item()
     assert torch.all(out == 7).item()
+
+
+@pytest.mark.fp8_prefill_moe_plan
+def test_serial_workspace_rejects_insufficient_cross_recipe_expert_table():
+    from types import SimpleNamespace
+
+    from flaggems_sglang.runtime.backend._mthreads.ops._fp8_prefill_moe.serial_workspace import (
+        SerialWorkspace,
+    )
+
+    workspace = SerialWorkspace(
+        1024, [{"bm": 64, "family": "baseline"}], torch.device("cpu")
+    )
+    activation = torch.empty(0)
+    routes = torch.empty(227 * 32, dtype=torch.int32)
+    plan = SimpleNamespace(V=768 * 8, E=36, bm=32, routes=routes, d={"A": activation})
+    with pytest.raises(ValueError, match="workspace capacity"):
+        workspace.bind(plan)
+    assert plan.routes is routes
+    assert not hasattr(plan, "counts")
+
+    plan.bm = 64
+    plan.routes = torch.empty(150 * 64, dtype=torch.int32)
+    workspace.bind(plan)
+    assert plan.experts.numel() == 150

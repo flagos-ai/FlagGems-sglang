@@ -18,7 +18,7 @@ import torch
 import triton
 import triton.language as tl
 
-__all__ = ["masked_swiglu_fp8"]
+__all__ = ["masked_swiglu_fp8", "masked_swiglu_fp8_from_bounded_dispatch"]
 
 
 @triton.jit
@@ -105,6 +105,43 @@ def masked_swiglu_fp8(
     must inspect it after replay before consuming output (0=OK, 1=invalid).
     A direct call raises ValueError before the quantization launch.
     """
+    return _masked_swiglu_fp8_impl(
+        gate_up,
+        active_rows,
+        swiglu_limit,
+        keep_fp32,
+        validation_status,
+        validate=True,
+    )
+
+
+def masked_swiglu_fp8_from_bounded_dispatch(
+    gate_up: torch.Tensor,
+    active_rows: torch.Tensor,
+    *,
+    swiglu_limit=None,
+    keep_fp32: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Quantize inside a Graph after a bounded expert dispatcher.
+
+    The dispatcher must produce counts in [0, tokens] on every replay.
+    This entry point adds no device-side error signal; arbitrary counts
+    must go through masked_swiglu_fp8 instead.
+    """
+    return _masked_swiglu_fp8_impl(
+        gate_up, active_rows, swiglu_limit, keep_fp32, None, validate=False
+    )
+
+
+def _masked_swiglu_fp8_impl(
+    gate_up,
+    active_rows,
+    swiglu_limit,
+    keep_fp32,
+    validation_status,
+    *,
+    validate,
+):
     if gate_up.ndim != 3:
         raise ValueError("Expected expert, token and gate/up dimensions")
     experts, tokens, width = gate_up.shape
@@ -120,33 +157,39 @@ def masked_swiglu_fp8(
         or not active_rows.is_contiguous()
     ):
         raise ValueError("Invalid masked SwiGLU FP8 inputs")
-    capturing = torch.musa.is_current_stream_capturing()
-    if validation_status is None:
-        if capturing:
-            raise ValueError(
-                "Graph requires caller-owned SwiGLU validation_status"
+    if validate:
+        capturing = torch.musa.is_current_stream_capturing()
+        if validation_status is None:
+            if capturing:
+                raise ValueError(
+                    "Graph requires caller-owned SwiGLU validation_status"
+                )
+            validation_status = torch.empty(
+                (1,), dtype=torch.int32, device=gate_up.device
             )
-        validation_status = torch.empty(
-            (1,), dtype=torch.int32, device=gate_up.device
-        )
-    elif (
-        validation_status.shape != (1,)
-        or validation_status.dtype != torch.int32
-        or validation_status.device != gate_up.device
-        or validation_status.untyped_storage().data_ptr()
-        in (
-            gate_up.untyped_storage().data_ptr(),
-            active_rows.untyped_storage().data_ptr(),
-        )
-    ):
-        raise ValueError("Invalid SwiGLU validation_status buffer")
-    validation_status.zero_()
-    if experts:
-        _validate_counts[(triton.cdiv(experts, 64),)](
-            active_rows, validation_status, experts, tokens, 64, num_warps=4
-        )
-    if not capturing and validation_status.item():
-        raise ValueError("masked SwiGLU active count out of range")
+        elif (
+            validation_status.shape != (1,)
+            or validation_status.dtype != torch.int32
+            or validation_status.device != gate_up.device
+            or validation_status.untyped_storage().data_ptr()
+            in (
+                gate_up.untyped_storage().data_ptr(),
+                active_rows.untyped_storage().data_ptr(),
+            )
+        ):
+            raise ValueError("Invalid SwiGLU validation_status buffer")
+        validation_status.zero_()
+        if experts:
+            _validate_counts[(triton.cdiv(experts, 64),)](
+                active_rows,
+                validation_status,
+                experts,
+                tokens,
+                64,
+                num_warps=4,
+            )
+        if not capturing and validation_status.item():
+            raise ValueError("masked SwiGLU active count out of range")
     output = torch.empty(
         (experts, tokens, hidden),
         dtype=torch.float8_e4m3fn,

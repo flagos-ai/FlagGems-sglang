@@ -94,9 +94,11 @@ class SerialWorkspace:
 
     def bind(self, plan):
         cap = plan.routes.numel()
+        tiles = cap // plan.bm
         if (
             plan.V > self.max_routes
             or cap > self.capacity
+            or tiles > self.expert_ids.numel()
             or plan.E != self.experts_count
         ):
             raise ValueError(
@@ -104,17 +106,30 @@ class SerialWorkspace:
             )
         if plan.d["A"].device != self.routes.device:
             raise ValueError("Plan and workspace devices differ")
+        packed = hasattr(plan, "PA")
+        if packed and (
+            self.packed is None
+            or self.scales is None
+            or cap * plan.K > self.packed.numel()
+            or cap * (plan.K // 128) > self.scales.numel()
+        ):
+            raise ValueError("Packed storage was not allocated for this Plan")
+        histogram = hasattr(plan, "partial_histogram")
+        if histogram and (
+            self.partial_histogram is None
+            or plan.histogram_shards > self.partial_histogram.shape[0]
+        ):
+            raise ValueError(
+                "Partial histogram workspace was not allocated for this Plan"
+            )
+
         plan.counts = self.counts
         plan.offsets = self.offsets
         plan.cursor = self.cursor
         plan.routes = self.routes[:cap]
-        plan.experts = self.expert_ids[: cap // plan.bm]
+        plan.experts = self.expert_ids[:tiles]
         plan.post = self.post
-        if hasattr(plan, "PA"):
-            if self.packed is None or plan.K > 4096:
-                raise ValueError(
-                    "Packed storage was not allocated for this Plan"
-                )
+        if packed:
             column_major = plan.PS.stride(0) == 1
             plan.PM = cap
             plan.PA = self.packed[: cap * plan.K].view(cap, plan.K)
@@ -126,11 +141,7 @@ class SerialWorkspace:
             )
             plan.skip = self.skip
             plan.AD = TensorDescriptor.from_tensor(plan.PA, [plan.bm, 128])
-        if hasattr(plan, "partial_histogram"):
-            if self.partial_histogram is None:
-                raise ValueError(
-                    "Partial histogram workspace was not allocated for this Plan"
-                )
+        if histogram:
             plan.partial_histogram = self.partial_histogram[
                 : plan.histogram_shards
             ]
