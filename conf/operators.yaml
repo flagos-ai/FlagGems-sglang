@@ -643,6 +643,20 @@ ops:
       - Reduction
     stages:
       - stable: '1.0'
+  - id: dequantize_dsa_fa3_kv
+    description: |
+      Gather packed DSA FA3 NoPE cache slots and decode E4M3FN values with FP32 scales.
+      Accepts a device-side count for updating the live prefix of a captured output.
+    for:
+      - dequantize_dsa_fa3_kv
+    labels:
+      - fused
+      - sglang
+      - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: dequantize_k_cache_fast
     description: |
       Dequantizes a packed DeepSeek MLA fp8 KV-cache row: per-128-channel fp8 groups plus a raw bf16 rope tail.
