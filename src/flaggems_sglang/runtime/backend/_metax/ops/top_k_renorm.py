@@ -379,13 +379,15 @@ def _selectwrite(
         k = tl.full((), KV, tl.int32)
     a = tl.arange(0, W)
     counts = tl.load(C + row * T + a // CAP, a < T * CAP, 0)
-    meta349 = tl.arange(0, triton.next_power_of_2(T))
+    meta349 = tl.arange(0, (1 << (T - 1).bit_length() if T > 0 else 0))
     counts349 = tl.load(C + row * T + meta349, meta349 < T, 0)
     total_count = tl.sum(counts349, 0)
     overflow = tl.max(counts349, 0) > CAP
     if (total_count >= k) & ~overflow:
         if V > 65536:
-            pair420 = tl.arange(0, triton.next_power_of_2(T) // 2)
+            pair420 = tl.arange(
+                0, (1 << (T - 1).bit_length() if T > 0 else 0) // 2
+            )
             counta420 = tl.load(C + row * T + pair420 * 2, pair420 * 2 < T, 0)
             countb420 = tl.load(
                 C + row * T + pair420 * 2 + 1, pair420 * 2 + 1 < T, 0

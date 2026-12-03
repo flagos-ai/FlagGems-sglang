@@ -1000,8 +1000,10 @@ def _zero_span_v855(
     BF16: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    SPAN: tl.constexpr = triton.next_power_of_2(
-        (2 * BLOCK // N - 1) * PITCH + N
+    SPAN: tl.constexpr = (
+        1 << ((2 * BLOCK // N - 1) * PITCH + N - 1).bit_length()
+        if (2 * BLOCK // N - 1) * PITCH + N > 0
+        else 0
     )
     LAST: tl.constexpr = (TOTAL // N - 1) * PITCH + N
     tile = tl.program_id(0)

@@ -155,7 +155,9 @@ def _plain_row(T, Out, PARAMS: tl.constexpr):
     SCALE: tl.constexpr = PARAMS[4]
     FLIP: tl.constexpr = PARAMS[5]
     row = tl.program_id(0)
-    K: tl.constexpr = triton.next_power_of_2(max(H, 256)) // 4
+    K: tl.constexpr = (
+        1 << (max(H, 256) - 1).bit_length() if max(H, 256) > 0 else 0
+    ) // 4
     i = tl.arange(0, K)[:, None] * 4 + tl.arange(0, 4)[None, :]
     gate = tl.load(T + row * S).to(tl.float32) * SCALE
     exponent = i.to(tl.float32) * L * tl.div_rn(1.0, D)

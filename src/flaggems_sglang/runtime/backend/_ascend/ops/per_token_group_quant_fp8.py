@@ -298,7 +298,9 @@ def _quant(
 @tr.jit
 def _fast(X, Q, S, G: tl.constexpr, N: tl.constexpr):
     X, S = _input_scale_ptr(X, S)
-    B: tl.constexpr = tr.next_power_of_2(G) if G < 128 else 128
+    B: tl.constexpr = (
+        (1 << (G - 1).bit_length() if G > 0 else 0) if G < 128 else 128
+    )
     R: tl.constexpr = (
         (32 if X.dtype.element_ty == tl.bfloat16 and N % 32 == 0 else 16)
         if G <= 128

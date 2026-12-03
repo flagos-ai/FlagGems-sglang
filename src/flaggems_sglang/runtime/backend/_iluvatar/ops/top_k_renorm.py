@@ -232,7 +232,7 @@ def _search(x, valid, k, W: tl.constexpr):
 def _small(P, K, Out, V: tl.constexpr, KS: tl.constexpr, KV: tl.constexpr):
     KT: tl.constexpr = KV == 0
     SINGLE: tl.constexpr = KS == 0
-    W: tl.constexpr = triton.next_power_of_2(V)
+    W: tl.constexpr = 1 << (V - 1).bit_length() if V > 0 else 0
     row = tl.program_id(0).to(tl.int64)
     c = tl.arange(0, W)
     x = tl.load(P + row * V + c, c < V, 0.0)
@@ -358,7 +358,7 @@ def _compactscatter(
     CAP: tl.constexpr = 32
     PARTS: tl.constexpr = 1 if V > 8192 else 8
     a = tl.arange(0, SIZE)
-    t = tl.arange(0, triton.next_power_of_2(T))
+    t = tl.arange(0, (1 << (T - 1).bit_length() if T > 0 else 0))
     counts = tl.load(C + row * T * 2 + t, t < T, 0)
     ends = tl.cumsum(counts, 0)
     starts = ends - counts
@@ -404,7 +404,7 @@ def _selectscatter(
     SINGLE: tl.constexpr = KS == 0
     T: tl.constexpr = triton.cdiv(V, 2048)
     CAP: tl.constexpr = 32
-    W: tl.constexpr = triton.next_power_of_2(T * CAP)
+    W: tl.constexpr = 1 << (T * CAP - 1).bit_length() if T * CAP > 0 else 0
     PARTS: tl.constexpr = 1 if V > 8192 else 8
     C = S.to(tl.pointer_type(tl.int32))
     S = S + tl.num_programs(0).to(tl.int64) * T
@@ -416,7 +416,7 @@ def _selectscatter(
         k = tl.full((), KV, tl.int32)
     a = tl.arange(0, W)
     counts = tl.load(C + row * T * 2 + a // CAP, a < T * CAP, 0)
-    ta = tl.arange(0, triton.next_power_of_2(T))
+    ta = tl.arange(0, (1 << (T - 1).bit_length() if T > 0 else 0))
     cutoffs = tl.load(
         C.to(tl.pointer_type(tl.float32)) + row * T * 2 + T + ta, ta < T, 0.0
     )

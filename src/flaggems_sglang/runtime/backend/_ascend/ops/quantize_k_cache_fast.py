@@ -98,9 +98,9 @@ def _pack_bytes2(X, R, Q, M: tl.constexpr, BR: tl.constexpr):
     RC: tl.constexpr = M[7]
     NG: tl.constexpr = D // G
     QS: tl.constexpr = M[8]
-    BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-    BC: tl.constexpr = tr.next_power_of_2(G)
-    RB: tl.constexpr = tr.next_power_of_2(DR)
+    BG: tl.constexpr = 1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+    BC: tl.constexpr = 1 << (G - 1).bit_length() if G > 0 else 0
+    RB: tl.constexpr = 1 << (DR - 1).bit_length() if DR > 0 else 0
     groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
     rows = groups // NG
     tiles = groups % NG
@@ -170,9 +170,9 @@ def _pack_addr(X, R, Q, S, output_ptr, M: tl.constexpr, BR: tl.constexpr):
     QS: tl.constexpr = M[8]
     SS: tl.constexpr = QS // 4
     OS: tl.constexpr = QS // 2
-    BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-    BC: tl.constexpr = tr.next_power_of_2(G)
-    RB: tl.constexpr = tr.next_power_of_2(DR)
+    BG: tl.constexpr = 1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+    BC: tl.constexpr = 1 << (G - 1).bit_length() if G > 0 else 0
+    RB: tl.constexpr = 1 << (DR - 1).bit_length() if DR > 0 else 0
     S = S + D // 4
     output_ptr = output_ptr + (D + NG * 4) // 2
     groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
@@ -247,9 +247,9 @@ def _loop_addr(X, R, Q, S, output_ptr, M: tl.constexpr, BR: tl.constexpr):
     QS: tl.constexpr = M[8]
     SS: tl.constexpr = QS // 4
     OS: tl.constexpr = QS // 2
-    BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-    BC: tl.constexpr = tr.next_power_of_2(G)
-    RB: tl.constexpr = tr.next_power_of_2(DR)
+    BG: tl.constexpr = 1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+    BC: tl.constexpr = 1 << (G - 1).bit_length() if G > 0 else 0
+    RB: tl.constexpr = 1 << (DR - 1).bit_length() if DR > 0 else 0
     S = S + D // 4
     output_ptr = output_ptr + (D + NG * 4) // 2
     for block in range(tl.program_id(0), tr.cdiv(N, BR), tl.num_programs(0)):
@@ -324,8 +324,8 @@ def _quant_contiguous_addr(
     Q = Q.to(tl.pointer_type(tl.uint8))
     S = S.to(tl.pointer_type(tl.float32))
     NG: tl.constexpr = D // G
-    BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-    BC: tl.constexpr = tr.next_power_of_2(G)
+    BG: tl.constexpr = 1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+    BC: tl.constexpr = 1 << (G - 1).bit_length() if G > 0 else 0
     groups = tl.program_id(0) * (BR * NG) + tl.arange(0, BG)
     rows = groups // NG
     c = tl.arange(0, BC)
@@ -372,17 +372,17 @@ def _assemble_typed_addr(
     RO = RO.to(tl.pointer_type(tl.bfloat16))
     NG: tl.constexpr = D // G
     rows = tl.program_id(0) * BR + tl.arange(0, BR)
-    c = tl.arange(0, tr.next_power_of_2(D))
+    c = tl.arange(0, (1 << (D - 1).bit_length() if D > 0 else 0))
     valid = (rows[:, None] < N) & (c[None, :] < D)
     value = tl.load(Q + rows[:, None] * D + c[None, :], valid, 0)
     tl.store(output_ptr + rows[:, None] * OS + c[None, :], value, valid)
-    g = tl.arange(0, tr.next_power_of_2(NG))
+    g = tl.arange(0, (1 << (NG - 1).bit_length() if NG > 0 else 0))
     valid_s = (rows[:, None] < N) & (g[None, :] < NG)
     scale = tl.load(S + rows[:, None] * NG + g[None, :], valid_s, 0)
     tl.store(
         SO + rows[:, None] * (OS // 4) + D // 4 + g[None, :], scale, valid_s
     )
-    r = tl.arange(0, tr.next_power_of_2(DR))
+    r = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
     valid_r = (rows[:, None] < N) & (r[None, :] < DR)
     rope = tl.load(R + rows[:, None] * RS + r[None, :] * RC, valid_r, 0)
     tl.store(
@@ -408,11 +408,11 @@ def _assemble_words_addr(
     OS: tl.constexpr = M[5]
     NG: tl.constexpr = D // G
     rows = tl.program_id(0) * BR + tl.arange(0, BR)
-    c = tl.arange(0, tr.next_power_of_2(D // 4))
+    c = tl.arange(0, (1 << (D // 4 - 1).bit_length() if D // 4 > 0 else 0))
     valid = (rows[:, None] < N) & (c[None, :] < D // 4)
     value = tl.load(Q + rows[:, None] * (D // 4) + c[None, :], valid, 0)
     tl.store(output_ptr + rows[:, None] * (OS // 4) + c[None, :], value, valid)
-    g = tl.arange(0, tr.next_power_of_2(NG))
+    g = tl.arange(0, (1 << (NG - 1).bit_length() if NG > 0 else 0))
     valid_s = (rows[:, None] < N) & (g[None, :] < NG)
     scale = tl.load(S + rows[:, None] * NG + g[None, :], valid_s, 0).to(
         tl.int32, bitcast=True
@@ -422,7 +422,7 @@ def _assemble_words_addr(
         scale,
         valid_s,
     )
-    r = tl.arange(0, tr.next_power_of_2(DR // 2))
+    r = tl.arange(0, (1 << (DR // 2 - 1).bit_length() if DR // 2 > 0 else 0))
     valid_r = (rows[:, None] < N) & (r[None, :] < DR // 2)
     rope = tl.load(R + rows[:, None] * RS + r[None, :], valid_r, 0)
     tl.store(

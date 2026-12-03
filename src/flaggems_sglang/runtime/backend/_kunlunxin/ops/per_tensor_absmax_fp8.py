@@ -47,6 +47,10 @@ def _maxsum(a, b, c, d):
 
 @triton.jit(do_not_specialize=["X", "P"])
 def _contiguous(X, P, N: tl.constexpr):
+    CAPPED: tl.constexpr = min(
+        N,
+        (16384 if X.dtype.element_ty == tl.float32 and N >= 262144 else 32768),
+    )
     B: tl.constexpr = (
         16384
         if X.dtype.element_ty != tl.float32 and N > 393216 and (N <= 524288)
@@ -58,16 +62,7 @@ def _contiguous(X, P, N: tl.constexpr):
             else (
                 16384
                 if N >= 32768 and N <= 49152
-                else triton.next_power_of_2(
-                    min(
-                        N,
-                        (
-                            16384
-                            if X.dtype.element_ty == tl.float32 and N >= 262144
-                            else 32768
-                        ),
-                    )
-                )
+                else (1 << (CAPPED - 1).bit_length() if CAPPED > 0 else 0)
             )
         )
     )
@@ -516,8 +511,12 @@ def _split_row_batch(
             acc = tl.maximum(acc, x)
             seen = seen + x
     TB: tl.constexpr = max(
-        triton.next_power_of_2(C % B),
-        triton.next_power_of_2(triton.cdiv(16384, R)),
+        (1 << (C % B - 1).bit_length() if C % B > 0 else 0),
+        (
+            1 << (triton.cdiv(16384, R) - 1).bit_length()
+            if triton.cdiv(16384, R) > 0
+            else 0
+        ),
         (
             32
             if X.dtype.element_ty == tl.float32
@@ -1614,16 +1613,11 @@ def per_tensor_absmax_fp8(input, output_s):
 
 @triton.jit(do_not_specialize=["X", "P"])
 def _lowstage(X, P, N: tl.constexpr):
-    B: tl.constexpr = triton.next_power_of_2(
-        min(
-            N,
-            (
-                16384
-                if X.dtype.element_ty == tl.float32 and N >= 262144
-                else 32768
-            ),
-        )
+    CAPPED: tl.constexpr = min(
+        N,
+        (16384 if X.dtype.element_ty == tl.float32 and N >= 262144 else 32768),
     )
+    B: tl.constexpr = 1 << (CAPPED - 1).bit_length() if CAPPED > 0 else 0
     G: tl.constexpr = 4
     lane = tl.arange(0, B)
     acc = tl.full((B,), 0, tl.float32)
@@ -1824,7 +1818,7 @@ def _low_direct4(X, P, N: tl.constexpr):
 @triton.jit(do_not_specialize=["X", "Output"])
 def _small_static1371(X, Output, N: tl.constexpr):
     B: tl.constexpr = (
-        triton.next_power_of_2(N + 1) // 2
+        (1 << N.bit_length() if N >= 0 else 0) // 2
         if N < 32768
         else 16384 if N <= 49152 else 32768
     )
@@ -1848,7 +1842,7 @@ def _small_static1371(X, Output, N: tl.constexpr):
 @triton.jit(do_not_specialize=["X", "Output"])
 def _small_split1394(X, Output, N: tl.constexpr):
     B: tl.constexpr = (
-        triton.next_power_of_2(N + 1) // 2 if N < 32768 else 16384
+        (1 << N.bit_length() if N >= 0 else 0) // 2 if N < 32768 else 16384
     )
     lane = tl.arange(0, B)
     acc = tl.full((B,), 0, tl.float32)

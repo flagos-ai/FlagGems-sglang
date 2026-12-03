@@ -65,7 +65,7 @@ def _fused(X, W, F, P, Out, META: tl.constexpr):
         SF0: tl.constexpr = R
         SF1: tl.constexpr = 2
         SP: tl.constexpr = 1 if HAS_P else 0
-        B: tl.constexpr = triton.next_power_of_2(D)
+        B: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     else:
         M: tl.constexpr = META[0]
         D: tl.constexpr = META[1]
@@ -147,7 +147,7 @@ def _fused_pair(X, W, F, P, Out, META: tl.constexpr):
         SF0: tl.constexpr = R
         SF1: tl.constexpr = 2
         SP: tl.constexpr = 1 if HAS_P else 0
-        B: tl.constexpr = triton.next_power_of_2(D)
+        B: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     else:
         M: tl.constexpr = META[0]
         D: tl.constexpr = META[1]
@@ -259,7 +259,7 @@ def _fused_medium_xcg(X, W, F, P, Out, META: tl.constexpr):
         SF0: tl.constexpr = R
         SF1: tl.constexpr = 2
         SP: tl.constexpr = 1 if HAS_P else 0
-        B: tl.constexpr = triton.next_power_of_2(D)
+        B: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     else:
         M: tl.constexpr = META[0]
         D: tl.constexpr = META[1]

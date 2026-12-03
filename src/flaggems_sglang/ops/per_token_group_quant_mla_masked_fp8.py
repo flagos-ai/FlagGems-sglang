@@ -71,7 +71,7 @@ def _quantize(X, Q, S, MASKED, EPS, META: tl.constexpr):
         if (M * (K // GROUP)) % 4 == 0
         else 2 if (M * (K // GROUP)) % 2 == 0 else 1
     )
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     RECIPROCAL: tl.constexpr = META[6]
     WIDE: tl.constexpr = META[7]
@@ -240,7 +240,7 @@ def _quantize_tile(X, Q, S, MASKED, EPS, META: tl.constexpr, PID, BATCH):
         if M * (K // GROUP) % 4 == 0
         else 2 if M * (K // GROUP) % 2 == 0 else 1
     )
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     RECIPROCAL: tl.constexpr = META[6]
     WIDE: tl.constexpr = META[7]

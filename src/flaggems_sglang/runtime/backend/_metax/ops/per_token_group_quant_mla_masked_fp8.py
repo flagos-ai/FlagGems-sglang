@@ -68,9 +68,9 @@ def _quantize(X, Q, S, MASKED, EPS, META: tl.constexpr):
                 )
             )
         ),
-        max(1, 4096 // triton.next_power_of_2(GROUP)),
+        max(1, 4096 // (1 << (GROUP - 1).bit_length() if GROUP > 0 else 0)),
     )
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     RECIPROCAL: tl.constexpr = META[6]
     WIDE: tl.constexpr = META[7]
@@ -260,9 +260,9 @@ def _quantize_tile(X, Q, S, MASKED, EPS, META: tl.constexpr, PID, BATCH):
                 )
             )
         ),
-        max(1, 4096 // triton.next_power_of_2(GROUP)),
+        max(1, 4096 // (1 << (GROUP - 1).bit_length() if GROUP > 0 else 0)),
     )
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     RECIPROCAL: tl.constexpr = META[6]
     WIDE: tl.constexpr = META[7]
@@ -347,7 +347,7 @@ def _quantize_bounded(
                 )
             )
         ),
-        max(1, 4096 // triton.next_power_of_2(GROUP)),
+        max(1, 4096 // (1 << (GROUP - 1).bit_length() if GROUP > 0 else 0)),
     )
     TILES: tl.constexpr = M * (K // GROUP) // ROWS
     linear = tl.program_id(0).to(tl.int64)

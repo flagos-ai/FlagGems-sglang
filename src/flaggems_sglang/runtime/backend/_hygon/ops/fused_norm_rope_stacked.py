@@ -34,9 +34,11 @@ def small__fnrs_outmajor_kernel(
     CS_S: tl.constexpr,
     PS: tl.constexpr,
 ):
-    BLOCK_H: tl.constexpr = triton.next_power_of_2(H)
-    BLOCK_D: tl.constexpr = triton.next_power_of_2(D)
-    BLOCK_HALF: tl.constexpr = triton.next_power_of_2(max(RD // 2, 1))
+    BLOCK_H: tl.constexpr = 1 << (H - 1).bit_length() if H > 0 else 0
+    BLOCK_D: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
+    BLOCK_HALF: tl.constexpr = (
+        1 << (max(RD // 2, 1) - 1).bit_length() if max(RD // 2, 1) > 0 else 0
+    )
     NUM_PROGRAMS: tl.constexpr = 256
     n_tasks: tl.constexpr = T * L
     HALF: tl.constexpr = RD // 2
@@ -198,8 +200,8 @@ def wide__pair_gather(
     SC: tl.constexpr,
     BT: tl.constexpr,
 ):
-    BH: tl.constexpr = triton.next_power_of_2(H)
-    BD: tl.constexpr = triton.next_power_of_2(D)
+    BH: tl.constexpr = 1 << (H - 1).bit_length() if H > 0 else 0
+    BD: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     layer = tl.program_id(1)
     token = tl.program_id(0) * BT + tl.arange(0, BT)
     head = tl.arange(0, BH)

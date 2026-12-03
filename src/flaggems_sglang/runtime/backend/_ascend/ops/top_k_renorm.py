@@ -330,7 +330,7 @@ def _packed(P, K, Out, META: tl.constexpr):
     KV: tl.constexpr = META[2]
     KT: tl.constexpr = KV == 0
     SINGLE: tl.constexpr = KS == 0
-    W: tl.constexpr = triton.next_power_of_2(V)
+    W: tl.constexpr = 1 << (V - 1).bit_length() if V > 0 else 0
     B: tl.constexpr = 4096 if V > 4096 else W
     if V <= 128:
         _short(P, K, Out, V, KS, KT, SINGLE, KV, W)

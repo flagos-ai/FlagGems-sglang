@@ -276,7 +276,12 @@ def _strided_load(
     )
     if COL_STRIDE > 1:
         span = tl.arange(
-            0, triton.next_power_of_2((COLUMNS - 1) * COL_STRIDE + 1)
+            0,
+            (
+                1 << ((COLUMNS - 1) * COL_STRIDE + 1 - 1).bit_length()
+                if (COLUMNS - 1) * COL_STRIDE + 1 > 0
+                else 0
+            ),
         )
         physical = tl.load(
             X + origin[:, None] + START * COL_STRIDE + span[None, :],
@@ -488,7 +493,7 @@ def _address_kernel(X, Q, S, META: tl.constexpr):
     FULL_META: tl.constexpr = (
         META[0],
         META[1],
-        triton.next_power_of_2(META[0]),
+        (1 << (META[0] - 1).bit_length() if META[0] > 0 else 0),
         META[2],
         META[3],
     )

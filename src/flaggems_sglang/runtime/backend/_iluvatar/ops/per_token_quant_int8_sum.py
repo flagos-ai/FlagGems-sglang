@@ -58,7 +58,7 @@ def _wide_index(value, WIDE: tl.constexpr):
 @triton.jit
 def _quant(X, Q, S, U, N: tl.constexpr, WIDE: tl.constexpr):
     SUM: tl.constexpr = U is not None
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     row = _wide_index(tl.program_id(0), WIDE)
     c = tl.arange(0, B)
     x = tl.load(X + row * N + c, c < N, 0).to(tl.float32)
@@ -79,7 +79,7 @@ def _max_sum_combine(a_max, a_sum, b_max, b_sum):
 @triton.jit
 def _quant_tuple(X, Q, S, U, N: tl.constexpr, WIDE: tl.constexpr):
     SUM: tl.constexpr = U is not None
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     row = _wide_index(tl.program_id(0), WIDE)
     c = tl.arange(0, B)
     x = tl.load(X + row * N + c, c < N, 0).to(tl.float32)

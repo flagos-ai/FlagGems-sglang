@@ -84,11 +84,11 @@ def _packq(
 ):
     s = tl.program_id(0)
     h = tl.program_id(1)
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     a = tl.load(Q + s * Q0 + h * Q1 + d * Q2, (h < H) & (d < V), 0)
     tl.store(O + (s * HP + h) * DP + d, _decode(a, FNUZ), d < V)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2(D - V))
+        r = tl.arange(0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0))
         b = tl.load(R + s * R0 + h * R1 + r * R2, (h < H) & (r < D - V), 0)
         tl.store(O + (s * HP + h) * DP + V + r, _decode(b, FNUZ), r < D - V)
     if DP > D:
@@ -114,7 +114,7 @@ def _packk(
     S: tl.constexpr,
     V: tl.constexpr,
 ):
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     row = tl.program_id(0) * TP + tl.program_id(1)
     s = row // TP
     t = row % TP
@@ -124,7 +124,7 @@ def _packk(
     x = _decode(a, FNUZ)
     tl.store(O + row * DP + d, x, d < V)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2(D - V))
+        r = tl.arange(0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0))
         a = tl.load(K + tl.maximum(idx, 0) * K0 + (V + r) * K2, r < D - V, 0)
         a = tl.where((t < T) & (idx >= 0), a, 0)
         tl.store(O + row * DP + V + r, _decode(a, FNUZ), r < D - V)
@@ -236,21 +236,29 @@ def _packq4(
 ):
     s = tl.program_id(0)
     h = tl.program_id(1)
-    r = tl.arange(0, triton.next_power_of_2(V // 2))
+    r = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     x = tl.load(Q + s * Q0 + h * Q1 + r, (h < H) & (r < V // 2), 0)
     b = _expand2(x, FNUZ)
-    o = tl.arange(0, triton.next_power_of_2(V // 2))
+    o = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     tl.store(O + (s * HP + h) * (DP // 2) + o, b, o < V // 2)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        r = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         x = tl.load(R + s * R0 + h * R1 + r, (h < H) & (r < (D - V) // 2), 0)
         b = _expand2(x, FNUZ)
-        o = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        o = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         tl.store(
             O + (s * HP + h) * (DP // 2) + V // 2 + o, b, o < (D - V) // 2
         )
     if DP > D:
-        o = tl.arange(0, triton.next_power_of_2(DP // 2))
+        o = tl.arange(
+            0, (1 << (DP // 2 - 1).bit_length() if DP // 2 > 0 else 0)
+        )
         tl.store(
             O + (s * HP + h) * (DP // 2) + o, 0, (o >= D // 2) & (o < DP // 2)
         )
@@ -276,21 +284,29 @@ def _packk4(
     idx = tl.load(I + s * I0 + tl.minimum(t, T - 1) * I2)
     valid = (t < T) & (idx >= 0)
     page = tl.maximum(idx, 0)
-    r = tl.arange(0, triton.next_power_of_2(V // 2))
+    r = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     x = tl.load(K + page * K0 + r, r < V // 2, 0)
     b = _expand2(tl.where(valid, x, 0), FNUZ)
-    o = tl.arange(0, triton.next_power_of_2(V // 2))
+    o = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     tl.store(O + (s * TP + t) * (DP // 2) + o, b, o < V // 2)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        r = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         x = tl.load(K + page * K0 + V // 2 + r, r < (D - V) // 2, 0)
         b = _expand2(tl.where(valid, x, 0), FNUZ)
-        o = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        o = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         tl.store(
             O + (s * TP + t) * (DP // 2) + V // 2 + o, b, o < (D - V) // 2
         )
     if DP > D:
-        o = tl.arange(0, triton.next_power_of_2(DP // 2))
+        o = tl.arange(
+            0, (1 << (DP // 2 - 1).bit_length() if DP // 2 > 0 else 0)
+        )
         tl.store(
             O + (s * TP + t) * (DP // 2) + o, 0, (o >= D // 2) & (o < DP // 2)
         )
@@ -508,21 +524,29 @@ def _packq4_row(
     s,
     h,
 ):
-    r = tl.arange(0, triton.next_power_of_2(V // 2))
+    r = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     x = tl.load(Q + s * Q0 + h * Q1 + r, (h < H) & (r < V // 2), 0)
     b = _expand2(x, FNUZ)
-    o = tl.arange(0, triton.next_power_of_2(V // 2))
+    o = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     tl.store(O + (s * HP + h) * (DP // 2) + o, b, o < V // 2)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        r = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         x = tl.load(R + s * R0 + h * R1 + r, (h < H) & (r < (D - V) // 2), 0)
         b = _expand2(x, FNUZ)
-        o = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        o = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         tl.store(
             O + (s * HP + h) * (DP // 2) + V // 2 + o, b, o < (D - V) // 2
         )
     if DP > D:
-        o = tl.arange(0, triton.next_power_of_2(DP // 2))
+        o = tl.arange(
+            0, (1 << (DP // 2 - 1).bit_length() if DP // 2 > 0 else 0)
+        )
         tl.store(
             O + (s * HP + h) * (DP // 2) + o, 0, (o >= D // 2) & (o < DP // 2)
         )
@@ -548,21 +572,29 @@ def _packk4_row(
     idx = tl.load(I + s * I0 + tl.minimum(t, T - 1) * I2)
     valid = (t < T) & (idx >= 0)
     page = tl.maximum(idx, 0)
-    r = tl.arange(0, triton.next_power_of_2(V // 2))
+    r = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     x = tl.load(K + page * K0 + r, r < V // 2, 0)
     b = _expand2(tl.where(valid, x, 0), FNUZ)
-    o = tl.arange(0, triton.next_power_of_2(V // 2))
+    o = tl.arange(0, (1 << (V // 2 - 1).bit_length() if V // 2 > 0 else 0))
     tl.store(O + (s * TP + t) * (DP // 2) + o, b, o < V // 2)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        r = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         x = tl.load(K + page * K0 + V // 2 + r, r < (D - V) // 2, 0)
         b = _expand2(tl.where(valid, x, 0), FNUZ)
-        o = tl.arange(0, triton.next_power_of_2((D - V) // 2))
+        o = tl.arange(
+            0,
+            (1 << ((D - V) // 2 - 1).bit_length() if (D - V) // 2 > 0 else 0),
+        )
         tl.store(
             O + (s * TP + t) * (DP // 2) + V // 2 + o, b, o < (D - V) // 2
         )
     if DP > D:
-        o = tl.arange(0, triton.next_power_of_2(DP // 2))
+        o = tl.arange(
+            0, (1 << (DP // 2 - 1).bit_length() if DP // 2 > 0 else 0)
+        )
         tl.store(
             O + (s * TP + t) * (DP // 2) + o, 0, (o >= D // 2) & (o < DP // 2)
         )

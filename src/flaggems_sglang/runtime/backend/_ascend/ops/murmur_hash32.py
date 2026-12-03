@@ -46,8 +46,12 @@ def _kernel(S, P, C, OUT, META: tl.constexpr):
     SS: tl.constexpr = META[2]
     PS: tl.constexpr = META[3]
     CS: tl.constexpr = META[4]
-    R: tl.constexpr = triton.next_power_of_2(N) if N < 4 else 4
-    B: tl.constexpr = triton.next_power_of_2(M) if M < 1024 else 1024
+    R: tl.constexpr = (
+        (1 << (N - 1).bit_length() if N > 0 else 0) if N < 4 else 4
+    )
+    B: tl.constexpr = (
+        (1 << (M - 1).bit_length() if M > 0 else 0) if M < 1024 else 1024
+    )
     HAS_HIGH: tl.constexpr = META[5]
     UNSIGNED: tl.constexpr = (
         S.dtype.element_ty == tl.uint8
@@ -112,8 +116,12 @@ def _row_direct(S, P, C, OUT, META: tl.constexpr):
     SS: tl.constexpr = META[2]
     PS: tl.constexpr = META[3]
     CS: tl.constexpr = META[4]
-    R: tl.constexpr = triton.next_power_of_2(N) if N < 8 else 8
-    B: tl.constexpr = triton.next_power_of_2(M) if M < 1024 else 1024
+    R: tl.constexpr = (
+        (1 << (N - 1).bit_length() if N > 0 else 0) if N < 8 else 8
+    )
+    B: tl.constexpr = (
+        (1 << (M - 1).bit_length() if M > 0 else 0) if M < 1024 else 1024
+    )
     HAS_HIGH: tl.constexpr = META[5]
     UNSIGNED: tl.constexpr = (
         S.dtype.element_ty == tl.uint8
