@@ -34,9 +34,11 @@ Targets are listed individually because the major version alone is too
 coarse: every gfx11 target reports major 11, from discrete RDNA3 GPUs to
 the RDNA3.5 APUs, and gfx1250 reports major 12 like RDNA4 although it is a
 separate family. The rdna3 operators are tuned and tested on gfx1100 only.
+The cdna3 operators are tuned and tested on the MI308X (gfx942, 80 CUs).
 """
 
 ARCH_MAP = {
+    "gfx942": "cdna3",
     "gfx1100": "rdna3",
     "gfx1201": "rdna4",
 }
