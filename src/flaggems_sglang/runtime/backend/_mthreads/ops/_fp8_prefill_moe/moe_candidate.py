@@ -35,34 +35,54 @@ def validate_local_experts(ids, experts, status):
 
 
 @triton.jit
-def _count_routes(IDS, COUNTS, V, E: tl.constexpr, B: tl.constexpr):
+def _count_routes(
+    IDS, COUNTS, V, E: tl.constexpr, B: tl.constexpr, CHECK_IDS: tl.constexpr
+):
     r = tl.program_id(0) * B + tl.arange(0, B)
     e = tl.load(IDS + r, r < V, other=-1)
-    h = tl.histogram(tl.where((e >= 0) & (e < E), e, 63), 64)
+    if CHECK_IDS:
+        # Leave bin 63 for remote routes and padding. Bin 62 counts invalid IDs.
+        tl.static_assert(E <= 62)
+        index = tl.where(e >= E, 62, tl.where(e >= 0, e, 63))
+    else:
+        index = tl.where((e >= 0) & (e < E), e, 63)
+    h = tl.histogram(index, 64)
     i = tl.arange(0, 64)
-    tl.atomic_add(COUNTS + i, h, i < E, sem="relaxed")
+    write = i < E
+    if CHECK_IDS:
+        write |= (i == 62) & (h != 0)
+    tl.atomic_add(COUNTS + i, h, write, sem="relaxed")
 
 
 @triton.jit
 def count_routes(
     IDS, COUNTS, V: tl.constexpr, E: tl.constexpr, B: tl.constexpr
 ):
-    _count_routes(IDS, COUNTS, V, E, B)
+    _count_routes(IDS, COUNTS, V, E, B, False)
 
 
 @triton.jit(do_not_specialize=["V"])
 def count_routes_eager(IDS, COUNTS, V, E: tl.constexpr, B: tl.constexpr):
-    _count_routes(IDS, COUNTS, V, E, B)
+    _count_routes(IDS, COUNTS, V, E, B, True)
 
 
 @triton.jit
-def prefix_routes(COUNTS, OFFSETS, POST, E: tl.constexpr, BM: tl.constexpr):
+def prefix_routes(
+    COUNTS,
+    OFFSETS,
+    POST,
+    E: tl.constexpr,
+    BM: tl.constexpr,
+    CHECK_IDS: tl.constexpr = False,
+):
     e = tl.arange(0, 64)
     c = tl.load(COUNTS + e, e < E, other=0)
     padded = tl.cdiv(c, BM) * BM
     end = tl.cumsum(padded)
     tl.store(OFFSETS + e, end - padded, e < E)
     tl.store(POST, tl.sum(padded))
+    if CHECK_IDS:
+        tl.store(POST + 1, tl.load(COUNTS + 62) != 0)
 
 
 @triton.jit

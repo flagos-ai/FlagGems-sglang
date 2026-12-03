@@ -24,7 +24,6 @@ from ._fp8_prefill_moe.moe_candidate import (
     prefix_routes,
     route_experts,
     route_scatter_eager,
-    validate_local_experts,
 )
 from ._fp8_prefill_moe.pack_activations import pack_activations_eager
 from ._fp8_prefill_moe.serial_workspace import SerialWorkspace
@@ -84,7 +83,6 @@ class _Workspace(SerialWorkspace):
         super().__init__(max_rows, [{"family": "packed", "bm": _BM}], device)
         self._route_summary = torch.empty(2, dtype=torch.int32, device=device)
         self.post = self._route_summary[:1]
-        self.route_status = self._route_summary[1:]
         self.inverse = torch.empty(
             self.max_routes, device=device, dtype=torch.int32
         )
@@ -101,7 +99,13 @@ class _Workspace(SerialWorkspace):
             ids, self.counts, routes, _EXPERTS, 1024, num_warps=4
         )
         prefix_routes[(1,)](
-            self.counts, self.offsets, self.post, _EXPERTS, _BM, num_warps=4
+            self.counts,
+            self.offsets,
+            self._route_summary,
+            _EXPERTS,
+            _BM,
+            CHECK_IDS=True,
+            num_warps=4,
         )
         route_scatter_eager[(triton.cdiv(routes, 256),)](
             ids,
@@ -237,7 +241,6 @@ def fp8_eager_prefill_moe(
     ):
         raise ValueError("FP8 MoE output must not alias inputs or workspace")
     with torch.musa.device(device):
-        validate_local_experts(expert_ids, _EXPERTS, workspace.route_status)
         return _run_packed_layer(
             activation,
             up_weight,

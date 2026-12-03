@@ -62,6 +62,25 @@ def test_fp8_eager_prefill_moe(rows, all_local):
     scale = torch.full((HIDDEN // GROUP, rows), 0.5, device=device).T
     out = torch.empty((rows, HIDDEN), dtype=torch.bfloat16, device=device)
     ids_buffer = torch.empty((rows, TOP_K), dtype=torch.int32, device=device)
+    if rows == 257:
+        ids_buffer.fill_(-1)
+        ids_buffer[-1, -1] = EXPERTS
+        out.fill_(19)
+        with pytest.raises(ValueError, match="local expert ID out of range"):
+            op(
+                activation.view(FP8),
+                gate,
+                down,
+                scale,
+                gate_scale,
+                down_scale,
+                ids_buffer,
+                torch.ones_like(ids_buffer, dtype=torch.float32),
+                out,
+                routed_scaling_factor=2.5,
+                workspace=workspace,
+            )
+        assert (out == 19).all().item()
     shifts = (0,) if all_local else (0, 13, 0)
     for changed, shift in enumerate(shifts):
         ids, probabilities = routing(rows, shift=shift)
