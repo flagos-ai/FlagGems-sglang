@@ -24,7 +24,7 @@ def test_qsa_ragged_prefill_and_slot_decode():
         .contiguous()
         .bfloat16()
     )
-    idx = torch.full((12, 11), -1, dtype=torch.int32, device="musa")
+    idx = torch.full((12, 35), -1, dtype=torch.int32, device="musa")
     source = idx.cpu()
     for begin, end in [(0, 5), (5, 12)]:
         for row in range(begin + 1, end):
@@ -54,10 +54,7 @@ def test_qsa_ragged_prefill_and_slot_decode():
         graph.replay()
         for begin, end in [(0, 5), (5, 12)]:
             for row in range(begin, end):
-                ids = source[
-                    row,
-                    : min(11, 16 * ((min(11, row - begin + 1) + 15) // 16)),
-                ]
+                ids = source[row]
                 ids = ids[(ids >= 0) & (ids <= row - begin)].long()
                 if ids.numel():
                     ref = (
@@ -74,15 +71,30 @@ def test_qsa_ragged_prefill_and_slot_decode():
         device="musa",
     )
     counts = torch.tensor([4, 0, 1], device="musa", dtype=torch.int32)
-    dy = ops.qsa_sparse_slot_decode(q[:3], k, v, slots, counts)
-    torch.testing.assert_close(
-        dy[0].cpu(),
-        v.cpu()[[6, 2, 2]].float().mean(0).bfloat16().repeat_interleave(8, 0),
-        atol=0.0625,
-        rtol=0,
-    )
-    assert not torch.count_nonzero(dy[1])
-    assert torch.equal(dy[2], v[0].repeat_interleave(8, 0))
+
+    def decode():
+        return ops.qsa_sparse_slot_decode(q[:3], k, v, slots, counts)
+
+    decode()
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        dy = decode()
+    for slot in (6, 7):
+        slots[0, 0] = slot
+        dy.fill_(float("nan"))
+        graph.replay()
+        torch.testing.assert_close(
+            dy[0].cpu(),
+            v.cpu()[[slot, 2, 2]]
+            .float()
+            .mean(0)
+            .bfloat16()
+            .repeat_interleave(8, 0),
+            atol=0.0625,
+            rtol=0,
+        )
+        assert not torch.count_nonzero(dy[1])
+        assert torch.equal(dy[2], v[0].repeat_interleave(8, 0))
 
 
 @pytest.mark.parametrize("capacity,rows", [(513, 3), (8193, 1), (512, 0)])
