@@ -3,10 +3,7 @@
 
 import torch
 
-__all__ = ["mhc_post_four_streams"]
-
-
-def mhc_post_four_streams(x, residual, post, comb):
+def reference(x, residual, post, comb):
     post = post.reshape(-1, 4, 1)
     residual = residual.float()
     mixed = residual[:, 0, None] * comb[:, 0, :, None]
