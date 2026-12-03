@@ -8,6 +8,8 @@ import flaggems_sglang as gems
 
 from .op_benchmark import OpBenchmark
 
+pytestmark = pytest.mark.pcp_reorder_rows
+
 
 def _inputs(shape, dtype, device):
     rows, width = shape

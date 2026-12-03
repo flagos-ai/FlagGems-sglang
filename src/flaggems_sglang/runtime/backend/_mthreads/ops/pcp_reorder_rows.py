@@ -59,10 +59,12 @@ def _reorder_rows(
     if SMALL_OFFSETS:
         source_offset = source_row[:, None].to(tl.int32) * SOURCE_ROW_STRIDE
         output_offset = row[:, None] * WIDTH
+        source_column = col[None, :] * SOURCE_COL_STRIDE
     else:
         source_offset = source_row[:, None].to(tl.int64) * SOURCE_ROW_STRIDE
         output_offset = row[:, None].to(tl.int64) * WIDTH
-    source_offset = source_offset + col[None, :] * SOURCE_COL_STRIDE
+        source_column = col[None, :].to(tl.int64) * SOURCE_COL_STRIDE
+    source_offset = source_offset + source_column
     values = tl.load(
         source + source_offset, dst_mask & valid[:, None], other=0
     )
