@@ -3092,3 +3092,15 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: per_token_group_quant_fp8_row_major
+    description: |
+      MUSA row-major BF16 to FP8 quantization with group-128 FP32 scales.
+    for:
+      - per_token_group_quant_fp8_row_major
+    labels:
+      - sglang
+      - musa
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'

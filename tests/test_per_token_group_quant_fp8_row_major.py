@@ -1,0 +1,59 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+
+import flaggems_sglang as gems
+from flaggems_sglang.reference import get_reference
+
+NAME = "per_token_group_quant_fp8_row_major"
+pytestmark = [
+    pytest.mark.per_token_group_quant_fp8_row_major,
+    pytest.mark.skipif(gems.device != "musa", reason="MUSA row quantization"),
+]
+
+
+def _input(rows, width):
+    rng = torch.Generator().manual_seed(358)
+    x = torch.randn((rows, width), generator=rng).bfloat16()
+    if rows:
+        x[0, :128].zero_()
+    return x
+
+
+def _check(actual, expected):
+    aq, scale = actual
+    eq, expected_scale = expected
+    torch.testing.assert_close(
+        aq.view(torch.uint8).cpu(), eq.view(torch.uint8)
+    )
+    torch.testing.assert_close(scale.cpu(), expected_scale, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "rows,width,groups",
+    [(0, 128, 32), (1, 128, 32), (17, 3968, 32), (257, 4096, 64)],
+)
+def test_fp8_row_quant(rows, width, groups):
+    x = _input(rows, width)
+    _check(
+        gems.get_op(NAME)(x.to("musa"), block_groups=groups),
+        get_reference(NAME)(x),
+    )
+
+
+def test_fp8_row_quant_changed_inputs_graph():
+    x = _input(37, 4096)
+    device_input = x.to("musa")
+    op = gems.get_op(NAME)
+    quant, scale = op(device_input)
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        op(device_input, output_q=quant, output_s=scale)
+    for value in (x * 0.5, x.flip(0) * -2):
+        device_input.copy_(value)
+        quant.view(torch.uint8).fill_(0x7F)
+        scale.fill_(-11)
+        graph.replay()
+        _check((quant, scale), get_reference(NAME)(value))
