@@ -18,16 +18,29 @@ import triton.language as tl
 
 from flaggems_sglang.ops.topk_sigmoid import _mono
 
-__all__ = ["moe_topk_from_sigmoid_scores"]
+__all__ = ["moe_topk_from_router_logits", "moe_topk_from_sigmoid_scores"]
 
 
 @triton.jit
-def _select_experts(scores, bias, weights, indices):
+def _select_experts(
+    scores,
+    bias,
+    weights,
+    indices,
+    stride_row,
+    stride_col,
+    stride_bias,
+    apply_sigmoid: tl.constexpr,
+):
     row = tl.program_id(0).to(tl.int64)
     columns = tl.arange(0, 512)
     valid = columns < 288
-    activation = tl.load(scores + row * 288 + columns, valid, other=0.0)
-    correction = tl.load(bias + columns, valid, other=0.0)
+    activation = tl.load(
+        scores + row * stride_row + columns * stride_col, valid, other=0.0
+    ).to(tl.float32)
+    if apply_sigmoid:
+        activation = tl.sigmoid(activation)
+    correction = tl.load(bias + columns * stride_bias, valid, other=0.0)
     choice = activation + correction
     choice = tl.where(choice == 0, 0.0, choice)
     # Keep all FP32 score bits. The low bits prefer smaller IDs on exact ties.
@@ -36,11 +49,15 @@ def _select_experts(scores, bias, weights, indices):
     key = tl.where(valid, key, -9223372036854775808)
     key = tl.sort(key, descending=True)
     order = (511 - (key & 511)).to(tl.int32)
-    chosen = tl.load(
-        scores + row * 288 + order,
-        (columns < 8) & (order >= 0) & (order < 288),
-        other=0.0,
-    )
+    selected = (columns < 8) & (order < 288)
+    if apply_sigmoid:
+        chosen = tl.where(
+            selected, tl.gather(activation, tl.where(selected, order, 0), 0), 0.0
+        )
+    else:
+        chosen = tl.load(
+            scores + row * stride_row + order * stride_col, selected, other=0.0
+        )
     chosen = chosen / (tl.sum(chosen, axis=0) + 1.0e-20)
     tl.store(weights + row * 8 + columns, chosen, columns < 8)
     tl.store(indices + row * 8 + columns, order, columns < 8)
@@ -58,9 +75,27 @@ def moe_topk_from_sigmoid_scores(scores: torch.Tensor, bias: torch.Tensor):
         or not scores.is_contiguous()
         or not bias.is_contiguous()
     ):
+        raise ValueError("Expected contiguous FP32 scores and bias for 288 experts")
+    return _route(scores, bias, apply_sigmoid=False)
+
+
+def moe_topk_from_router_logits(logits: torch.Tensor, bias: torch.Tensor):
+    """Apply FP32 sigmoid and return normalized weights and stable top-eight IDs."""
+    if (
+        logits.ndim != 2
+        or logits.shape[1] != 288
+        or logits.dtype not in (torch.bfloat16, torch.float32)
+        or bias.shape != (288,)
+        or bias.dtype != torch.float32
+        or bias.device != logits.device
+    ):
         raise ValueError(
-            "Expected contiguous FP32 scores and bias for 288 experts"
+            "Expected BF16 or FP32 router logits and FP32 bias for 288 experts"
         )
+    return _route(logits, bias, apply_sigmoid=True)
+
+
+def _route(scores, bias, *, apply_sigmoid):
     rows = scores.shape[0]
     weights = scores.new_empty((rows, 8), dtype=torch.float32)
     indices = scores.new_empty((rows, 8), dtype=torch.int32)
@@ -70,6 +105,9 @@ def moe_topk_from_sigmoid_scores(scores: torch.Tensor, bias: torch.Tensor):
             bias,
             weights,
             indices,
+            *scores.stride(),
+            bias.stride(0),
+            apply_sigmoid,
             num_warps=4,
             num_stages=1,
             enable_fp_fusion=False,
