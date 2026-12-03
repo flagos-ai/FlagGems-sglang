@@ -8,6 +8,8 @@ import flaggems_sglang as gems
 
 from .op_benchmark import OpBenchmark
 
+pytestmark = pytest.mark.draft_topk1_inplace
+
 
 def _inputs(shape, dtype, device):
     yield (

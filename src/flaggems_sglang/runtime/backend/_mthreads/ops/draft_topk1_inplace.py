@@ -11,6 +11,13 @@ __all__ = ["draft_topk1_inplace"]
 
 
 @triton.jit
+def _column_ptr(base, column, stride: tl.constexpr):
+    if stride == 1:
+        return base + column
+    return base + column.to(tl.int64) * stride
+
+
+@triton.jit
 def _argmax_first_nan(values, valid, size: tl.constexpr):
     lane = tl.arange(0, size)
     is_nan = valid & (values != values)
@@ -18,6 +25,21 @@ def _argmax_first_nan(values, valid, size: tl.constexpr):
     numeric = tl.where(valid & ~is_nan, values, -float("inf"))
     index = tl.argmax(numeric, axis=0, tie_break_left=True)
     return tl.where(first_nan < size, first_nan, index)
+
+
+@triton.jit
+def _argmax_packed_16(values, valid, size: tl.constexpr):
+    bits = values.to(tl.uint16, bitcast=True).to(tl.uint32)
+    bits = tl.where((bits & 0x7FFF) == 0, 0, bits)
+    ordered = tl.where((bits & 0x8000) != 0, bits ^ 0xFFFF, bits ^ 0x8000)
+    ordered = tl.where(
+        values.to(tl.float32) != values.to(tl.float32), 0xFFFF, ordered
+    )
+    # A single unsigned max orders by value and then by the first lane.
+    lane = tl.arange(0, size).to(tl.uint32)
+    key = tl.where(valid, (ordered << 16) | (0xFFFF - lane), 0)
+    winner = tl.max(key, axis=0)
+    return (0xFFFF - (winner & 0xFFFF)).to(tl.int32)
 
 
 @triton.jit
@@ -52,8 +74,9 @@ def _draft_direct(
 ):
     row = tl.program_id(0)
     col = tl.arange(0, BLOCK)
+    base = logits + row.to(tl.int64) * ROW_STRIDE
     values = tl.load(
-        logits + row.to(tl.int64) * ROW_STRIDE + col * COL_STRIDE,
+        _column_ptr(base, col, COL_STRIDE),
         col < width,
         other=-float("inf"),
     ).to(tl.float32)
@@ -79,10 +102,15 @@ def _draft_partials(
     cols = part * BLOCK + tl.arange(0, BLOCK)
     base = logits + row.to(tl.int64) * ROW_STRIDE
     scores = tl.load(
-        base + cols * COL_STRIDE, cols < width, other=-float("inf")
-    ).to(tl.float32)
-    winner = part * BLOCK + _argmax_first_nan(scores, cols < width, BLOCK)
-    value = tl.load(base + winner * COL_STRIDE).to(tl.float32)
+        _column_ptr(base, cols, COL_STRIDE),
+        cols < width,
+        other=-float("inf"),
+    )
+    if scores.dtype == tl.bfloat16 or scores.dtype == tl.float16:
+        winner = part * BLOCK + _argmax_packed_16(scores, cols < width, BLOCK)
+    else:
+        winner = part * BLOCK + _argmax_first_nan(scores, cols < width, BLOCK)
+    value = tl.load(_column_ptr(base, winner, COL_STRIDE)).to(tl.float32)
     tl.store(values + row * PARTS + part, value)
     tl.store(indices + row * PARTS + part, winner)
 
@@ -114,7 +142,7 @@ def _finalize_draft(
 def draft_topk1_inplace(
     logits: torch.Tensor, positions: torch.Tensor | None = None
 ):
-    """Return unit probabilities and int64 first-max indices, advancing positions.
+    """Return unit probabilities and int64 first-max indices.
 
     NaNs sort ahead of numeric inputs. Both NaN and value ties choose the
     first index. If present, positions is the caller's independent state
@@ -126,7 +154,7 @@ def draft_topk1_inplace(
         torch.float32,
     ):
         raise ValueError(
-            "Draft vocabulary selection requires two-dimensional floating logits"
+            "Draft selection requires two-dimensional floating logits"
         )
     rows, width = logits.shape
     if width <= 0 or width >= 2**31:
@@ -166,6 +194,8 @@ def draft_topk1_inplace(
             num_stages=1,
         )
     else:
+        if logits.dtype in (torch.bfloat16, torch.float16):
+            tile = 1024
         parts = triton.cdiv(width, tile)
         values = torch.empty(
             (rows, parts), dtype=torch.float32, device=logits.device

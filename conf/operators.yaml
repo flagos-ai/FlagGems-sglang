@@ -685,6 +685,18 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: draft_topk1_inplace
+    description: |
+      Select draft Top-1 and optionally advance position state in place.
+    for:
+      - draft_topk1_inplace
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: dsv3_fused_a_gemm
     description: |
       DeepSeek-V3 fused QKV-A down-projection GEMM at decode shapes (num_tokens <= 16).
