@@ -691,6 +691,7 @@ ops:
       Accepts paged and ragged windows up to 262,144 groups and returns local group indices.
     for:
       - dsa_kpool_topk
+      - kpool_topk_transform
     labels:
       - fused
       - sglang

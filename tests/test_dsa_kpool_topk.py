@@ -38,24 +38,18 @@ def selector(request):
     if request.param == "registered":
         return registered
     if registered is portable_topk:
-        pytest.skip(
-            "the registered entry point is already the portable selector"
-        )
+        pytest.skip("the registered entry point is already the portable selector")
     return portable_topk
 
 
 @pytest.mark.dsa_kpool_topk
 def test_paged_topk_passes_logical_width(selector, monkeypatch):
     width = 262144
-    scores = torch.empty(
-        (1, 2 * width + 128), dtype=torch.float32, device="meta"
-    )
+    scores = torch.empty((1, 2 * width + 128), dtype=torch.float32, device="meta")
     lengths = torch.empty((1,), dtype=torch.int32, device="meta")
     output = torch.empty((1, 512), dtype=torch.int32, device="meta")
     launch = Mock(return_value=output)
-    monkeypatch.setattr(
-        import_module(selector.__module__), "_dsa_kpool_topk", launch
-    )
+    monkeypatch.setattr(import_module(selector.__module__), "_dsa_kpool_topk", launch)
 
     assert selector(scores, lengths) is None
     launch.assert_not_called()
@@ -77,9 +71,7 @@ def test_wide_kpool_topk_graph(ragged, selector):
     short = torch.tensor([0, 1024, 65535, 512], dtype=torch.int32)
     long = torch.tensor([20480, 65536, 76800, width], dtype=torch.int32)
     first = (
-        torch.tensor([0, 600000, 262145, 420123], dtype=torch.int32)
-        if ragged
-        else None
+        torch.tensor([0, 600000, 262145, 420123], dtype=torch.int32) if ragged else None
     )
     second = (
         torch.tensor([600000, 419430, 222222, 510293], dtype=torch.int32)
@@ -102,15 +94,9 @@ def test_wide_kpool_topk_graph(ragged, selector):
         assert selector(scores_gpu, lengths_gpu) is None
     side = device.Stream()
     side.wait_stream(device.current_stream())
-    graph = (
-        torch.musa.MUSAGraph()
-        if cfg.device == "musa"
-        else torch.cuda.CUDAGraph()
-    )
+    graph = torch.musa.MUSAGraph() if cfg.device == "musa" else torch.cuda.CUDAGraph()
     with device.stream(side):
-        torch.testing.assert_close(
-            select().cpu(), _reference(scores, short, first)
-        )
+        torch.testing.assert_close(select().cpu(), _reference(scores, short, first))
         with device.graph(graph, stream=side, capture_error_mode="relaxed"):
             output = select()
         for values, lengths, starts in (
@@ -150,6 +136,65 @@ def test_kpool_topk_score_order_and_padding(selector):
         dtype=torch.float32,
     )
     lengths = torch.tensor([8], dtype=torch.int32, device=cfg.device)
-    expected = torch.full((1, 512), -1, dtype=torch.int32)
-    expected[0, :8] = torch.tensor([7, 6, 5, 3, 4, 2, 1, 0], dtype=torch.int32)
-    torch.testing.assert_close(selector(scores, lengths).cpu(), expected)
+    torch.testing.assert_close(
+        selector(scores, lengths).cpu(),
+        _reference(scores.cpu(), lengths.cpu()),
+    )
+
+
+@pytest.mark.dsa_kpool_topk
+def test_kpool_topk_signed_zero_at_cutoff(selector):
+    _require_gpu()
+    negative = torch.full((512,), -0.0, dtype=torch.float32)
+    positive = torch.zeros_like(negative)
+    grouped = torch.cat((negative, positive))
+    interleaved = torch.stack((positive, negative), dim=1).flatten()
+    scores = torch.stack((grouped, interleaved))
+    lengths = torch.full((2,), 1024, dtype=torch.int32)
+    result = selector(scores.to(cfg.device), lengths.to(cfg.device))
+    torch.testing.assert_close(result.cpu(), _reference(scores, lengths))
+
+
+@pytest.mark.dsa_kpool_topk
+@pytest.mark.parametrize("mapping", ["relative", "offset", "paged"])
+def test_public_kpool_transform_matches_group_and_tail_contract(mapping):
+    score = torch.zeros((3, 769), dtype=torch.float32)
+    starts = torch.tensor([12, 17, 33], dtype=torch.int32)
+    lengths = torch.tensor([2, 515, 0], dtype=torch.int32)
+    sequences = lengths * 4 + torch.tensor([3, 0, 1], dtype=torch.int32)
+    score[1, 17:532] = torch.arange(515).float() % 19 - 9
+    offset = torch.tensor([3000, 4000, 5000], dtype=torch.int32)
+    table = torch.arange(5 * 2200, dtype=torch.int32).reshape(5, 2200).flip(1)
+    page_rows = torch.tensor([2, 4, 0], dtype=torch.int32)
+
+    kwargs = {}
+    if mapping == "offset":
+        kwargs["topk_indices_offset"] = offset
+    if mapping == "paged":
+        kwargs.update(page_table=table, page_table_row_index=page_rows)
+    result = gems.kpool_topk_transform(
+        score,
+        lengths,
+        4,
+        512 * 4,
+        row_starts=starts,
+        seq_lens=sequences,
+        max_group_length=515,
+        **kwargs,
+    )
+    expected = torch.full((3, 2051), -1, dtype=torch.int32)
+    for row, (start, length, sequence) in enumerate(zip(starts, lengths, sequences)):
+        if length <= 512:
+            groups = list(range(int(length)))
+        else:
+            groups = sorted(
+                range(int(length)), key=lambda i: (-score[row, start + i].item(), i)
+            )[:512]
+        tokens = [group * 4 + i for group in groups for i in range(4)]
+        tokens += [int(length) * 4 + i for i in range(int(sequence % 4))]
+        if mapping == "paged":
+            tokens = [table[page_rows[row], token].item() for token in tokens]
+        elif mapping == "offset":
+            tokens = [token + offset[row].item() for token in tokens]
+        expected[row, : len(tokens)] = torch.tensor(tokens, dtype=torch.int32)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)

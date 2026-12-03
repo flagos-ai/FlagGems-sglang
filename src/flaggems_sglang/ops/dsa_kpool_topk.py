@@ -17,6 +17,8 @@ _MAX_GROUPS = 262144
 @triton.jit
 def _score_key(scores):
     bits = scores.to(tl.uint32, bitcast=True)
+    # Both IEEE zero encodings compare equal; the original index breaks ties.
+    bits = tl.where((bits & 0x7FFFFFFF) == 0, 0, bits).to(tl.uint32)
     flip = tl.where((bits & 0x80000000) != 0, 0xFFFFFFFF, 0x80000000).to(
         tl.uint32
     )
@@ -365,8 +367,8 @@ def dsa_kpool_topk(
     and can be at most 262,144 groups for an active window.
 
     IDs are relative to the window and ordered by descending score key.
-    NaNs rank first and positive zero ranks above negative zero. Equal
-    keys preserve original index order. Unsupported layouts return None.
+    NaNs rank first. Equal scores, including signed zeros, keep input order.
+    Unsupported layouts return None.
     """
     if not _supported(scores, lengths, row_starts, max_group_length):
         return None
