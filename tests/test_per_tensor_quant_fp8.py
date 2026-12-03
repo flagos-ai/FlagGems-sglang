@@ -19,6 +19,15 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
+
+from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -51,8 +60,10 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     torch.testing.assert_close(asc.float(), esc.float(), rtol=2e-3, atol=1e-6)
-    a_deq = aq.to(torch.float32) * asc.float()
-    e_deq = eq.to(torch.float32) * esc.float()
+    # fp8 -> fp32 casts are not implemented on Ascend; dequantize via a
+    # CPU round trip to keep the comparison byte-identical.
+    a_deq = widen_fp8(aq) * asc.float()
+    e_deq = widen_fp8(eq) * esc.float()
     mismatch = (a_deq - e_deq).abs() > (2e-2 + 2e-2 * e_deq.abs())
     assert (
         mismatch.float().mean() < 1e-2
@@ -60,13 +71,15 @@ def _check(actual, expected):
 
 
 def _case(m, k, is_static=False, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     x = torch.randn(m, k, device=flaggems_sglang.device, generator=g).to(
         torch.bfloat16
     )
     return dict(
         input=x,
-        output_q=torch.zeros(
+        # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; the op writes
+        # every element, so an uninitialized buffer is equivalent.
+        output_q=torch.empty(
             m, k, dtype=torch.float8_e4m3fn, device=flaggems_sglang.device
         ),
         output_s=torch.ones(
@@ -104,11 +117,10 @@ def test_per_tensor_quant_fp8(case_idx):
 
     expected = get_reference("per_tensor_quant_fp8")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.per_tensor_quant_fp8 import (
-            per_tensor_quant_fp8,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_tensor_quant_fp8 = flaggems_sglang.get_op("per_tensor_quant_fp8")
+    if per_tensor_quant_fp8 is None:
         pytest.skip("quantization/per_tensor_quant_fp8 ops module not found")
         return
 

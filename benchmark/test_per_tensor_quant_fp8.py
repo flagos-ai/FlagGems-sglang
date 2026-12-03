@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -28,11 +29,13 @@ MORE_SHAPES = [(1, 1024), (37, 4096), (512, 2048)]
 
 def _input_fn(shape, cur_dtype, device):
     m, k = shape
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
     x = torch.randn(m, k, device=device, generator=g).to(cur_dtype)
     yield dict(
         input=x,
-        output_q=torch.zeros(m, k, dtype=torch.float8_e4m3fn, device=device),
+        # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; the op writes
+        # every element, so empty is equivalent to zeros.
+        output_q=torch.empty(m, k, dtype=torch.float8_e4m3fn, device=device),
         output_s=torch.zeros(1, dtype=torch.float32, device=device),
         is_static=False,
     )

@@ -19,8 +19,15 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 # ---------------------------------------------------------------------------
 # Tolerance helper
@@ -58,7 +65,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _FP8_DTYPE = torch.float8_e4m3fn
 
 
@@ -68,8 +74,10 @@ def _check_factory(block_size):
         eq, esc = expected
         assert_close(asc, esc, dtype=torch.float32)
         ratio = aq.shape[-1] // asc.shape[-1]
-        a_deq = aq.to(torch.float32) * asc.repeat_interleave(ratio, dim=-1)
-        e_deq = eq.to(torch.float32) * esc.repeat_interleave(ratio, dim=-1)
+        # fp8 casts are not implemented in aclnnInplaceCopy on Ascend;
+        # dequantize via CPU to keep the comparison byte-identical.
+        a_deq = widen_fp8(aq) * asc.repeat_interleave(ratio, dim=-1)
+        e_deq = widen_fp8(eq) * esc.repeat_interleave(ratio, dim=-1)
         atol, rtol = 2e-2, 2e-2
         mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
         assert (
@@ -82,7 +90,7 @@ def _check_factory(block_size):
 def _case(
     m, n, block_size=128, round_scale=False, dtype=torch.bfloat16, seed=0
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     x = torch.randn(
         m, n, generator=g, device=cfg.device, dtype=torch.float32
     ).to(dtype)
@@ -101,9 +109,7 @@ _CASE_FACTORIES = [
     lambda: _case(83, 1024, round_scale=True),
 ] + [(lambda m: lambda: _case(m, 4096))(m) for m in (1, 8, 64, 512, 4096)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

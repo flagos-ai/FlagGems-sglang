@@ -14,8 +14,8 @@
 
 name: "Setup FlagGems-sglang CI environment"
 description: >-
-  Install Python, then layer FlagGems-sglang, sglang and triton_kernels on top
-  of the runner's existing torch/Triton runtime.
+  Install Python, the pinned torch, then layer FlagGems-sglang, sglang and
+  triton_kernels on top.
 
 inputs:
   python-version:
@@ -25,19 +25,19 @@ inputs:
   setup-python:
     description: >-
       Install Python with actions/setup-python (1) or use the interpreter
-      already on PATH (0). Set to 0 on self-hosted accelerator runners whose
-      base-image interpreter owns the vendor torch/Triton build.
+      already on PATH (0). This only selects the interpreter; torch comes from
+      install-torch regardless, so leave it at 1 on a CUDA runner that has no
+      particular Python to preserve.
     required: false
     default: "1"
   base-python:
     description: >-
       Interpreter to build the environment on top of. Normally leave this
-      empty, including on a runner whose vendor torch and Triton build live in
-      a venv rather than in the base image: when nothing on PATH has torch,
-      the script searches torch-search-roots for the interpreter that owns a
-      torch install and builds on that. Its packages then become visible (see
-      the system-site-packages note below) while the installs still land in
-      this action's own environment, leaving the runner's venv untouched.
+      empty. It only matters when install-torch is 0, where the interpreter
+      that owns the vendor torch has to be found: the script then searches
+      torch-search-roots for it and builds on that, whose packages become
+      visible (see the system-site-packages note below) while the installs
+      still land in this action's own environment.
 
       Set it only to override that choice — to pin one specific interpreter on
       a machine with several, or to name a runtime outside the search roots. A
@@ -50,14 +50,15 @@ inputs:
   torch-search-roots:
     description: >-
       Space-separated directories to search for the interpreter owning the
-      vendor torch, used when none on PATH has it. Leave empty for the
-      script's default, which tries the usual places a vendor image or a
-      FlagGems checkout puts its venv ($HOME /opt /usr/local /home /root
-      /data /mnt /workspace /srv) and then / as a catch-all, so a runtime
-      reprovisioned into a differently named directory is still found. The
-      search stays on one filesystem and is time-boxed per root, so a miss
-      costs a bounded wait and a warning rather than a hung job. Only runs
-      when require-torch is 1, where a missing torch is fatal anyway.
+      vendor torch, used when none on PATH has it. Only consulted with
+      install-torch: 0; with the default pinned install nothing is searched
+      for. Leave empty for the script's default, which tries the usual places
+      a vendor image or a FlagGems checkout puts its venv ($HOME /opt
+      /usr/local /home /root /data /mnt /workspace /srv) and then / as a
+      catch-all, so a runtime reprovisioned into a differently named directory
+      is still found. The search stays on one filesystem and is time-boxed per
+      root, so a miss costs a bounded wait and a warning rather than a hung
+      job.
     required: false
     default: ""
   virtual-env:
@@ -73,19 +74,23 @@ inputs:
   system-site-packages:
     description: >-
       Give the created venv access to the interpreter's site-packages (1) or
-      isolate it (0). Keep this at 1 on vendor runners: torch and the
-      Triton/FlagTree compiler live in the base image, and this environment
-      layers on top of them rather than reinstalling them.
+      isolate it (0). Leave empty for the default, which follows install-torch:
+      isolated (0) when this action installs torch, so nothing on the machine
+      can shadow the pinned wheel, and inheriting (1) when it does not, where
+      the runner's torch and compiler are the whole point.
     required: false
-    default: "1"
+    default: ""
   sglang-version:
     description: "sglang version to install"
     required: false
     default: "0.5.19"
   triton-kernels-ref:
-    description: "Triton git ref to install triton_kernels from"
+    description: >-
+      Triton git ref to install triton_kernels from. Keep this on the release
+      matching the pinned torch: torch 2.13.0 requires triton==3.7.1, and
+      triton_kernels only works with the compiler release it was cut from.
     required: false
-    default: "v3.6.0"
+    default: "v3.7.1"
   install-sglang:
     description: "Install sglang (1) or skip it (0)"
     required: false
@@ -100,12 +105,34 @@ inputs:
       0 on runners without a supported accelerator.
     required: false
     default: "1"
+  install-torch:
+    description: >-
+      Install the pinned torch (1) or inherit whatever the runner provides (0).
+      Leave at 1 on the NVIDIA CI runner: the environment then declares its own
+      runtime instead of depending on whichever torch build the machine happens
+      to have, including a CPU-only one.
+    required: false
+    default: "1"
+  torch-version:
+    description: >-
+      Exact torch version to install, including the CUDA local tag. Bump this
+      and triton-kernels-ref together: torch 2.13.0 pins triton==3.7.1, and
+      triton_kernels is installed from the matching Triton release.
+    required: false
+    default: "2.13.0+cu130"
+  torch-index-url:
+    description: >-
+      Wheel index to install torch from. The default is the CUDA 13.0 index;
+      it also mirrors torch's pure-Python dependencies, so no second index is
+      needed.
+    required: false
+    default: "https://download.pytorch.org/whl/cu130"
   require-torch:
     description: >-
       Require `import torch` to succeed during verification (1), or only
       report whether it is importable (0). Turn this on wherever the runner is
-      supposed to provide torch: it turns a missing vendor runtime into one
-      clear setup failure instead of an error in every test that follows.
+      supposed to provide torch: it turns a missing runtime into one clear
+      setup failure instead of an error in every test that follows.
     required: false
     default: "0"
   collect-tests:
@@ -168,18 +195,21 @@ runs:
         path: ~/.cache/uv
         key: >-
           uv-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python-version
-          }}-sglang${{ inputs.sglang-version }}-tk${{
+          }}-torch${{ inputs.torch-version }}-sglang${{
+          inputs.sglang-version }}-tk${{
           inputs.triton-kernels-ref }}-${{
           hashFiles('pyproject.toml', '.github/scripts/prepare_ci_env.sh',
           '.github/actions/setup-ci-env/action.yml') }}
         restore-keys: |
+          uv-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python-version
+          }}-torch${{ inputs.torch-version }}-
           uv-${{ runner.os }}-${{ runner.arch }}-py${{ inputs.python-version }}-
           uv-${{ runner.os }}-${{ runner.arch }}-
 
-    # Single script: installs uv, creates the environment, then layers the
-    # project, sglang and triton_kernels on top of the runner's torch/Triton
-    # runtime. It also exports VIRTUAL_ENV and PATH through $GITHUB_ENV and
-    # $GITHUB_PATH, so later steps in the job run inside that environment.
+    # Single script: installs uv, creates the environment, installs the pinned
+    # torch, then layers the project, sglang and triton_kernels on top. It also
+    # exports VIRTUAL_ENV and PATH through $GITHUB_ENV and $GITHUB_PATH, so
+    # later steps in the job run inside that environment.
     - name: prepare ci environment
       shell: bash
       env:
@@ -193,6 +223,9 @@ runs:
         INSTALL_SGLANG: ${{ inputs.install-sglang }}
         INSTALL_TRITON_KERNELS: ${{ inputs.install-triton-kernels }}
         REQUIRE_PROJECT: ${{ inputs.require-project }}
+        INSTALL_TORCH: ${{ inputs.install-torch }}
+        TORCH_VERSION: ${{ inputs.torch-version }}
+        TORCH_INDEX_URL: ${{ inputs.torch-index-url }}
         REQUIRE_TORCH: ${{ inputs.require-torch }}
         TORCH_SEARCH_ROOTS: ${{ inputs.torch-search-roots }}
         COLLECT_TESTS: ${{ inputs.collect-tests }}

@@ -265,11 +265,11 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
             triton.next_power_of_2(dp),
             s,
             d_v,
-            4,
+            16,
             s * hp,
-            min(triton.cdiv(s * tp, 4), 40),
+            min(triton.cdiv(s * tp, 16), 320),
             num_warps=4,
-            grid=(s * hp + min(triton.cdiv(s * tp, 4), 40),),
+            grid=(s * hp + min(triton.cdiv(s * tp, 16), 320),),
             warmup=False,
         )
     else:
@@ -341,9 +341,9 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
                 triton.next_power_of_2(dp),
                 s,
                 d_v,
-                4,
+                16,
                 num_warps=4,
-                grid=(min(triton.cdiv(s * tp, 4), 40),),
+                grid=(min(triton.cdiv(s * tp, 16), 320),),
                 warmup=False,
             )
     if fused:
@@ -362,8 +362,8 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
             indices.stride(2),
             sm_scale,
             triton.next_power_of_2(tp),
-            128,
-            grid=(s, hp // 16, triton.cdiv(d_v, 128)),
+            256,
+            grid=(s, hp // 16, triton.cdiv(d_v, 256)),
             num_warps=4,
             num_stages=1,
             warmup=False,
@@ -389,6 +389,7 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
         warmup=False,
     )
     if tp <= 256 or (tp <= 512 and s * triton.cdiv(h, 16) <= 16):
+        bv2 = 128 if tp == 256 else (32 if tp > 256 else 64)
         _softmax_pv.run(
             a,
             k,
@@ -399,10 +400,10 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
             d_v,
             tp,
             triton.next_power_of_2(tp),
-            32 if tp > 256 else 64,
+            bv2,
             num_warps=4,
             num_stages=1,
-            grid=(s, hp // 16, triton.cdiv(d_v, 32 if tp > 256 else 64)),
+            grid=(s, hp // 16, triton.cdiv(d_v, bv2)),
             warmup=False,
         )
     else:

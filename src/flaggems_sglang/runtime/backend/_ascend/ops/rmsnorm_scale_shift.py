@@ -88,6 +88,10 @@ def _next_pow2(n):
 def _launch_config(batch, seq, d):
     """(BLOCK_S, num_warps, num_stages) measured on the target."""
     block_d = _next_pow2(d)
+    if block_d >= 8192:
+        # D in (4096, 8192]: 4 rows x 8192 lanes overflows Unified Buffer
+        # (2883584 bits needed vs 1572864 available). Halve the row tile.
+        return (2, 4, 1)
     if block_d >= 4096:
         return (4, 4, 1)
     if seq < 150:

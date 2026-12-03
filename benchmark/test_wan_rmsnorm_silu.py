@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -30,11 +31,16 @@ MORE_SHAPES = [(64, 8), (256, 32), (1024, 16)]
 
 def _input_fn(shape, cur_dtype, device):
     c, spatial = shape
+    g = create_generator(device, seed=0)
     g = torch.Generator(device=device).manual_seed(0)
+    # NPU's contiguous() does not support channels_last_3d; the permute
+    # dance produces the same layout.
     x = (
         torch.randn(1, c, _T, spatial, spatial, device=device, generator=g)
         .to(cur_dtype)
-        .contiguous(memory_format=torch.channels_last_3d)
+        .permute(0, 2, 3, 4, 1)
+        .contiguous()
+        .permute(0, 4, 1, 2, 3)
     )
     gamma = torch.randn(c, device=device, generator=g).to(cur_dtype)
     yield dict(x=x, gamma=gamma, bias=None, rms_scale=None, eps=1e-12)

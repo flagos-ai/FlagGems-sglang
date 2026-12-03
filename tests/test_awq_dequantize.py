@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -48,7 +49,7 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(rows, cols, group_size, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     gs = rows if group_size == -1 else group_size
     qweight = torch.randint(
         0,
@@ -104,9 +105,10 @@ def test_awq_dequantize(case_idx):
 
     expected = get_reference("awq_dequantize")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.awq_dequantize import awq_dequantize
-    except (ImportError, ModuleNotFoundError):
+    # Resolve through the package so the Ascend vendor implementation is
+    # picked up; importing flaggems_sglang.ops.* would bypass dispatch.
+    awq_dequantize = flaggems_sglang.get_op("awq_dequantize")
+    if awq_dequantize is None:
         pytest.skip("quantization/awq_dequantize ops module not found")
         return
 

@@ -19,6 +19,15 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
+
+from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -48,7 +57,7 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _x(m, k, dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     return (
         (
             torch.rand(
@@ -70,10 +79,12 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     assert_close(asc, esc, dtype=torch.float32)
-    a_deq = aq.to(torch.float32) * asc.repeat_interleave(
+    # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
+    # fp8 -> fp32 widening must happen on CPU.
+    a_deq = widen_fp8(aq) * asc.repeat_interleave(
         aq.shape[-1] // asc.shape[-1], dim=-1
     )
-    e_deq = eq.to(torch.float32) * esc.repeat_interleave(
+    e_deq = widen_fp8(eq) * esc.repeat_interleave(
         eq.shape[-1] // esc.shape[-1], dim=-1
     )
     atol, rtol = 2e-2, 2e-2
@@ -109,11 +120,12 @@ def test_per_token_group_quant_fp8(case_idx):
 
     expected = get_reference("per_token_group_quant_fp8")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.per_token_group_quant_fp8 import (
-            per_token_group_quant_fp8,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_token_group_quant_fp8 = flaggems_sglang.get_op(
+        "per_token_group_quant_fp8"
+    )
+    if per_token_group_quant_fp8 is None:
         pytest.skip(
             "quantization/per_token_group_quant_fp8 ops module not found"
         )

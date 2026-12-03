@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -62,7 +63,7 @@ def _check(actual, expected):
 
 
 def _case(m, n, cal_sum=True, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     x = (
         torch.randn(m, n, device=flaggems_sglang.device, generator=g)
         .to(torch.bfloat16)
@@ -97,11 +98,12 @@ def test_per_token_quant_int8_sum(case_idx):
 
     expected = get_reference("per_token_quant_int8_sum")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.per_token_quant_int8_sum import (
-            per_token_quant_int8_sum,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_token_quant_int8_sum = flaggems_sglang.get_op(
+        "per_token_quant_int8_sum"
+    )
+    if per_token_quant_int8_sum is None:
         pytest.skip(
             "quantization/per_token_quant_int8_sum ops module not found"
         )

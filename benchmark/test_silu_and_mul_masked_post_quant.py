@@ -19,19 +19,22 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
 _TOKENS_PADDED = 256
 _GROUP = 128
 # (expert_num, hidden) — all rows live (masked_m == 256).
+# hidden must be >= _GROUP: a smaller hidden yields zero quantization
+# groups, the kernel never launches and the row cannot be timed.
 SHAPES = [(e, 4096) for e in (4, 8, 32)]
-MORE_SHAPES = [(4, 32), (8, 256), (16, 1024)]
+MORE_SHAPES = [(4, 128), (8, 256), (16, 1024)]
 
 
 def _input_fn(shape, cur_dtype, device):
     expert_num, hidden = shape
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
     inp = torch.randn(
         expert_num,
         _TOKENS_PADDED,

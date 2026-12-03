@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -52,7 +53,7 @@ _HEAD_DIM = 128
 
 
 def _case(b, s, heads, seed=0, from_qkv=False):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     if from_qkv:
         qkv = torch.randn(
             b,
@@ -106,9 +107,10 @@ def test_zimage_qk_rmsnorm(case_idx):
 
     expected = get_reference("zimage_qk_rmsnorm")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.zimage_qk_rmsnorm import zimage_qk_rmsnorm
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    zimage_qk_rmsnorm = flaggems_sglang.get_op("zimage_qk_rmsnorm")
+    if zimage_qk_rmsnorm is None:
         pytest.skip("diffusion/zimage_qk_rmsnorm ops module not found")
         return
 

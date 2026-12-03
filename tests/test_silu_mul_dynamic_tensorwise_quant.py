@@ -19,8 +19,15 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 # ---------------------------------------------------------------------------
 # Tolerance helper
@@ -64,8 +71,10 @@ def _check(actual, expected):
     e_out, e_scale = expected
     # The scale is a global absmax reduced with atomic_max: order-independent.
     assert_close(a_scale, e_scale, dtype=torch.float32)
-    a_deq = a_out.to(torch.float32) * a_scale
-    e_deq = e_out.to(torch.float32) * e_scale
+    # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend; dequantize via CPU
+    # to keep the comparison byte-identical.
+    a_deq = widen_fp8(a_out) * a_scale
+    e_deq = widen_fp8(e_out) * e_scale
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (
@@ -74,7 +83,7 @@ def _check(actual, expected):
 
 
 def _case(expected_tokens, live_tokens, inter, dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     inp = torch.randn(
         expected_tokens,
         2 * inter,
@@ -82,13 +91,15 @@ def _case(expected_tokens, live_tokens, inter, dtype=torch.bfloat16, seed=0):
         device=cfg.device,
         generator=g,
     ).to(dtype)
+    # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; allocate int8 and
+    # view as fp8 (bytes are identical to a zeroed fp8 buffer).
     return dict(
         input=inp.contiguous(),
         output=torch.zeros(
             (expected_tokens, inter),
-            dtype=torch.float8_e4m3fn,
+            dtype=torch.int8,
             device=cfg.device,
-        ),
+        ).view(torch.float8_e4m3fn),
         scale=torch.zeros(1, dtype=torch.float32, device=cfg.device),
         num_tokens_tensor=torch.tensor(
             [live_tokens], dtype=torch.int32, device=cfg.device
@@ -106,9 +117,7 @@ _CASE_FACTORIES = [
     lambda: _case(256, 256, 2048),
 ] + [(lambda t: lambda: _case(t, t, 2048))(t) for t in (64, 512, 4096)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

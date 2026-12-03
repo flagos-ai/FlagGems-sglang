@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -47,7 +48,7 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(m, k, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     x = torch.randn(m, k, device=flaggems_sglang.device, generator=g).to(
         torch.bfloat16
     )
@@ -86,11 +87,10 @@ def test_per_tensor_absmax_fp8(case_idx):
 
     expected = get_reference("per_tensor_absmax_fp8")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.per_tensor_absmax_fp8 import (
-            per_tensor_absmax_fp8,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_tensor_absmax_fp8 = flaggems_sglang.get_op("per_tensor_absmax_fp8")
+    if per_tensor_absmax_fp8 is None:
         pytest.skip("quantization/per_tensor_absmax_fp8 ops module not found")
         return
 

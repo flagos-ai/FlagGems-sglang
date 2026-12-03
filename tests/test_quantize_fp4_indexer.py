@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -48,7 +49,7 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(n, dtype=torch.bfloat16, seed=0, scale=1.0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     x = (
         scale
         * torch.randn(
@@ -94,11 +95,10 @@ def test_quantize_fp4_indexer(case_idx):
 
     expected = get_reference("quantize_fp4_indexer")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.quantize_fp4_indexer import (
-            quantize_fp4_indexer,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # Resolve through the package so the Ascend vendor implementation is
+    # picked up; importing flaggems_sglang.ops.* would bypass dispatch.
+    quantize_fp4_indexer = flaggems_sglang.get_op("quantize_fp4_indexer")
+    if quantize_fp4_indexer is None:
         pytest.skip("quantization/quantize_fp4_indexer ops module not found")
         return
 

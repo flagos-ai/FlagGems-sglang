@@ -19,6 +19,8 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -58,7 +60,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _DIM = 576
 _D_V = 512
 
@@ -72,11 +73,16 @@ def _check(actual, expected):
 
 
 def _case(seq, h, topk, num_pages, invalid_frac=0.0, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     fp8 = torch.float8_e4m3fn
 
+    def _to_fp8(t):
+        # aclnnInplaceCopy lacks an fp8e4m3fn kernel on Ascend; narrow_cast
+        # routes that cast through CPU and keeps the bytes intact via uint8.
+        return narrow_cast(t, fp8)
+
     def _q(width):
-        return (
+        return _to_fp8(
             0.5
             * torch.randn(
                 seq,
@@ -86,9 +92,9 @@ def _case(seq, h, topk, num_pages, invalid_frac=0.0, seed=0):
                 device=cfg.device,
                 generator=g,
             )
-        ).to(fp8)
+        )
 
-    kv = (
+    kv = _to_fp8(
         0.5
         * torch.randn(
             num_pages,
@@ -98,7 +104,7 @@ def _case(seq, h, topk, num_pages, invalid_frac=0.0, seed=0):
             device=cfg.device,
             generator=g,
         )
-    ).to(fp8)
+    )
     idx = torch.randint(
         0,
         num_pages,
@@ -135,9 +141,7 @@ _CASE_FACTORIES = [
     for topk in (128, 512, 2048)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

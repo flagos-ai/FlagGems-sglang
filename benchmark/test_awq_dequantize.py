@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -30,6 +31,14 @@ MORE_SHAPES = [(3584, 448, -1), (128, 16, 32), (256, 32, 64)]
 def _input_fn(shape, cur_dtype, device):
     rows, cols = shape
     group_size = 128
+    g = create_generator(device, seed=0)
+    if len(shape) == 3:
+        rows, cols, group_size = shape
+        if group_size <= 0:
+            group_size = rows  # -1 encodes a single group covering all rows
+    else:
+        rows, cols = shape
+        group_size = 128
     g = torch.Generator(device=device).manual_seed(0)
     qweight = torch.randint(
         0,

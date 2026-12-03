@@ -19,6 +19,8 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -30,7 +32,7 @@ MORE_SHAPES = [(16, 8), (512, 16), (64, 8)]
 
 def _input_fn(shape, cur_dtype, device):
     tokens, heads = shape
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
 
     def _t(*dims):
         return (
@@ -40,12 +42,15 @@ def _input_fn(shape, cur_dtype, device):
             )
         ).to(cur_dtype)
 
-    q_fp8_pad = torch.full(
-        (tokens, heads, _N + _ROPE),
-        3.0,
-        dtype=torch.float32,
-        device=device,
-    ).to(torch.float8_e4m3fn)
+    q_fp8_pad = narrow_cast(
+        torch.full(
+            (tokens, heads, _N + _ROPE),
+            3.0,
+            dtype=torch.float32,
+            device=device,
+        ),
+        torch.float8_e4m3fn,
+    )
     yield dict(
         q_fp8_pad=q_fp8_pad,
         q_nope=_t(tokens, heads, _K).contiguous(),

@@ -19,8 +19,14 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 # ---------------------------------------------------------------------------
 # Tolerance helper
@@ -58,7 +64,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _FP8_DTYPE = torch.float8_e4m3fn
 _DIM_NOPE = 512
 _DIM_ROPE = 64
@@ -75,18 +80,18 @@ def _check_factory(dim_nope=512, group_size=128):
             a_r, e_r
         ), "rope passthrough bytes must match exactly"
 
-        a_q = a_nope_u8[..., :dim_nope].view(_FP8_DTYPE)
-        a_s = a_nope_u8[..., dim_nope:].view(torch.float32)
-        e_q = e_nope_u8[..., :dim_nope].view(_FP8_DTYPE)
-        e_s = e_nope_u8[..., dim_nope:].view(torch.float32)
+        # fp8 reads are not implemented on the NPU; move raw bytes to CPU
+        # and decode there (the CPU tensors need no device round trip).
+        a_bytes = a_nope_u8.cpu()
+        e_bytes = e_nope_u8.cpu()
+        a_q = a_bytes[..., :dim_nope].view(_FP8_DTYPE).to(torch.float32)
+        a_s = a_bytes[..., dim_nope:].view(torch.float32)
+        e_q = e_bytes[..., :dim_nope].view(_FP8_DTYPE).to(torch.float32)
+        e_s = e_bytes[..., dim_nope:].view(torch.float32)
         assert_close(a_s, e_s, dtype=torch.float32)
 
-        a_deq = a_q.to(torch.float32) * a_s.repeat_interleave(
-            group_size, dim=-1
-        )
-        e_deq = e_q.to(torch.float32) * e_s.repeat_interleave(
-            group_size, dim=-1
-        )
+        a_deq = a_q * a_s.repeat_interleave(group_size, dim=-1)
+        e_deq = e_q * e_s.repeat_interleave(group_size, dim=-1)
         atol, rtol = 2e-2, 2e-2
         mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
         assert (
@@ -97,7 +102,7 @@ def _check_factory(dim_nope=512, group_size=128):
 
 
 def _case(num_tokens, group_size=128, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     k_nope = (
         2 * torch.randn(num_tokens, _DIM_NOPE, generator=g, device=cfg.device)
     ).to(torch.bfloat16)
@@ -118,9 +123,7 @@ _CASE_FACTORIES = [
     lambda: _case(256),
 ] + [(lambda t: lambda: _case(t))(t) for t in (1, 128, 2048, 8192)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

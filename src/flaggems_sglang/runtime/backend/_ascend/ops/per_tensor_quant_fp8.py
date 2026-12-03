@@ -18,18 +18,16 @@ import torch
 import triton
 import triton.language as tl
 
-# Unified kernel: encode live-set caps the strip at 4096 (the BiSheng pipeline
-# enforces a ~192 KB unified-buffer budget per program; STRIP=8192 overflows).
-_STRIP = 4096
+# Unified kernel: encode live-set caps the strip at 8192 (the BiSheng pipeline
+# enforces a ~192 KB unified-buffer budget per program; STRIP=16384 overflows).
+_STRIP = 8192
 
-# Unified-kernel program counts per tier (measured on Ascend 910):
-# <= 16384: 4 programs; <= 256K: 16; <= 512K: 32; above: two-pass pipeline.
-_U1: int = 16384
-_U2: int = 256 * 1024
-_U3: int = 512 * 1024
-_P1: int = 4
-_P2: int = 16
-_P3: int = 32
+# Unified-kernel program counts per tier (measured on Ascend 910, mspti):
+# <= 8192: 2; <= 16384: 4; above: two-pass pipeline (absmax + quant kernels).
+_U1: int = 8192
+_U2: int = 16384
+_P1: int = 2
+_P2: int = 4
 
 # Two-pass tiles (measured): absmax B8192 up to 4M, B16384 above (B8192
 # regresses past ~8M); quantize B4096, NCH=1/w4 up to 4M and NCH=4/w8 above.
@@ -201,7 +199,7 @@ def per_tensor_quant_fp8(input, output_q, output_s, is_static):
         return output_q, output_s
 
     if n_elem <= _U2:
-        # Small-mid: ONE launch, 16 programs; 2-4 strip trips per program.
+        # Small-mid: ONE launch, 4 programs; 1-2 strip trips per program.
         nchunk = (n_elem + _P2 * _STRIP - 1) // (_P2 * _STRIP)
         _quant_e4m3_unified_kernel[(_P2,)](
             x,
@@ -215,22 +213,10 @@ def per_tensor_quant_fp8(input, output_q, output_s, is_static):
         )
         return output_q, output_s
 
-    if n_elem <= _U3:
-        # Mid: ONE launch, 32 programs; 1-4 strip trips per program.
-        nchunk = (n_elem + _P3 * _STRIP - 1) // (_P3 * _STRIP)
-        _quant_e4m3_unified_kernel[(_P3,)](
-            x,
-            q_ptr,
-            output_s,
-            n_elem,
-            nchunk,
-            SPLIT=_P3,
-            STRIP=_STRIP,
-            num_warps=4,
-        )
-        return output_q, output_s
-
-    if n_elem <= _Q_NCH_NUMEL:
+    if n_elem <= _TWOPASS_NUMEL:
+        # Mid/large: two-pass (absmax with atomics, then scaled cast).
+        # The single-pass unified kernel needs per-tier program counts and
+        # still loses to this pair beyond ~16K elements (measured).
         if n_elem % (_A_BLOCK_S * 1) == 0:
             _absmax_nomask_kernel[(n_elem // _A_BLOCK_S,)](
                 x,

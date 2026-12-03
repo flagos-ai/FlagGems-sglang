@@ -798,17 +798,17 @@ def _streams_addresses(
         META[15],
     )
     if O_ALIGN and FULL_META[2] % 2 == 0 and (FULL_META[3] % 2 == 0):
-        op = K_OUT.to(tl.uint64).to(tl.pointer_type(tl.uint16))
+        op = K_OUT.to(tl.pointer_type(tl.uint16))
     else:
-        op = K_OUT.to(tl.uint64).to(tl.pointer_type(tl.uint8))
+        op = K_OUT.to(tl.pointer_type(tl.uint8))
     if W_ALIGN and (
         FULL_META[18]
         and FULL_META[0] * FULL_META[4] % 2 == 0
         or FULL_META[4] % 2 == 0
     ):
-        wp = W.to(tl.uint64).to(tl.pointer_type(tl.uint16))
+        wp = W.to(tl.pointer_type(tl.uint16))
     else:
-        wp = W.to(tl.uint64).to(tl.pointer_type(tl.uint8))
+        wp = W.to(tl.pointer_type(tl.uint8))
     if O_ALIGN:
         op = tl.multiple_of(op, 16)
     if W_ALIGN:
@@ -857,13 +857,19 @@ def mla_kv_pack_quantize_fp8(
         128 if math.copysign(1.0, v_scale_inv) < 0 else 0,
     )
     if total:
+        # Pass the fp8 outputs as tensors rather than raw addresses: an
+        # int64 -> pointer cast inside the kernel emits hivm.hir.pointer_cast
+        # plus annotation.mark ops whose MLIR bytecode bishengir-opt cannot
+        # parse on this toolchain. A pointer->pointer bitcast of a tensor
+        # argument compiles fine, and the uint16 variant is picked inside the
+        # kernel the same way as before.
         k_address, v_address = (k_out.data_ptr(), v_out.data_ptr())
         _streams_addresses.run(
             k_nope,
             k_pe,
             v,
-            k_address,
-            v_address,
+            k_out,
+            v_out,
             meta,
             block,
             k_address % 16 == 0,

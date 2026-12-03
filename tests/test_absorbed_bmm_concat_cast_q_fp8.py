@@ -19,8 +19,15 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 # ---------------------------------------------------------------------------
 # Tolerance helper
@@ -42,6 +49,10 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
     )
     tol.update(overrides)
     equal_nan = tol.pop("equal_nan", True)
+    # fp8 upcasts (e.g. .to(torch.float32)) have no aclnn kernel on Ascend:
+    # compare on CPU where the cast is implemented.
+    actual = actual.cpu() if actual.dtype.is_floating_point else actual
+    expected = expected.cpu() if expected.dtype.is_floating_point else expected
     torch.testing.assert_close(
         actual.to(torch.float32) if actual.dtype.is_floating_point else actual,
         (
@@ -69,8 +80,10 @@ def _make_check(tokens, heads):
         # The nope half comes from a GEMM whose fp32 accumulation order
         # differs from an einsum's, so compare values rather than codes and
         # allow the occasional element to land on the adjacent fp8 codeword.
-        a = actual[:tokens, :heads, :512].to(torch.float32)
-        e = expected[:tokens, :heads, :512].to(torch.float32)
+        # fp8 upcasts and strided fp8 ViewCopy have no aclnn kernel on Ascend;
+        # move the whole tensor to CPU first, then slice and upcast.
+        a = actual.cpu()[:tokens, :heads, :512].to(torch.float32)
+        e = expected.cpu()[:tokens, :heads, :512].to(torch.float32)
         atol, rtol = 6e-2, 6e-2
         mismatch = (a - e).abs() > (atol + rtol * e.abs())
         assert (
@@ -87,7 +100,7 @@ def _make_check(tokens, heads):
 
 
 def _case(tokens, heads, k, n, rope, pad_heads=None, pad_tokens=None, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
 
     def _t(*shape):
         return (
@@ -103,12 +116,17 @@ def _case(tokens, heads, k, n, rope, pad_heads=None, pad_tokens=None, seed=0):
     pad_heads = pad_heads or heads
     pad_tokens = pad_tokens or tokens
     # A dirty destination: the kernel must not clear the padding.
-    q_fp8_pad = torch.full(
-        (pad_tokens, pad_heads, n + rope),
-        3.0,
-        dtype=torch.float32,
-        device=cfg.device,
-    ).to(torch.float8_e4m3fn)
+    # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the narrow cast
+    # runs on CPU and the bytes move back intact.
+    q_fp8_pad = narrow_cast(
+        torch.full(
+            (pad_tokens, pad_heads, n + rope),
+            3.0,
+            dtype=torch.float32,
+            device=cfg.device,
+        ),
+        torch.float8_e4m3fn,
+    )
     return dict(
         q_fp8_pad=q_fp8_pad,
         q_nope=_t(tokens, heads, k).contiguous(),
@@ -128,9 +146,7 @@ _CASE_FACTORIES = [
     for t in (16, 128, 1024, 4096)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

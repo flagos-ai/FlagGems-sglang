@@ -19,6 +19,15 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
+
+from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -51,7 +60,7 @@ _GROUP = 128
 
 
 def _case(rows_per_expert, k, seed=0, dtype=torch.bfloat16):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     m_total = sum(rows_per_expert)
     A = torch.randn(
         m_total,
@@ -88,8 +97,10 @@ def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
     assert_close(asc, esc, dtype=torch.float32)
-    a_deq = aq.to(torch.float32)
-    e_deq = eq.to(torch.float32)
+    # fp8->float casts have no NPU kernel on Ascend; the byte detour through
+    # CPU keeps the values exact and produces float32 on device.
+    a_deq = widen_fp8(aq)
+    e_deq = widen_fp8(eq)
     atol, rtol = 2e-2, 2e-2
     mismatch = (a_deq - e_deq).abs() > (atol + rtol * e_deq.abs())
     assert (
@@ -124,11 +135,12 @@ def test_per_token_group_quant_fp8_moe_mn_major(case_idx):
         **kwargs
     )
 
-    try:
-        from flaggems_sglang.ops.per_token_group_quant_fp8_moe_mn_major import (
-            per_token_group_quant_fp8_moe_mn_major,
-        )
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    per_token_group_quant_fp8_moe_mn_major = flaggems_sglang.get_op(
+        "per_token_group_quant_fp8_moe_mn_major"
+    )
+    if per_token_group_quant_fp8_moe_mn_major is None:
         pytest.skip(
             "quantization/per_token_group_quant_fp8_moe_mn_major ops module not found"
         )

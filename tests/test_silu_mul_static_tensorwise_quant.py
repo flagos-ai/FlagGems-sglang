@@ -19,8 +19,15 @@ import torch
 
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 # ---------------------------------------------------------------------------
 # Tolerance helper
@@ -60,29 +67,33 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _check(actual, expected):
-    # e4m3 rounding, compared on the dequantized values.
+    # e4m3 rounding, compared on the dequantized values. fp8 casts are not
+    # implemented in aclnnInplaceCopy on Ascend; dequantize via CPU to keep
+    # the comparison byte-identical.
     torch.testing.assert_close(
-        actual.to(torch.float32),
-        expected.to(torch.float32),
+        widen_fp8(actual),
+        widen_fp8(expected),
         rtol=0.07,
         atol=1e-3,
     )
 
 
 def _case(num_tokens, max_tokens=None, intermediate=2048, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     max_tokens = max_tokens or num_tokens
     x = torch.randn(
         max_tokens, 2 * intermediate, device=cfg.device, generator=g
     ).to(torch.bfloat16)
+    # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; allocate int8 and
+    # view as fp8 (bytes are identical to a zeroed fp8 buffer).
     return dict(
         input=x,
         output=torch.zeros(
             max_tokens,
             intermediate,
-            dtype=torch.float8_e4m3fn,
+            dtype=torch.int8,
             device=cfg.device,
-        ),
+        ).view(torch.float8_e4m3fn),
         scale=torch.tensor([4.0], dtype=torch.float32, device=cfg.device),
         num_tokens_tensor=torch.tensor(
             [num_tokens], dtype=torch.int32, device=cfg.device
@@ -103,9 +114,7 @@ _CASE_FACTORIES = [
     for t in (1, 8, 64, 512, 4096)
 ]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

@@ -19,6 +19,15 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
+
+from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -52,18 +61,20 @@ def _check(actual, expected):
     eq, esc = expected
     torch.testing.assert_close(asc, esc)
     rep = aq.shape[-1] // asc.shape[-1]
-    a_deq = aq.to(torch.float32) * torch.exp2(
-        asc.float() - 127.0
-    ).repeat_interleave(rep, dim=-1)
-    e_deq = eq.to(torch.float32) * torch.exp2(
-        esc.float() - 127.0
-    ).repeat_interleave(rep, dim=-1)
+    # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
+    # fp8 -> fp32 widening must happen on CPU.
+    a_deq = widen_fp8(aq) * torch.exp2(asc.float() - 127.0).repeat_interleave(
+        rep, dim=-1
+    )
+    e_deq = widen_fp8(eq) * torch.exp2(esc.float() - 127.0).repeat_interleave(
+        rep, dim=-1
+    )
     mismatch = (a_deq - e_deq).abs() > (2e-2 + 2e-2 * e_deq.abs())
     assert mismatch.float().mean() < 1e-2, "too many mxfp8 rounding mismatches"
 
 
 def _case(m, k, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     x = torch.randn(m, k, device=flaggems_sglang.device, generator=g).to(
         torch.bfloat16
     )

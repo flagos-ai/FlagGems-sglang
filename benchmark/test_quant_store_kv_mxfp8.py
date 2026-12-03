@@ -19,20 +19,21 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
 _PAGE = 128
 # (t, nkv)
 SHAPES = [(t, nkv) for t in (16, 128, 1024, 4096) for nkv in (1, 2)]
-MORE_SHAPES = [(16, 1, 128), (512, 1, 512)]
+MORE_SHAPES = [(16, 1), (512, 2)]
 
 
 def _input_fn(shape, cur_dtype, device):
     t, nkv = shape
     d = 128
     num_pages = max(2, t // _PAGE + 1)
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
     k = torch.randn(
         t, nkv, d, dtype=torch.float32, device=device, generator=g
     ).to(cur_dtype)
@@ -43,9 +44,11 @@ def _input_fn(shape, cur_dtype, device):
     loc = slots.to(torch.int32)
     sf = d // 32
     k_cache = torch.zeros(
-        (num_pages * _PAGE, nkv, d), dtype=torch.float8_e4m3fn, device=device
+        (num_pages * _PAGE, nkv, d), dtype=torch.int8, device=device
+    ).view(torch.float8_e4m3fn)
+    v_cache = torch.zeros_like(k_cache.view(torch.int8)).view(
+        torch.float8_e4m3fn
     )
-    v_cache = torch.zeros_like(k_cache)
     sfk = torch.zeros(
         (num_pages, nkv, 32, _PAGE // 32, sf), dtype=torch.uint8, device=device
     )
