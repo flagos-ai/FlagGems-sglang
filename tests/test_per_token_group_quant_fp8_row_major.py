@@ -36,7 +36,9 @@ def _check(actual, source):
     # Different reciprocal lowering can change rounding at FP8 midpoints.
     # An off-midpoint mismatch, skipped encoding, or sign flip still fails.
     torch.testing.assert_close(
-        (actual_bytes[changed].to(torch.int16) - expected_bytes[changed]).abs(),
+        (
+            actual_bytes[changed].to(torch.int16) - expected_bytes[changed]
+        ).abs(),
         torch.ones_like(expected_bytes[changed], dtype=torch.int16),
         rtol=0,
         atol=0,
