@@ -1,10 +1,9 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import flaggems_sglang
 import pytest
 import torch
-
-import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 
 pytestmark = [
@@ -68,3 +67,42 @@ def test_eagle_greedy_verify_rejects_noncontiguous_input_before_writes():
         flaggems_sglang.eagle_greedy_verify(*outputs, *inputs)
     for tensor, sentinel in zip(outputs, (-3, -4, -5)):
         assert torch.all(tensor == sentinel)
+
+
+def test_eagle_greedy_verify_graph_replays_changed_slots_and_acceptance():
+    op = flaggems_sglang.get_op("eagle_greedy_verify")
+    assert op is flaggems_sglang.eagle_greedy_verify
+    assert "._mthreads.ops." in op.__module__
+    sentinels, first = _case(5, torch.int32)
+    candidates, slots, children, siblings, target = first
+    second = (
+        candidates + 1024,
+        slots.roll(1, dims=1),
+        children.clone(),
+        siblings.clone(),
+        torch.full_like(target, 2048),
+    )
+    input_buffers = tuple(value.to("musa") for value in first)
+    output_buffers = tuple(value.to("musa") for value in sentinels)
+    op(*output_buffers, *input_buffers)
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        op(*output_buffers, *input_buffers)
+
+    reference = get_reference("eagle_greedy_verify")
+    previous_count = None
+    for inputs in (first, second, first):
+        expected = tuple(value.clone() for value in sentinels)
+        reference(*expected, *inputs)
+        if previous_count is not None:
+            assert not torch.equal(previous_count, expected[-1])
+        previous_count = expected[-1]
+        for buffer, value in zip(input_buffers, inputs):
+            buffer.copy_(value)
+        for buffer, value in zip(output_buffers, sentinels):
+            buffer.copy_(value)
+        graph.replay()
+        for actual, expected_tensor in zip(output_buffers, expected):
+            torch.testing.assert_close(
+                actual.cpu(), expected_tensor, rtol=0, atol=0
+            )
