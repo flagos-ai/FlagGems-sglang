@@ -19,12 +19,19 @@ def _quantize_groups(
         offset = group[:, None] * 128 + channel[None, :]
         valid = group[:, None] < groups
         values = tl.load(input + offset, valid, other=0.0).to(tl.float32)
-        absmax = tl.maximum(tl.max(tl.abs(values), axis=1), 1.0e-10)
-        # Match the MUSA FP8 AOT kernel's FP32 scale and independent reciprocal.
+        is_nan = values != values
+        magnitude = tl.where(is_nan, 0.0, tl.abs(values))
+        absmax = tl.maximum(tl.max(magnitude, axis=1), 1.0e-10)
+        # Match the native kernel's FP32 scale and independent reciprocal.
         scale = absmax * 0.0022321429569274187
         inverse = tl.div_rn(448.0, absmax)
         quantized = tl.clamp(values * inverse[:, None], -448.0, 448.0)
-        tl.store(output + offset, quantized, valid)
+        # The MUSA native extension writes canonical E4M3 NaN for
+        # both NaN inputs and Inf * 0 from an infinite group maximum.
+        exceptional = is_nan | (magnitude == float("inf"))
+        bits = quantized.to(output.dtype.element_ty).to(tl.uint8, bitcast=True)
+        bytes_out = output.to(tl.pointer_type(tl.uint8))
+        tl.store(bytes_out + offset, tl.where(exceptional, 0x7F, bits), valid)
         tl.store(scales + group, scale, group < groups)
         tile += tl.num_programs(0)
 
@@ -32,7 +39,11 @@ def _quantize_groups(
 def per_token_group_quant_fp8_row_major(
     input, *, output_q=None, output_s=None, block_groups=32
 ):
-    """Quantize contiguous BF16 rows to E4M3 with FP32 group-128 scales."""
+    """Quantize contiguous BF16 rows to E4M3 with FP32 group-128 scales.
+
+    The group maximum ignores NaNs. Infinity makes that group's scale
+    infinite. NaN and infinity lanes emit the canonical E4M3 NaN byte.
+    """
     if (
         input.ndim != 2
         or input.dtype != torch.bfloat16

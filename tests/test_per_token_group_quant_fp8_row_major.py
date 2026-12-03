@@ -80,3 +80,29 @@ def test_fp8_row_quant_changed_inputs_graph():
         scale.fill_(-11)
         graph.replay()
         _check((quant, scale), value)
+
+
+def test_fp8_row_quant_nonfinite_graph():
+    x = torch.zeros((4, 128), dtype=torch.bfloat16)
+    x[:, 4] = -2.0
+    x[0, 0] = float("nan")
+    x[1, 1] = float("inf")
+    x[2, 2] = float("-inf")
+    x[3].fill_(float("nan"))
+    device_input = x.to("musa")
+    op = gems.get_op(NAME)
+    q, scale = op(device_input)
+    graph = torch.musa.MUSAGraph()
+    with torch.musa.graph(graph):
+        op(device_input, output_q=q, output_s=scale)
+    for source in (x, x.flip(0).flip(1).contiguous()):
+        device_input.copy_(source)
+        graph.replay()
+        expected_q, expected_s = get_reference(NAME)(source)
+        torch.testing.assert_close(scale.cpu(), expected_s, rtol=0, atol=0)
+        torch.testing.assert_close(
+            q.view(torch.uint8).cpu(),
+            expected_q.view(torch.uint8),
+            rtol=0,
+            atol=0,
+        )
