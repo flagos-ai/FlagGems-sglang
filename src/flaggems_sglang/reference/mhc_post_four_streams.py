@@ -3,6 +3,7 @@
 
 import torch
 
+
 def reference(x, residual, post, comb):
     post = post.reshape(-1, 4, 1)
     residual = residual.float()
