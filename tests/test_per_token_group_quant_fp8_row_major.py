@@ -22,13 +22,34 @@ def _input(rows, width):
     return x
 
 
-def _check(actual, expected):
+def _check(actual, source):
+    expected = get_reference(NAME)(source)
     aq, scale = actual
     eq, expected_scale = expected
-    torch.testing.assert_close(
-        aq.view(torch.uint8).cpu(), eq.view(torch.uint8)
-    )
     torch.testing.assert_close(scale.cpu(), expected_scale, rtol=0, atol=0)
+    actual_bytes = aq.view(torch.uint8).cpu()
+    expected_bytes = eq.view(torch.uint8)
+    changed = actual_bytes != expected_bytes
+    if not changed.any():
+        return
+
+    # Different reciprocal lowering can change rounding at FP8 midpoints.
+    # An off-midpoint mismatch, skipped encoding, or sign flip still fails.
+    torch.testing.assert_close(
+        (actual_bytes[changed].to(torch.int16) - expected_bytes[changed]).abs(),
+        torch.ones_like(expected_bytes[changed], dtype=torch.int16),
+        rtol=0,
+        atol=0,
+    )
+    grouped = source.double().reshape(*expected_scale.shape, 128)
+    bound = grouped.abs().amax(-1, keepdim=True).clamp_min(1e-10)
+    target = ((grouped * 448.0) / bound).reshape_as(source)[changed]
+    observed = actual_bytes.view(torch.float8_e4m3fn).double()[changed]
+    reference = eq.double()[changed]
+    midpoint = (observed + reference) * 0.5
+    torch.testing.assert_close(
+        target, midpoint, rtol=2 * torch.finfo(torch.float32).eps, atol=0
+    )
 
 
 @pytest.mark.parametrize(
@@ -39,7 +60,7 @@ def test_fp8_row_quant(rows, width, groups):
     x = _input(rows, width)
     _check(
         gems.get_op(NAME)(x.to("musa"), block_groups=groups),
-        get_reference(NAME)(x),
+        x,
     )
 
 
@@ -56,4 +77,4 @@ def test_fp8_row_quant_changed_inputs_graph():
         quant.view(torch.uint8).fill_(0x7F)
         scale.fill_(-11)
         graph.replay()
-        _check((quant, scale), get_reference(NAME)(value))
+        _check((quant, scale), value)

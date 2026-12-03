@@ -3,6 +3,7 @@
 
 import torch
 
+
 def reference(x):
     rows, width = x.shape
     grouped = x.float().reshape(rows, width // 128, 128)
