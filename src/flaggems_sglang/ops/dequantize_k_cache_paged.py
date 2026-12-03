@@ -78,7 +78,7 @@ def _grouped(
         rope = (lo | hi << 8).to(tl.uint16)
     tl.store(
         tl.multiple_of(
-        Dest + (row.to(tl.int64) if WIDE_OUTPUT_OFFSETS else row) * 576,
+            Dest + (row.to(tl.int64) if WIDE_OUTPUT_OFFSETS else row) * 576,
             [16],
         )
         + 512
