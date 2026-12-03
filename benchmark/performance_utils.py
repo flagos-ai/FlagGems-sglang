@@ -182,6 +182,7 @@ class Benchmark:
         dtypes=None,
         is_backward=False,
         is_inplace=False,
+        input_reset_factory=None,
         timing_reset_args=None,
         **kwargs,
     ):
@@ -209,6 +210,12 @@ class Benchmark:
         self.torch_op = torch_op
         self.gems_op = None
         self.is_backward = is_backward
+        self.input_reset_factory = input_reset_factory
+        self._active_input_reset = None
+        if input_reset_factory is not None and is_backward:
+            raise ValueError(
+                "Reset-excluded timing supports forward workloads only"
+            )
         self._validate_reference_candidate()
         self.is_inplace = is_inplace
         self.timing_reset_args = timing_reset_args
@@ -454,6 +461,16 @@ class Benchmark:
 
     def get_latency(self, op, *args, **kwargs):
         fn, xs = self._benchmark_callable(op, *args, **kwargs)
+        if getattr(self, "_active_input_reset", None) is not None:
+            if Config.mode != BenchMode.KERNEL or xs is not None:
+                raise ValueError(
+                    "Reset-excluded timing requires forward kernel mode"
+                )
+            from flaggems_sglang.testing.reset_timing import measure_with_reset
+
+            return measure_with_reset(
+                fn, self._active_input_reset, torch_device_fn
+            )
         return self._time_callable(fn, xs)
 
     def _get_latency_with_input_reset(self, op, *args, **kwargs):
@@ -726,6 +743,11 @@ class Benchmark:
         metric = BenchmarkMetrics(case_id=case_id)
         try:
             args, kwargs = self.unpack_to_args_kwargs(input)
+            # One template BEFORE either reference or candidate can mutate it.
+            if getattr(self, "input_reset_factory", None) is not None:
+                self._active_input_reset = self.input_reset_factory(
+                    *args, **kwargs
+                )
             metric.shape_detail = self.record_shapes(*args, **kwargs)
             base_rec, miss_reason = None, None
             get_latency = self.get_latency
@@ -749,11 +771,27 @@ class Benchmark:
                     self.torch_op, *args, **kwargs
                 )
             if "latency" in self.to_bench_metrics:
-                candidate, dispatch, _ = self._candidate_call()
+                candidate, dispatch, is_override = self._candidate_call()
+                registry = Config.override_registry if is_override else None
+                override_key = f"flaggems_sglang.{self.op_name}"
+                before_override = (
+                    registry.call_counts().get(override_key, 0)
+                    if registry
+                    else 0
+                )
                 execution = reference_execution()
                 before = execution.candidate_calls if execution else 0
                 with dispatch:
                     metric.latency = get_latency(candidate, *args, **kwargs)
+                if registry is not None:
+                    after_override = registry.call_counts().get(
+                        override_key, 0
+                    )
+                    if after_override <= before_override:
+                        raise RuntimeError(
+                            "benchmark timer did not invoke the injected candidate"
+                        )
+                    metric.candidate_source = "override"
                 if reference_mode_enabled():
                     if execution.candidate_calls <= before:
                         raise ReferenceContractError(
@@ -792,13 +830,17 @@ class Benchmark:
             metric.error_msg = str(e)
             pytest.fail(str(e))  # raise exception again
         finally:
+            reset = getattr(self, "_active_input_reset", None)
+            self._active_input_reset = None
+            if reset is not None:
+                reset()
             gc.collect()
         return metric
 
     def _external_base_record(self, metric, dtype, baseline_key=None):
         base_rec, miss_reason = lookup_base_record_ex(
             Config.base_data,
-            self.op_name,
+            getattr(self, "baseline_op_name", None) or self.op_name,
             dtype,
             metric.shape_detail,
             baseline_key=baseline_key,
@@ -1022,11 +1064,19 @@ class Benchmark:
             capture_args, capture_kwargs = self.unpack_to_args_kwargs(
                 capture_input
             )
+            reset_factory = getattr(self, "input_reset_factory", None)
+            warmup_reset = (
+                reset_factory(*args, **kwargs) if reset_factory else None
+            )
+            capture_reset = (
+                reset_factory(*capture_args, **capture_kwargs)
+                if reset_factory
+                else None
+            )
+            cache = capture_reset.make_cache() if capture_reset else None
             op, dispatch, _ = self._candidate_call()
-            with dispatch:
-                for _ in range(Config.profile_warmup):
-                    op(*args, **kwargs)
-                torch_device_fn.synchronize()
+
+            def profile_scope():
                 scope = (
                     Config.profile_hook(
                         backend=vendor_name, case_id=case.case_id
@@ -1034,10 +1084,34 @@ class Benchmark:
                     if Config.profile_hook is not None
                     else None
                 )
-                with scope if scope is not None else nullcontext():
-                    for _ in range(Config.profile_iterations):
-                        op(*capture_args, **capture_kwargs)
+                return scope if scope is not None else nullcontext()
+
+            with dispatch:
+                try:
+                    for _ in range(Config.profile_warmup):
+                        if warmup_reset is not None:
+                            warmup_reset.prepare(cache)
+                        op(*args, **kwargs)
                     torch_device_fn.synchronize()
+                    if capture_reset is None:
+                        with profile_scope():
+                            for _ in range(Config.profile_iterations):
+                                op(*capture_args, **capture_kwargs)
+                            torch_device_fn.synchronize()
+                    else:
+                        # A separate range for each invocation keeps reset and
+                        # cache work outside every captured operator range.
+                        for _ in range(Config.profile_iterations):
+                            capture_reset.prepare(cache)
+                            torch_device_fn.synchronize()
+                            with profile_scope():
+                                op(*capture_args, **capture_kwargs)
+                                torch_device_fn.synchronize()
+                finally:
+                    if capture_reset is not None:
+                        capture_reset()
+                    if warmup_reset is not None:
+                        warmup_reset()
             executed.append(case.case_id)
         Config.executed_case_ids.update(executed)
         return executed
@@ -1112,9 +1186,13 @@ class Benchmark:
                 )
                 record["stage"] = "invoke"
                 record["count"] = 1
+                started = time.perf_counter()
                 fn()
                 record["stage"] = "synchronize"
                 torch_device_fn.synchronize()
+                # Readiness records a real, synchronized single invocation.
+                # This is not the warmed benchmark performance denominator.
+                record["latency_ms"] = (time.perf_counter() - started) * 1000
             except pytest.skip.Exception as error:
                 record.update(status="SKIP", reason=str(error))
                 raise

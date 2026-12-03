@@ -1,0 +1,30 @@
+{
+  "api_version": "v6.0",
+  "name": "gemma4_fused_routing",
+  "description": "Select the topk experts per token in descending logit order, preferring the smaller expert ID when logits are equal. Apply softmax to the selected logits and multiply each result by its per_expert_scale. Return FP32 routing weights followed by INT32 expert IDs in selection order.",
+  "parameters": [
+    {
+      "name": "gating_output",
+      "kind": "positional_or_keyword",
+      "required": true
+    },
+    {
+      "name": "per_expert_scale",
+      "kind": "positional_or_keyword",
+      "required": true
+    },
+    {
+      "name": "topk",
+      "kind": "positional_or_keyword",
+      "required": true
+    }
+  ],
+  "outputs": [
+    "weights",
+    "expert_ids"
+  ],
+  "effects": {
+    "mutates": [],
+    "returns_alias_of": {}
+  }
+}
