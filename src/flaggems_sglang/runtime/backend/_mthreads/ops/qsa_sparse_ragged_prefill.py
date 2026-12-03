@@ -48,26 +48,24 @@ def _head_p(
     if RG:
         if tl.load(BAD + base // RG + batch + row_rel // RG) == 0:
             return
-    bound = tl.minimum(tl.cdiv(tl.minimum(WIDTH, row_rel + 1), 16) * 16, WIDTH)
     d = tl.arange(0, 256)
     h = tl.arange(0, BH)
     lane = tl.arange(0, BN)
     query = tl.load(
         Q + row * SQ0 + h[:, None] * SQ1 + d[None, :], h[:, None] < GQ, 0.0
     )
-    query = (query * SCALE * 1.4426950408).to(tl.bfloat16)
     m = tl.full((BH,), -1e20, tl.float32)
     normalizer = tl.full((BH,), 0.0, tl.float32)
     acc = tl.full((256, BH), 0.0, tl.float32)
-    for start in range(0, bound, BN):
+    for start in range(0, WIDTH, BN):
         col = start + lane
-        t = tl.load(INDICES + row * SI + col, col < bound, -1)
+        t = tl.load(INDICES + row * SI + col, col < WIDTH, -1)
         valid = (t >= 0) & (t <= row_rel) & (t < end - base)
         ko = (base + tl.maximum(t, 0)) * SKT
         vo = (base + tl.maximum(t, 0)) * SVT
         key_row = tl.where(valid, K + ko, ZERO)
         keys = tl.load(key_row[:, None] + d[None, :])
-        scores = tl.dot(keys, tl.trans(query))
+        scores = tl.dot(keys, tl.trans(query)) * (SCALE * 1.4426950408889634)
         scores = tl.where(valid[:, None], scores, -1e20)
         mx = tl.maximum(m, tl.max(scores, 0))
         a = tl.exp2(m - mx)
@@ -107,7 +105,7 @@ def _count(
         return
     group = base // RG + batch + rel // RG
     col = 4 * tl.arange(0, B)
-    lim = tl.minimum(W, tl.cdiv(tl.minimum(W, rel + 1), 16) * 16)
+    lim = W
     ix0 = tl.load(INDICES + row * SI + col, col < lim, -1)
     ix1 = tl.load(INDICES + row * SI + col + 1, col + 1 < lim, -1)
     ix2 = tl.load(INDICES + row * SI + col + 2, col + 2 < lim, -1)
@@ -135,7 +133,7 @@ def _count(
         F + group * NB + tl.maximum(ix0, 0) // 4, bits, mask, sem="relaxed"
     )
     overflow = ((word & bits) != 0) & mask
-    if tl.max((~regular | overflow).to(tl.int32), 0):
+    if tl.max((~regular | overflow).to(tl.int32), 0) | (tl.sum(mask.to(tl.int32), 0) == 0):
         tl.atomic_or(BAD + group, 1, sem="relaxed")
 
 
@@ -376,19 +374,20 @@ def qsa_sparse_ragged_prefill(q, k, v, indices, cu, max_q, scale=0.0625):
             cu,
             out,
             scale,
-            *q.stride()[:2],
-            0,
-            0,
-            indices.stride(0),
-            0,
-            width,
-            1,
-            1,
-            gq,
-            kv,
-            k.stride(1),
-            v.stride(1),
-            0,
+            SQ0=q.stride(0),
+            SQ1=q.stride(1),
+            SKT=k.stride(0),
+            SVT=v.stride(0),
+            SI=indices.stride(0),
+            SO0=out.stride(0),
+            SO1=out.stride(1),
+            WIDTH=width,
+            BN=64,
+            BH=max(16, triton.next_power_of_2(gq)),
+            GQ=gq,
+            KV=kv,
+            KGH=k.stride(1),
+            VGH=v.stride(1),
             num_warps=4,
             num_stages=1,
         )
@@ -460,19 +459,20 @@ def qsa_sparse_ragged_prefill(q, k, v, indices, cu, max_q, scale=0.0625):
         cu,
         out,
         scale,
-        *q.stride()[:2],
-        0,
-        0,
-        indices.stride(0),
-        0,
-        width,
-        1,
-        1,
-        gq,
-        kv,
-        k.stride(1),
-        v.stride(1),
-        0,
+        SQ0=q.stride(0),
+        SQ1=q.stride(1),
+        SKT=k.stride(0),
+        SVT=v.stride(0),
+        SI=indices.stride(0),
+        SO0=out.stride(0),
+        SO1=out.stride(1),
+        WIDTH=width,
+        BN=64,
+        BH=max(16, triton.next_power_of_2(gq)),
+        GQ=gq,
+        KV=kv,
+        KGH=k.stride(1),
+        VGH=v.stride(1),
         BAD=repair,
         RG=rg,
         num_warps=4,

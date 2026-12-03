@@ -48,7 +48,7 @@ def test_qsa_ragged_prefill_and_slot_decode():
     for frame in range(2):
         if frame:
             source[4, :] = -1
-            source[4, :2] = 1
+            source[4, -2:] = 1
         idx.copy_(source)
         out.fill_(float("nan"))
         graph.replay()
