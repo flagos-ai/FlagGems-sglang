@@ -38,18 +38,24 @@ def selector(request):
     if request.param == "registered":
         return registered
     if registered is portable_topk:
-        pytest.skip("the registered entry point is already the portable selector")
+        pytest.skip(
+            "the registered entry point is already the portable selector"
+        )
     return portable_topk
 
 
 @pytest.mark.dsa_kpool_topk
 def test_paged_topk_passes_logical_width(selector, monkeypatch):
     width = 262144
-    scores = torch.empty((1, 2 * width + 128), dtype=torch.float32, device="meta")
+    scores = torch.empty(
+        (1, 2 * width + 128), dtype=torch.float32, device="meta"
+    )
     lengths = torch.empty((1,), dtype=torch.int32, device="meta")
     output = torch.empty((1, 512), dtype=torch.int32, device="meta")
     launch = Mock(return_value=output)
-    monkeypatch.setattr(import_module(selector.__module__), "_dsa_kpool_topk", launch)
+    monkeypatch.setattr(
+        import_module(selector.__module__), "_dsa_kpool_topk", launch
+    )
 
     assert selector(scores, lengths) is None
     launch.assert_not_called()
@@ -71,7 +77,9 @@ def test_wide_kpool_topk_graph(ragged, selector):
     short = torch.tensor([0, 1024, 65535, 512], dtype=torch.int32)
     long = torch.tensor([20480, 65536, 76800, width], dtype=torch.int32)
     first = (
-        torch.tensor([0, 600000, 262145, 420123], dtype=torch.int32) if ragged else None
+        torch.tensor([0, 600000, 262145, 420123], dtype=torch.int32)
+        if ragged
+        else None
     )
     second = (
         torch.tensor([600000, 419430, 222222, 510293], dtype=torch.int32)
@@ -94,9 +102,15 @@ def test_wide_kpool_topk_graph(ragged, selector):
         assert selector(scores_gpu, lengths_gpu) is None
     side = device.Stream()
     side.wait_stream(device.current_stream())
-    graph = torch.musa.MUSAGraph() if cfg.device == "musa" else torch.cuda.CUDAGraph()
+    graph = (
+        torch.musa.MUSAGraph()
+        if cfg.device == "musa"
+        else torch.cuda.CUDAGraph()
+    )
     with device.stream(side):
-        torch.testing.assert_close(select().cpu(), _reference(scores, short, first))
+        torch.testing.assert_close(
+            select().cpu(), _reference(scores, short, first)
+        )
         with device.graph(graph, stream=side, capture_error_mode="relaxed"):
             output = select()
         for values, lengths, starts in (
@@ -183,12 +197,15 @@ def test_public_kpool_transform_matches_group_and_tail_contract(mapping):
         **kwargs,
     )
     expected = torch.full((3, 2051), -1, dtype=torch.int32)
-    for row, (start, length, sequence) in enumerate(zip(starts, lengths, sequences)):
+    for row, (start, length, sequence) in enumerate(
+        zip(starts, lengths, sequences)
+    ):
         if length <= 512:
             groups = list(range(int(length)))
         else:
             groups = sorted(
-                range(int(length)), key=lambda i: (-score[row, start + i].item(), i)
+                range(int(length)),
+                key=lambda i: (-score[row, start + i].item(), i),
             )[:512]
         tokens = [group * 4 + i for group in groups for i in range(4)]
         tokens += [int(length) * 4 + i for i in range(int(sequence % 4))]
