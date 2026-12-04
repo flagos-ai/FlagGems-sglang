@@ -1381,6 +1381,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: get_last_loc_triton_safe
+    description: |
+      Looks up the last cached token location for each request in a batch.
+      Returns req_to_token[request, prefix_length - 1] for positive prefixes and -1 otherwise.
+      Preserves signed int32 table values and returns the prefix tensor's integer dtype.
+    for:
+      - get_last_loc_triton_safe
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: get_mla_kv_buffer
     description: |
       Gather counterpart of set_mla_kv_buffer.
