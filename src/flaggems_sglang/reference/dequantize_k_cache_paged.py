@@ -27,7 +27,8 @@ def reference(quant_k_cache, page_table_1_flattened, group_size=128):
     # The gather is the only thing on top of dequantize_k_cache_fast; several
     # output rows may map to the same slot under prefix sharing.
     idx = page_table_1_flattened.long()
-    gathered = quant_k_cache[idx]
+    # The cache is a packed byte record, including FP32 scales and BF16 RoPE.
+    gathered = quant_k_cache.view(torch.uint8)[idx].view(quant_k_cache.dtype)
 
     output = torch.empty(
         gathered.shape[0],
