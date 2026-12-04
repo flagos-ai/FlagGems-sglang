@@ -15,6 +15,8 @@
 import pytest
 import torch
 
+from flaggems_sglang.reference.fp8_eager_prefill_moe import _filtered_swiglu
+
 from ._glm53_fp8_moe import (
     EXPERTS,
     FP8,
@@ -122,8 +124,6 @@ def test_fp8_eager_prefill_moe(rows, all_local):
 
 @pytest.mark.fp8_eager_prefill_moe
 def test_filtered_swiglu_reference_materializes_silu_in_bf16():
-    from flaggems_sglang.reference.fp8_eager_prefill_moe import _filtered_swiglu
-
     gate = torch.tensor([0.5, -0.5, 10.0, 12.0, -12.0])
     up = torch.tensor([0.75, -0.75, 10.0, 12.0, -12.0])
     silu_bf16 = torch.nn.functional.silu(gate.clamp(max=10.0)).bfloat16()
