@@ -1,9 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-import flaggems_sglang
 import pytest
 import torch
+
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 
 pytestmark = [
