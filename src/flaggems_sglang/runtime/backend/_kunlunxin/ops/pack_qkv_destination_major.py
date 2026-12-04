@@ -80,7 +80,7 @@ def _pack(Q, K, V, Out, META: tl.constexpr):
     V1: tl.constexpr = META[9]
     BM: tl.constexpr = META[10]
     if R * H * D > 0:
-        BC: tl.constexpr = triton.next_power_of_2(L * D)
+        BC: tl.constexpr = 1 << (L * D - 1).bit_length() if L * D > 0 else 0
         rank = tl.program_id(0) // tl.cdiv(R, BM)
         row = tl.program_id(0) % tl.cdiv(R, BM) * BM + tl.arange(0, BM)
         col = tl.arange(0, BC)

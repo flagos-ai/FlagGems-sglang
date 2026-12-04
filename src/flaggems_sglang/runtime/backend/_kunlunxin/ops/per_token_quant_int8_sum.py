@@ -72,7 +72,7 @@ def _quant(X, Q, S, U, META: tl.constexpr):
     N: tl.constexpr = META[0]
     SUM: tl.constexpr = META[1]
     WIDE: tl.constexpr = META[2]
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     row = _wide_index(tl.program_id(0), WIDE)
     c = tl.arange(0, B)
     if N == B:
@@ -122,7 +122,7 @@ def _rows_kernel(X, Q, S, SUM, META: tl.constexpr):
     N: tl.constexpr = META[1]
     R: tl.constexpr = META[2]
     CAL_SUM: tl.constexpr = META[3]
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     WIDE: tl.constexpr = M * N > 2147483647
     rows = _wide_index(tl.program_id(0), WIDE) * R + tl.arange(0, R)
     cols = tl.arange(0, B)

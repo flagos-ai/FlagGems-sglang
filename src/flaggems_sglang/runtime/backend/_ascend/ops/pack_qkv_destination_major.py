@@ -32,7 +32,7 @@ def _base_fast(Q, K, V, Out, META: tl.constexpr):
     V1: tl.constexpr = META[9]
     BM: tl.constexpr = META[10]
     if R * H * D > 0:
-        BC: tl.constexpr = triton.next_power_of_2(L * D)
+        BC: tl.constexpr = 1 << (L * D - 1).bit_length() if L * D > 0 else 0
         for tile in range(tl.program_id(0), H // L * tl.cdiv(R, BM), META[12]):
             rank = tile // tl.cdiv(R, BM)
             row = tile % tl.cdiv(R, BM) * BM + tl.arange(0, BM)
@@ -88,8 +88,8 @@ def _base_pack(Q, K, V, Out, META: tl.constexpr):
     VS1: tl.constexpr = META[9]
     B: tl.constexpr = META[10]
     D: tl.constexpr = D0
-    BD: tl.constexpr = triton.next_power_of_2(D)
-    BL: tl.constexpr = triton.next_power_of_2(L)
+    BD: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
+    BL: tl.constexpr = 1 << (L - 1).bit_length() if L > 0 else 0
     if R * H * D > 0:
         rank = tl.program_id(0) // tl.cdiv(R, B)
         row = tl.program_id(0) % tl.cdiv(R, B) * B + tl.arange(0, B)
@@ -144,8 +144,8 @@ def _base_pack_large(Q, K, V, Out, META: tl.constexpr):
     VS1: tl.constexpr = META[9]
     B: tl.constexpr = META[10]
     D: tl.constexpr = D0
-    BD: tl.constexpr = triton.next_power_of_2(D)
-    BL: tl.constexpr = triton.next_power_of_2(L)
+    BD: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
+    BL: tl.constexpr = 1 << (L - 1).bit_length() if L > 0 else 0
     if R * H * D > 0:
         for tile in range(
             tl.program_id(0).to(tl.int64),
@@ -206,7 +206,7 @@ def _slice_chunks(Q, K, V, Out, META: tl.constexpr):
     D: tl.constexpr = META[2]
     L: tl.constexpr = META[3]
     BM: tl.constexpr = META[10]
-    BC: tl.constexpr = triton.next_power_of_2(L * D)
+    BC: tl.constexpr = 1 << (L * D - 1).bit_length() if L * D > 0 else 0
     N: tl.constexpr = BM * BC
     tl.static_assert(L * D == BC)
     if R * H * D > 0:

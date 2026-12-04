@@ -155,7 +155,7 @@ def _dense(X, Q, S, P: tl.constexpr):
     EPS: tl.constexpr = P[2]
     LO: tl.constexpr = P[3]
     HI: tl.constexpr = P[4]
-    BG: tl.constexpr = triton.next_power_of_2(G)
+    BG: tl.constexpr = 1 << (G - 1).bit_length() if G > 0 else 0
     BR: tl.constexpr = P[1] & 255
     r = tl.program_id(0) * BR + tl.arange(0, BR)
     c = tl.arange(0, BG)
@@ -290,7 +290,7 @@ def _g_dense(X, Q, S, P: gl.constexpr):
     EPS: gl.constexpr = P[2]
     LO: gl.constexpr = P[3]
     HI: gl.constexpr = P[4]
-    BG: gl.constexpr = triton.next_power_of_2(G)
+    BG: gl.constexpr = 1 << (G - 1).bit_length() if G > 0 else 0
     BR: gl.constexpr = P[1] & 255
     vector: gl.constexpr = 8 if R * G < 16777216 else 16
     layout: gl.constexpr = gl.BlockedLayout(

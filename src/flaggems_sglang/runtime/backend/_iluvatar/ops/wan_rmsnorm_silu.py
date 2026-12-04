@@ -405,6 +405,7 @@ def wan_rmsnorm_silu(x, gamma, bias, rms_scale, eps):
 
 @triton.jit
 def _tile10_short953_0(X, G, Out, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -413,14 +414,15 @@ def _tile10_short953_0(X, G, Out, Q: tl.constexpr):
         Q[3],
         Q[4],
         False,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile10(X, G, G, Out, P)
 
 
 @triton.jit
 def _tile10_short953_1(X, G, B, Out, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -429,14 +431,15 @@ def _tile10_short953_1(X, G, B, Out, Q: tl.constexpr):
         Q[4],
         Q[5],
         True,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile10(X, G, B, Out, P)
 
 
 @triton.jit
 def _tile_inplace10_short953_0(X, G, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -445,14 +448,15 @@ def _tile_inplace10_short953_0(X, G, Q: tl.constexpr):
         Q[3],
         Q[4],
         False,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile_inplace10(X, G, G, P)
 
 
 @triton.jit
 def _tile_inplace10_short953_1(X, G, B, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -461,14 +465,15 @@ def _tile_inplace10_short953_1(X, G, B, Q: tl.constexpr):
         Q[4],
         Q[5],
         True,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile_inplace10(X, G, B, P)
 
 
 @triton.jit
 def _tile11_short953_0(X, G, Out, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -477,14 +482,15 @@ def _tile11_short953_0(X, G, Out, Q: tl.constexpr):
         Q[3],
         Q[4],
         False,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile11(X, G, G, Out, P)
 
 
 @triton.jit
 def _tile11_short953_1(X, G, B, Out, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -493,14 +499,15 @@ def _tile11_short953_1(X, G, B, Out, Q: tl.constexpr):
         Q[4],
         Q[5],
         True,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile11(X, G, B, Out, P)
 
 
 @triton.jit
 def _tile_inplace11_short953_0(X, G, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -509,14 +516,15 @@ def _tile_inplace11_short953_0(X, G, Q: tl.constexpr):
         Q[3],
         Q[4],
         False,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile_inplace11(X, G, G, P)
 
 
 @triton.jit
 def _tile_inplace11_short953_1(X, G, B, Q: tl.constexpr):
+    BLK: tl.constexpr = 1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0
     P: tl.constexpr = (
         Q[0],
         Q[1],
@@ -525,8 +533,8 @@ def _tile_inplace11_short953_1(X, G, B, Q: tl.constexpr):
         Q[4],
         Q[5],
         True,
-        triton.next_power_of_2(Q[1]),
-        1 if triton.next_power_of_2(Q[1]) >= 512 else 4 if Q[0] >= 4096 else 2,
+        BLK,
+        1 if BLK >= 512 else 4 if Q[0] >= 4096 else 2,
     )
     _tile_inplace11(X, G, B, P)
 

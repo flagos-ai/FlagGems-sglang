@@ -60,7 +60,7 @@ def _quant(X, Q, S, U, META: tl.constexpr):
     M: tl.constexpr = META[0]
     N: tl.constexpr = META[1]
     SUM: tl.constexpr = META[2]
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     WIDE: tl.constexpr = M * N > 2147483647
     c = tl.arange(0, B)
     for row in range(
@@ -135,7 +135,7 @@ def _quant_half(X, Q, S, U, META: tl.constexpr):
     M: tl.constexpr = META[0]
     N: tl.constexpr = META[1]
     SUM: tl.constexpr = META[2]
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     WIDE: tl.constexpr = M * N > 2147483647
     c = tl.arange(0, B)
     for row in range(

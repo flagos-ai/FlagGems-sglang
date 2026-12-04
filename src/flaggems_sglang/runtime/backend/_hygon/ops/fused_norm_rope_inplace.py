@@ -110,8 +110,12 @@ def _segmented(X, W, F, P, Out, META: tl.constexpr):
         SF0: tl.constexpr = R
         SF1: tl.constexpr = 2
         SP: tl.constexpr = 1 if HP else 0
-        BS: tl.constexpr = triton.next_power_of_2(max(1, D - R))
-        BT: tl.constexpr = triton.next_power_of_2(max(2, R))
+        BS: tl.constexpr = (
+            1 << (max(1, D - R) - 1).bit_length() if max(1, D - R) > 0 else 0
+        )
+        BT: tl.constexpr = (
+            1 << (max(2, R) - 1).bit_length() if max(2, R) > 0 else 0
+        )
         BR: tl.constexpr = 4 if M < 512 else 16
     else:
         M: tl.constexpr = META[0]
@@ -236,8 +240,12 @@ def _segmented_once(X, W, F, P, Out, META: tl.constexpr):
         SF0: tl.constexpr = R
         SF1: tl.constexpr = 2
         SP: tl.constexpr = 1 if HP else 0
-        BS: tl.constexpr = triton.next_power_of_2(max(1, D - R))
-        BT: tl.constexpr = triton.next_power_of_2(max(2, R))
+        BS: tl.constexpr = (
+            1 << (max(1, D - R) - 1).bit_length() if max(1, D - R) > 0 else 0
+        )
+        BT: tl.constexpr = (
+            1 << (max(2, R) - 1).bit_length() if max(2, R) > 0 else 0
+        )
         BR: tl.constexpr = 4 if M < 512 else 16
     else:
         M: tl.constexpr = META[0]

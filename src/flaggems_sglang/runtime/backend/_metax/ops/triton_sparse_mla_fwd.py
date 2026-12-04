@@ -75,7 +75,7 @@ def _packboth(
 ):
     pid = tl.program_id(0)
     r = tl.arange(0, B)
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     nq = triton.cdiv(S * H, B)
     if pid < nq:
         row = pid * B + r
@@ -92,7 +92,9 @@ def _packboth(
             (row[:, None] < S * H) & (d[None, :] < V),
         )
         if D > V:
-            tail = tl.arange(0, triton.next_power_of_2(D - V))
+            tail = tl.arange(
+                0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0)
+            )
             q = tl.load(
                 R + s[:, None] * R0 + h[:, None] * R1 + tail[None, :] * R2,
                 (row[:, None] < S * H) & (tail[None, :] < D - V),
@@ -122,7 +124,9 @@ def _packboth(
             (row[:, None] < N) & (d[None, :] < V),
         )
         if D > V:
-            tail = tl.arange(0, triton.next_power_of_2(D - V))
+            tail = tl.arange(
+                0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0)
+            )
             k = tl.load(
                 K + page[:, None] * K0 + (V + tail[None, :]) * K2,
                 valid[:, None] & (tail[None, :] < D - V),

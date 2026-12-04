@@ -759,9 +759,13 @@ def _streams_addresses(
         STRIDES[5],
     )
     PE_BASE: tl.constexpr = META[3] if META[3] > 1 else 1
-    PE_POWER: tl.constexpr = triton.next_power_of_2(PE_BASE)
+    PE_POWER: tl.constexpr = (
+        1 << (PE_BASE - 1).bit_length() if PE_BASE > 0 else 0
+    )
     PE_BLOCK: tl.constexpr = PE_POWER if PE_POWER < BLOCK else BLOCK
-    HEAD_POWER: tl.constexpr = triton.next_power_of_2(META[1])
+    HEAD_POWER: tl.constexpr = (
+        1 << (META[1] - 1).bit_length() if META[1] > 0 else 0
+    )
     HEAD_LIMIT: tl.constexpr = BLOCK // PE_BLOCK
     PE_HEADS: tl.constexpr = (
         HEAD_POWER if HEAD_POWER < HEAD_LIMIT else HEAD_LIMIT

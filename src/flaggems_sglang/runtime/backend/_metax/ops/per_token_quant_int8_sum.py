@@ -65,7 +65,7 @@ def _quant(X, Q, S, U, META: tl.constexpr):
     N: tl.constexpr = META[0]
     WIDE: tl.constexpr = META[1]
     SUM: tl.constexpr = U is not None
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     row = _wide_index(tl.program_id(0), WIDE)
     c = tl.arange(0, B)
     x = tl.load(X + row * N + c, c < N, 0).to(tl.float32)
@@ -146,7 +146,7 @@ def _quant_statefinite391(X, Q, S, U, META: tl.constexpr):
     N: tl.constexpr = META[0]
     WIDE: tl.constexpr = META[1]
     SUM: tl.constexpr = U is not None
-    B: tl.constexpr = triton.next_power_of_2(N)
+    B: tl.constexpr = 1 << (N - 1).bit_length() if N > 0 else 0
     row = _wide_index(tl.program_id(0), WIDE)
     c = tl.arange(0, B)
     x = tl.load(X + row * N + c, c < N, 0).to(tl.float32)

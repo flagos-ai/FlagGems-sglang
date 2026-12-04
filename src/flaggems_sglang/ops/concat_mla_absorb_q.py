@@ -123,8 +123,12 @@ def _concat_mla_absorb_q_strided_kernel(
     tok = rows // H
     head = rows % H
 
-    a_cols = tl.arange(0, triton.next_power_of_2(A_LAST))
-    b_cols = tl.arange(0, triton.next_power_of_2(B_LAST))
+    a_cols = tl.arange(
+        0, (1 << (A_LAST - 1).bit_length() if A_LAST > 0 else 0)
+    )
+    b_cols = tl.arange(
+        0, (1 << (B_LAST - 1).bit_length() if B_LAST > 0 else 0)
+    )
     a_mask = a_cols < A_LAST
     b_mask = b_cols < B_LAST
 

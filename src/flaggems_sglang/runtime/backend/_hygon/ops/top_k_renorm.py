@@ -552,7 +552,7 @@ def _selectscatter(
         )
     else:
         a = tl.arange(0, W)
-        meta349 = tl.arange(0, triton.next_power_of_2(T))
+        meta349 = tl.arange(0, (1 << (T - 1).bit_length() if T > 0 else 0))
         counts349 = tl.load(C + row * T + meta349, meta349 < T, 0)
         counts = tl.gather(counts349, a // CAP, 0)
         encoded349 = tl.sum(

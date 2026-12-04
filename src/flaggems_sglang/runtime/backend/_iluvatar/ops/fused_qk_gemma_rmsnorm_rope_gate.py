@@ -339,7 +339,9 @@ def token_heads(
     ).to(tl.float32)
     squares = tl.sum(x1 * x1 + x2 * x2, 1)
     if RD < D:
-        tail = RD + tl.arange(0, triton.next_power_of_2(D - RD))
+        tail = RD + tl.arange(
+            0, (1 << (D - RD - 1).bit_length() if D - RD > 0 else 0)
+        )
         tm = (h[:, None] < H) & (tail[None, :] < D)
         xt = tl.load(
             X + base[:, None] + tail[None, :] * XS1,

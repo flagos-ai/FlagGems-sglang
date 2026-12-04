@@ -531,7 +531,7 @@ def _lookup_owner(
     STEPS: tl.constexpr,
 ):
     if E <= 128:
-        experts = tl.arange(0, triton.next_power_of_2(E))
+        experts = tl.arange(0, (1 << (E - 1).bit_length() if E > 0 else 0))
         offsets = tl.load(OFF + experts * OS, experts < E, 0)
         counts = tl.load(PS + experts * PS0, experts < E, 0)
         member = (experts < E) & (row >= offsets) & (row < offsets + counts)

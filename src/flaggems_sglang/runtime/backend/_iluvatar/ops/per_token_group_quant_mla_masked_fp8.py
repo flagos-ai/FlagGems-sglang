@@ -60,7 +60,7 @@ def _quantize_original(X, Q, S, MASKED, EPS, META: tl.constexpr):
         STRIDE_M: tl.constexpr = META[4]
         STRIDE_K: tl.constexpr = META[5]
     ROWS: tl.constexpr = min(8, (M * (K // GROUP)) & -(M * (K // GROUP)))
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     WIDE: tl.constexpr = META[6]
     GROUPS: tl.constexpr = K // GROUP
@@ -141,7 +141,7 @@ def _quantize_halves(X, Q, S, MASKED, EPS, META: tl.constexpr):
         STRIDE_M: tl.constexpr = META[4]
         STRIDE_K: tl.constexpr = META[5]
     ROWS: tl.constexpr = min(8, (M * (K // GROUP)) & -(M * (K // GROUP)))
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     WIDE: tl.constexpr = META[6]
     WIDTH: tl.constexpr = BLOCK // 2
@@ -227,7 +227,7 @@ def _quantize(X, Q, S, MASKED, EPS, META: tl.constexpr):
     ROWS: tl.constexpr = min(
         8, (META[0] * (META[1] // META[2])) & -(META[0] * (META[1] // META[2]))
     )
-    BLOCK: tl.constexpr = triton.next_power_of_2(META[2])
+    BLOCK: tl.constexpr = 1 << (META[2] - 1).bit_length() if META[2] > 0 else 0
     STRIDE_K: tl.constexpr = 1 if META[3] is None else META[5]
     if (
         STRIDE_K == 1
@@ -340,7 +340,7 @@ def _quantize_original_tile(
         STRIDE_M: tl.constexpr = META[4]
         STRIDE_K: tl.constexpr = META[5]
     ROWS: tl.constexpr = min(8, M * (K // GROUP) & -(M * (K // GROUP)))
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     WIDE: tl.constexpr = META[6]
     GROUPS: tl.constexpr = K // GROUP
@@ -426,7 +426,7 @@ def _quantize_halves_tile(
         STRIDE_M: tl.constexpr = META[4]
         STRIDE_K: tl.constexpr = META[5]
     ROWS: tl.constexpr = min(8, M * (K // GROUP) & -(M * (K // GROUP)))
-    BLOCK: tl.constexpr = triton.next_power_of_2(GROUP)
+    BLOCK: tl.constexpr = 1 << (GROUP - 1).bit_length() if GROUP > 0 else 0
     EXACT_SCALE: tl.constexpr = False
     WIDE: tl.constexpr = META[6]
     WIDTH: tl.constexpr = BLOCK // 2
@@ -510,7 +510,7 @@ def _quantize_tile(X, Q, S, MASKED, EPS, META: tl.constexpr, pid, batch):
     ROWS: tl.constexpr = min(
         8, META[0] * (META[1] // META[2]) & -(META[0] * (META[1] // META[2]))
     )
-    BLOCK: tl.constexpr = triton.next_power_of_2(META[2])
+    BLOCK: tl.constexpr = 1 << (META[2] - 1).bit_length() if META[2] > 0 else 0
     STRIDE_K: tl.constexpr = 1 if META[3] is None else META[5]
     if (
         STRIDE_K == 1

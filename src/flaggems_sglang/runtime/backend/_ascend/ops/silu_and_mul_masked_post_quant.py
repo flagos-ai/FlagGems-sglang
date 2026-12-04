@@ -121,7 +121,9 @@ def _silu_and_mul_masked_post_quant_kernel(
         and METADATA[8] // METADATA[2] * tl.cdiv(METADATA[2], METADATA[9])
         >= 4096
     ):
-        indices = tl.arange(0, triton.next_power_of_2(NUM_EXPERTS))
+        indices = tl.arange(
+            0, (1 << (NUM_EXPERTS - 1).bit_length() if NUM_EXPERTS > 0 else 0)
+        )
         counts = tl.load(
             masked_m_ptr + indices * METADATA[6],
             indices < NUM_EXPERTS,

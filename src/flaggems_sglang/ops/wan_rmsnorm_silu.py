@@ -580,7 +580,7 @@ def _voxel876_inplace(X, G, Q: tl.constexpr):
         Q[3],
         Q[4],
         False,
-        triton.next_power_of_2(Q[1]),
+        (1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0),
         4 if Q[1] == 128 and Q[0] >= 16384 else 1,
         Q[5],
     )
@@ -598,7 +598,7 @@ def _voxel876_output(X, G, Out, Q: tl.constexpr):
         Q[3],
         Q[4],
         False,
-        triton.next_power_of_2(Q[1]),
+        (1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0),
         4 if Q[1] == 128 and Q[0] >= 16384 else 1,
         Q[5],
     )
@@ -708,7 +708,7 @@ def _bias951_ip(X, G, B, Q: tl.constexpr):
         Q[4],
         Q[5],
         True,
-        triton.next_power_of_2(Q[1]),
+        (1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0),
         4 if Q[1] == 128 and Q[0] >= 16384 else 1,
         True,
     )
@@ -726,7 +726,7 @@ def _bias951_out(X, G, B, Out, Q: tl.constexpr):
         Q[4],
         Q[5],
         True,
-        triton.next_power_of_2(Q[1]),
+        (1 << (Q[1] - 1).bit_length() if Q[1] > 0 else 0),
         4 if Q[1] == 128 and Q[0] >= 16384 else 1,
         True,
     )

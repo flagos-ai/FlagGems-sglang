@@ -28,7 +28,7 @@ def _pad_copy(X, P, META: tl.constexpr):
     X0: tl.constexpr = META[6]
     X1: tl.constexpr = META[7]
     X2: tl.constexpr = META[8]
-    BC: tl.constexpr = triton.next_power_of_2(PC)
+    BC: tl.constexpr = 1 << (PC - 1).bit_length() if PC > 0 else 0
     WIDE: tl.constexpr = (
         (A - 1) * X0 + (B - 1) * X1 + (C - 1) * X2 > 2147483647
         or max(X0, X1, X2) > 2147483647
