@@ -105,3 +105,31 @@ def test_dequantize_dsa_fa3_kv_graph_replay():
         )
         torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)
         torch.testing.assert_close(dense.cpu(), expected_dense, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("width", [256, 512])
+def test_graph_padding_does_not_read_physical_slot_zero(width):
+    device = flaggems_sglang.device
+    backend = torch.get_device_module(device)
+    cache = _packed_cache(3, width)
+    scales = cache.view(torch.uint8)[..., width:].view(torch.float32)
+    scales[0].fill_(float("nan"))
+    ids = torch.tensor([-1, 1, 3], dtype=torch.int32)
+    packed, slots = cache.to(device), ids.to(device)
+    out = torch.empty((3, 1, width), dtype=torch.bfloat16, device=device)
+    op = _kernel()
+    legacy = op(packed, slots).cpu()
+    assert torch.isnan(legacy[0]).all()
+
+    op(packed, slots, output=out, zero_invalid_slots=True)
+    graph = backend.MUSAGraph()
+    with backend.graph(graph):
+        op(packed, slots, output=out, zero_invalid_slots=True)
+
+    reference = get_reference("dequantize_dsa_fa3_kv")
+    for replay_ids in (ids, torch.tensor([2, -1, 1], dtype=torch.int32)):
+        slots.copy_(replay_ids)
+        graph.replay()
+        expected = reference(cache, replay_ids)
+        expected[replay_ids < 0] = 0
+        torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)

@@ -23,13 +23,18 @@ def _dequantize(
     rows_per_program: tl.constexpr,
     write_dense: tl.constexpr,
     use_active_count: tl.constexpr,
+    zero_invalid_slots: tl.constexpr,
 ):
     row = tl.program_id(0) * rows_per_program + tl.arange(0, rows_per_program)
     col = tl.arange(0, width)
     active = tl.load(active_count) if use_active_count else count
     live = (row < count) & (row < active)
-    slot = tl.maximum(tl.load(indices + row, live, other=0).to(tl.int64), 0)
-    valid = live & (slot < capacity)
+    slot = tl.load(indices + row, live, other=-1).to(tl.int64)
+    if zero_invalid_slots:
+        valid = live & (slot >= 0) & (slot < capacity)
+    else:
+        slot = tl.maximum(slot, 0)
+        valid = live & (slot < capacity)
     value = tl.load(
         values + slot[:, None] * packed_width + col[None, :],
         valid[:, None],
@@ -56,12 +61,15 @@ def dequantize_dsa_fa3_kv(
     output: torch.Tensor | None = None,
     dense_page_table: torch.Tensor | None = None,
     active_count: torch.Tensor | None = None,
+    zero_invalid_slots: bool = False,
 ) -> torch.Tensor:
     """Gather packed NoPE FP8 rows and optionally emit dense page indices.
 
     Cache rows contain 256 or 512 E4M3 values followed by one FP32 scale per
-    128 values. Negative indices select reserved slot zero. Nonnegative
-    indices beyond the cache are read as zero. Optional outputs are owned by
+    128 values. Negative indices select reserved slot zero unless
+    zero_invalid_slots is set, in which case they are read as zero without
+    accessing the cache. Out-of-range positive indices are always read as
+    zero. Optional outputs are owned by
     the caller and have fixed shape for graph capture. When active_count is
     supplied, only the valid prefix of the slot plan is written.
     """
@@ -123,6 +131,7 @@ def dequantize_dsa_fa3_kv(
                 4,
                 dense_page_table is not None,
                 active_count is not None,
+                zero_invalid_slots,
                 num_warps=4,
                 num_stages=1,
                 enable_fp_fusion=False,
