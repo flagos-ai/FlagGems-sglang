@@ -3107,3 +3107,39 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: qsa_paged_decode_indexer
+    description: Score compressed paged keys, select ordered groups, and expand them to token positions on MP31.
+    for:
+      - qsa_paged_decode_indexer
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - experimental: '1.0'
+  - id: qsa_sparse_ragged_prefill
+    description: Sparse BF16 attention over sequences packed with cumulative offsets and per-row local selections.
+    for:
+      - qsa_sparse_ragged_prefill
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - experimental: '1.0'
+  - id: qsa_sparse_slot_decode
+    description: Sparse BF16 attention using physical token slots, live counts and an optional BF16 logit boundary.
+    for:
+      - qsa_sparse_slot_decode
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - experimental: '1.0'
