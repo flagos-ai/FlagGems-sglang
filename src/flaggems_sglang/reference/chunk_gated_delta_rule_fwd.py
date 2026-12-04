@@ -31,7 +31,10 @@ before the ``scale`` multiply. Returns ``(output, final_state)`` where
 ``final_state`` is ``None`` unless ``output_final_state`` is set.
 
 This reference covers the single-sequence (``cu_seqlens is None``) path used by
-the correctness and benchmark shapes.
+the correctness and benchmark shapes. The (batch, head) axes are vectorized so
+the sequential loop runs ``T`` steps instead of ``B * H * T``; this matters
+because the benchmark times this reference as the baseline for shapes with
+``T = 4096`` and 16 heads.
 """
 
 import torch
@@ -63,26 +66,38 @@ def reference(
         qf = qf / qf.pow(2).sum(-1, keepdim=True).add(1e-6).sqrt()
         kf = kf / kf.pow(2).sum(-1, keepdim=True).add(1e-6).sqrt()
 
-    out = torch.zeros(B, T, H, V, device=q.device, dtype=torch.float32)
+    # Batch the (b, h) axes into one tensor so every step is a single
+    # vectorized op instead of B * H separate launches. This is purely a
+    # scheduling change: each (b, h, t) element performs the same fp32
+    # multiply, add and K-reduction in the same order as the per-head loop,
+    # so the result is bit-identical.
+    # S is kept as [B, H, V, K]; initial_state stores [B, H, K, V].
     if initial_state is None:
-        state = torch.zeros(B, H, K, V, device=q.device, dtype=torch.float32)
+        S = torch.zeros(B, H, V, K, device=q.device, dtype=torch.float32)
     else:
-        state = initial_state.clone().float()
+        S = initial_state.float().transpose(-1, -2).contiguous()
 
-    for b in range(B):
-        for h in range(H):
-            # S kept as [V, K] internally; initial_state stores [K, V].
-            S = state[b, h].transpose(0, 1).contiguous()
-            for t in range(T):
-                kt = kf[b, t, h]
-                qt = qf[b, t, h] * scale
-                vt = vf[b, t, h]
-                decay = torch.exp(gf[b, t, h])
-                pred = decay * (S * kt[None, :]).sum(-1)
-                vcorr = (vt - pred) * bf[b, t, h]
-                S = S * decay + vcorr[:, None] * kt[None, :]
-                out[b, t, h] = (S * qt[None, :]).sum(-1)
-            state[b, h] = S.transpose(0, 1).contiguous()
+    # Time-major views expose each step's [B, H, *] slice without a per-step
+    # copy of the whole tensor.
+    kT = kf.transpose(1, 2)  # [B, H, T, K]
+    qT = qf.transpose(1, 2) * scale  # [B, H, T, K]
+    vT = vf.transpose(1, 2)  # [B, H, T, V]
+    gT = gf.transpose(1, 2)  # [B, H, T]
+    bT = bf.transpose(1, 2)  # [B, H, T]
+    out = torch.empty(B, H, T, V, device=q.device, dtype=torch.float32)
 
+    for t in range(T):
+        kt = kT[:, :, t]  # [B, H, K]
+        qt = qT[:, :, t]  # [B, H, K]
+        vt = vT[:, :, t]  # [B, H, V]
+        decay = torch.exp(gT[:, :, t])  # [B, H]
+        pred = decay.unsqueeze(-1) * (S * kt.unsqueeze(-2)).sum(-1)
+        vcorr = (vt - pred) * bT[:, :, t].unsqueeze(-1)
+        S = S * decay.unsqueeze(-1).unsqueeze(-1) + vcorr.unsqueeze(
+            -1
+        ) * kt.unsqueeze(-2)
+        out[:, :, t] = (S * qt.unsqueeze(-2)).sum(-1)
+
+    state = S.transpose(-1, -2).contiguous()
     final_state = state if output_final_state else None
-    return out.to(v.dtype), final_state
+    return out.transpose(1, 2).contiguous().to(v.dtype), final_state
