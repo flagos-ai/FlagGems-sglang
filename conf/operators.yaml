@@ -3107,3 +3107,15 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: mhc_post_four_streams
+    description: |
+      Residual stream mixing with four BF16 outputs and FP32 coefficients.
+    for:
+      - mhc_post_four_streams
+    labels:
+      - sglang
+      - musa
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
