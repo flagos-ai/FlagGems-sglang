@@ -157,7 +157,8 @@ def test_kpool_topk_score_order_and_padding(selector):
 
 
 @pytest.mark.dsa_kpool_topk
-def test_kpool_topk_signed_zero_at_cutoff(selector):
+@pytest.mark.parametrize("ragged", [False, True])
+def test_kpool_topk_signed_zero_at_cutoff(selector, ragged):
     _require_gpu()
     negative = torch.full((512,), -0.0, dtype=torch.float32)
     positive = torch.zeros_like(negative)
@@ -165,8 +166,17 @@ def test_kpool_topk_signed_zero_at_cutoff(selector):
     interleaved = torch.stack((positive, negative), dim=1).flatten()
     scores = torch.stack((grouped, interleaved))
     lengths = torch.full((2,), 1024, dtype=torch.int32)
-    result = selector(scores.to(cfg.device), lengths.to(cfg.device))
-    torch.testing.assert_close(result.cpu(), _reference(scores, lengths))
+    starts = None
+    if ragged:
+        starts = torch.full((2,), 17, dtype=torch.int32)
+        prefix = torch.full((2, 17), float("nan"))
+        scores = torch.cat((prefix, scores), dim=1)
+    result = selector(
+        scores.to(cfg.device),
+        lengths.to(cfg.device),
+        row_starts=None if starts is None else starts.to(cfg.device),
+    )
+    torch.testing.assert_close(result.cpu(), _reference(scores, lengths, starts))
 
 
 @pytest.mark.dsa_kpool_topk

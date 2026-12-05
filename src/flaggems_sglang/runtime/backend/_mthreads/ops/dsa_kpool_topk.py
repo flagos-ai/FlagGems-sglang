@@ -266,23 +266,13 @@ def dsa_kpool_topk(
     """Select window-relative KPool groups using MUSA shared memory."""
     if not _supported(scores, lengths, row_starts, max_group_length):
         return None
-    if row_starts is None:
-        return _dsa_kpool_topk(
-            scores,
-            lengths,
-            parts=8,
-            segment_block=2048,
-            merge_block=2048,
-            warps=8,
-            max_group_length=max_group_length,
-        )
     return _dsa_kpool_topk(
         scores,
         lengths,
-        parts=4,
-        segment_block=1024,
+        parts=8,
+        segment_block=2048,
         merge_block=2048,
-        warps=4,
+        warps=8,
         row_starts=row_starts,
         max_group_length=max_group_length,
     )
