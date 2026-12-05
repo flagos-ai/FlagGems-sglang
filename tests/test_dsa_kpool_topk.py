@@ -9,6 +9,7 @@ import torch
 
 import flaggems_sglang as gems
 from flaggems_sglang.ops.dsa_kpool_topk import dsa_kpool_topk as portable_topk
+from flaggems_sglang.reference import get_reference
 
 from . import conftest as cfg
 
@@ -22,14 +23,7 @@ def _require_gpu():
 
 
 def _reference(scores, lengths, starts=None):
-    output = torch.full((len(lengths), 512), -1, dtype=torch.int32)
-    for row, length in enumerate(lengths.tolist()):
-        start = 0 if starts is None else starts[row].item()
-        winners = scores[row, start : start + length].argsort(
-            descending=True, stable=True
-        )[:512]
-        output[row, : winners.numel()] = winners.int()
-    return output
+    return get_reference("dsa_kpool_topk")(scores, lengths, row_starts=starts)
 
 
 @pytest.fixture(params=["registered", "portable"])

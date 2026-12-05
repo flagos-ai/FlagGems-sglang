@@ -7,24 +7,13 @@ import pytest
 import torch
 
 import flaggems_sglang
+from flaggems_sglang.reference import get_reference
 from flaggems_sglang.runtime import torch_device_fn
 
 from .attri_util import DSA_KPOOL_TOPK_SHAPES
 from .cases import BenchmarkCasePlan
 from .conftest import Config
 from .op_benchmark import OpBenchmark
-
-
-def _torch_topk(scores, lengths, *, row_starts=None, max_group_length=None):
-    if row_starts is not None:
-        columns = torch.arange(max_group_length, device=scores.device)
-        scores = scores.gather(1, row_starts[:, None] + columns)
-        scores = scores.masked_fill(columns >= lengths[:, None], -torch.inf)
-    indices = torch.argsort(scores, dim=-1, descending=True, stable=True)
-    indices = indices[:, :512].to(torch.int32).contiguous()
-    if row_starts is not None:
-        indices.masked_fill_(indices >= lengths[:, None], -1)
-    return indices
 
 
 def _case_fn(shape, _dtype):
@@ -76,7 +65,7 @@ def test_perf_dsa_kpool_topk():
         pytest.skip("requires an available accelerator")
     bench = OpBenchmark(
         op_name="dsa_kpool_topk",
-        torch_op=_torch_topk,
+        torch_op=get_reference("dsa_kpool_topk"),
         case_fn=_case_fn,
         build_inputs_fn=_build_inputs,
         dtypes=[torch.float32],

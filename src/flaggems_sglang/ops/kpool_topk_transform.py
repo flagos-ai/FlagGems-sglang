@@ -10,19 +10,6 @@ __all__ = ["kpool_topk_transform"]
 _SUPPORTED_GROUP_TOPK = (128, 160, 192, 224, 256, 512)
 
 
-def _portable_groups(score, lengths, row_starts, width, count):
-    columns = torch.arange(width, device=score.device)
-    if row_starts is None:
-        values = score[:, :width]
-    else:
-        physical = row_starts.to(torch.int64)[:, None] + columns
-        valid = (physical >= 0) & (physical < score.shape[1])
-        values = torch.gather(score, 1, physical.masked_fill(~valid, 0))
-        values = values.masked_fill(~valid, -float("inf"))
-    values = values.masked_fill(columns >= lengths[:, None], -float("inf"))
-    return values.argsort(dim=-1, descending=True, stable=True)[:, :count]
-
-
 def kpool_topk_transform(
     score,
     lengths,
@@ -42,7 +29,9 @@ def kpool_topk_transform(
     offsets. The caller supplies valid group counts/score windows and valid
     page-table rows/slots. With seq_lens, append the incomplete final group
     after selected history and leave remaining output entries as -1.
-    Short histories retain chronological order, matching SGLang.
+    Short histories retain chronological order, matching SGLang. On an
+    accelerator, score windows that require selection are limited to 262,144
+    groups.
     """
     from flaggems_sglang import get_op
 
@@ -89,17 +78,40 @@ def kpool_topk_transform(
     if width < 0:
         raise ValueError("negative KPool window bound")
 
-    group_topk = topk // kpool
-    selector = get_op("dsa_kpool_topk") if group_topk == 512 else None
-    groups = (
-        selector(score, lengths, row_starts=row_starts, max_group_length=width)
-        if selector is not None and width > group_topk
-        else None
-    )
-    if groups is None and width > group_topk:
-        groups = _portable_groups(
-            score, lengths, row_starts, width, group_topk
+    if score.device.type == "cpu":
+        from flaggems_sglang.reference import get_reference
+
+        return get_reference("kpool_topk_transform")(
+            score,
+            lengths,
+            kpool,
+            topk,
+            page_table=page_table,
+            topk_indices_offset=topk_indices_offset,
+            row_starts=row_starts,
+            seq_lens=seq_lens,
+            page_table_row_index=page_table_row_index,
+            max_group_length=width,
         )
+
+    group_topk = topk // kpool
+    groups = None
+    if width > group_topk:
+        from flaggems_sglang.ops.dsa_kpool_topk import _MAX_GROUPS
+
+        if width > _MAX_GROUPS:
+            raise ValueError("KPool score window exceeds 262,144 groups")
+        # Every selector returns the same stable ordering for its first 512
+        # results. Smaller group quotas only consume that ordered prefix.
+        if score.stride(1) != 1:
+            score = score.contiguous()
+        groups = get_op("dsa_kpool_topk")(
+            score, lengths, row_starts=row_starts, max_group_length=width
+        )
+        if groups is None:
+            raise NotImplementedError(
+                "No KPool selector for this device layout"
+            )
     columns = torch.arange(topk + tail_width, device=score.device)
     group_rank = columns // kpool
     lengths = lengths.to(torch.int64)[:, None]

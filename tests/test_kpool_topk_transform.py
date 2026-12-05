@@ -5,6 +5,7 @@ import pytest
 import torch
 
 import flaggems_sglang as gems
+from flaggems_sglang.reference import get_reference
 
 from . import conftest as cfg
 
@@ -12,29 +13,33 @@ pytestmark = pytest.mark.dsa_kpool_topk
 
 
 def _reference(
-    scores, lengths, starts, seqlens, table=None, row_index=None, offsets=None
+    scores,
+    lengths,
+    starts,
+    seqlens,
+    table=None,
+    row_index=None,
+    offsets=None,
+    cutoff=512,
+    width=520,
 ):
-    out = torch.full((len(lengths), 2051), -1, dtype=torch.int32)
-    for row, length in enumerate(lengths.tolist()):
-        start = 0 if starts is None else int(starts[row])
-        if length <= 512:
-            groups = list(range(length))
-        else:
-            local = scores[row, start : start + length]
-            groups = local.argsort(descending=True, stable=True)[:512].tolist()
-        tokens = [group * 4 + j for group in groups for j in range(4)]
-        tokens.extend(range(length * 4, int(seqlens[row])))
-        if table is not None:
-            index = row if row_index is None else int(row_index[row])
-            tokens = table[index, tokens].tolist()
-        elif offsets is not None:
-            tokens = [x + int(offsets[row]) for x in tokens]
-        out[row, : len(tokens)] = torch.tensor(tokens, dtype=torch.int32)
-    return out
+    return get_reference("kpool_topk_transform")(
+        scores,
+        lengths,
+        4,
+        cutoff * 4,
+        page_table=table,
+        topk_indices_offset=offsets,
+        row_starts=starts,
+        seq_lens=seqlens,
+        page_table_row_index=row_index,
+        max_group_length=width,
+    )
 
 
 @pytest.mark.parametrize("mode", ["raw", "offset", "paged", "indexed_page"])
-def test_kpool_public_transform_changed_graph_inputs(mode):
+@pytest.mark.parametrize("cutoff,width", [(256, 300), (512, 520)])
+def test_kpool_public_transform_changed_graph_inputs(mode, cutoff, width):
     if cfg.device not in ("musa", "cuda"):
         pytest.skip("requires CUDA or MUSA Graph")
     device = torch.get_device_module(cfg.device)
@@ -42,7 +47,7 @@ def test_kpool_public_transform_changed_graph_inputs(mode):
         pytest.skip("requires an available GPU")
     scores = torch.arange(1100).remainder(47).float().repeat(2, 1)
     changed = scores.flip(1).neg()
-    lengths = torch.tensor([4, 519], dtype=torch.int32)
+    lengths = torch.tensor([4, width - 1], dtype=torch.int32)
     starts = torch.tensor([550, 560], dtype=torch.int32)
     seq = lengths * 4 + 3
     table = torch.arange(3 * 2300, dtype=torch.int32).view(3, 2300)
@@ -70,13 +75,13 @@ def test_kpool_public_transform_changed_graph_inputs(mode):
             vals,
             counts,
             4,
-            2048,
+            cutoff * 4,
             page_table=page,
             topk_indices_offset=shift,
             row_starts=rows,
             seq_lens=ends,
             page_table_row_index=mapping,
-            max_group_length=520,
+            max_group_length=width,
         )
 
     side = device.Stream()
@@ -85,7 +90,17 @@ def test_kpool_public_transform_changed_graph_inputs(mode):
     with device.stream(side):
         torch.testing.assert_close(
             fn().cpu(),
-            _reference(scores, lengths, starts, seq, table, rank, offsets),
+            _reference(
+                scores,
+                lengths,
+                starts,
+                seq,
+                table,
+                rank,
+                offsets,
+                cutoff,
+                width,
+            ),
         )
         with device.graph(graph, stream=side, capture_error_mode="relaxed"):
             out = fn()
@@ -101,7 +116,68 @@ def test_kpool_public_transform_changed_graph_inputs(mode):
             out.fill_(-99)
             graph.replay()
             expect = _reference(
-                value, count, start, absolute, table, rank, offsets
+                value,
+                count,
+                start,
+                absolute,
+                table,
+                rank,
+                offsets,
+                cutoff,
+                width,
             )
             torch.testing.assert_close(out.cpu(), expect)
     device.current_stream().wait_stream(side)
+
+
+@pytest.mark.parametrize("cutoff", [128, 160, 192, 224, 256, 512])
+def test_kpool_transform_uses_registered_selector(cutoff, monkeypatch):
+    if (
+        cfg.device not in ("musa", "cuda")
+        or not torch.get_device_module(cfg.device).is_available()
+    ):
+        pytest.skip("requires an available CUDA or MUSA GPU")
+    width = cutoff + 44
+    # Non-unit column stride and both short and long windows.
+    score = torch.full((2, width * 2 + 22), -float("inf"))[:, ::2]
+    starts = torch.tensor([1, 11], dtype=torch.int32)
+    lengths = torch.tensor([2, width], dtype=torch.int32)
+    score[1, 11:16] = torch.tensor([float("nan"), 0.0, -0.0, 1.0, 1.0])
+    op = gems.get_op("kpool_topk_transform")
+    get_op = gems.get_op
+    provider = get_op("dsa_kpool_topk")
+    if cfg.device == "musa":
+        assert "_mthreads" in provider.__module__
+    hits = []
+
+    def select(scores, *args, **kwargs):
+        assert scores.stride(1) == 1
+        hits.append(provider.__module__)
+        return provider(scores, *args, **kwargs)
+
+    def resolve(name):
+        return select if name == "dsa_kpool_topk" else get_op(name)
+
+    monkeypatch.setattr(gems, "get_op", resolve)
+    score_gpu = score.to(cfg.device)
+    if score_gpu.stride(1) == 1:
+        backing = torch.empty((2, score.shape[1] * 2), device=cfg.device)
+        score_gpu = backing[:, ::2].copy_(score_gpu)
+    result = op(
+        score_gpu,
+        lengths.to(cfg.device),
+        4,
+        cutoff * 4,
+        row_starts=starts.to(cfg.device),
+        max_group_length=width,
+    )
+    assert hits == [provider.__module__]
+    expected = get_reference("kpool_topk_transform")(
+        score,
+        lengths,
+        4,
+        cutoff * 4,
+        row_starts=starts,
+        max_group_length=width,
+    )
+    torch.testing.assert_close(result.cpu(), expected, rtol=0, atol=0)
