@@ -176,7 +176,9 @@ def test_kpool_topk_signed_zero_at_cutoff(selector, ragged):
         lengths.to(cfg.device),
         row_starts=None if starts is None else starts.to(cfg.device),
     )
-    torch.testing.assert_close(result.cpu(), _reference(scores, lengths, starts))
+    torch.testing.assert_close(
+        result.cpu(), _reference(scores, lengths, starts)
+    )
 
 
 @pytest.mark.dsa_kpool_topk
