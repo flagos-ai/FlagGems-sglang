@@ -206,7 +206,7 @@ ops:
     labels:
       - fused
       - sglang
-      - diffusion
+      - Diffusion
     kind:
       - NeuralNetwork
     stages:
@@ -247,7 +247,7 @@ ops:
     labels:
       - fused
       - sglang
-      - diffusion
+      - Diffusion
     kind:
       - NeuralNetwork
     stages:
@@ -750,7 +750,7 @@ ops:
       - fused
       - sglang
       - MoE
-      - Quantization
+      - quantization
     kind:
       - NeuralNetwork
     stages:
@@ -1475,7 +1475,7 @@ ops:
     labels:
       - fused
       - sglang
-      - Quantization
+      - quantization
     kind:
       - NeuralNetwork
     stages:
@@ -2049,7 +2049,7 @@ ops:
     labels:
       - fused
       - sglang
-      - Quantization
+      - quantization
     kind:
       - NeuralNetwork
     stages:
@@ -2077,7 +2077,7 @@ ops:
     labels:
       - fused
       - sglang
-      - Quantization
+      - quantization
     kind:
       - NeuralNetwork
     stages:
@@ -2092,6 +2092,46 @@ ops:
       - fused
       - sglang
       - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: ple_gate_norm
+    description: |
+      Fuses two grouped RMS norms, the sigmoid gate built from their product and a third normalized output.
+      Every low-precision materialization point of the eager chain is kept, so the results match the unfused form bit for bit.
+    for:
+      - ple_gate_norm
+    labels:
+      - fused
+      - sglang
+      - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: ple_prefill_short_conv_
+    description: |
+      Depthwise short convolution over a batched prefill, reading each request's left context from its conv cache row.
+      Query start locations select the request, and the cache tail is refreshed for the next step in the same launch.
+    for:
+      - ple_prefill_short_conv_
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: ple_short_conv_
+    description: |
+      Depthwise short convolution for decode and speculative steps, rolling each request's conv cache forward by dilation.
+      Rejected draft tokens are rolled back through the accepted-count input, so the cache never keeps a discarded row.
+    for:
+      - ple_short_conv_
+    labels:
+      - fused
+      - sglang
     kind:
       - NeuralNetwork
     stages:
@@ -2181,6 +2221,63 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: qsa_compress_norm_mrope_store_groups
+    description: |
+      Compresses a window of raw KV rows into one cache slot, RMS-normalizes it and applies interleaved M-RoPE before storing.
+      Neighbouring rows of the same request share the group walk, so the whole compress-norm-rotate-store chain is one pass.
+    for:
+      - qsa_compress_norm_mrope_store_groups
+    labels:
+      - fused
+      - sglang
+      - Normalization
+      - RoPE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qsa_mqa_paged
+    description: |
+      Scores each query against the compressed key cache directly in paged layout, without gathering pages first.
+      The page table, request mapping and per-request length bound the visible columns, so padding pages are never read.
+    for:
+      - qsa_mqa_paged
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qsa_sparse_paged_attention
+    description: |
+      Sparse paged attention over a per-token top-k block index list instead of the full sequence.
+      Optional split-K workspace and output gate are folded into the same pass, keeping the online softmax state in registers.
+    for:
+      - qsa_sparse_paged_attention
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qsa_store_kv_cache_rows
+    description: |
+      Stores paired K and V rows into a paged cache from one launch, indexing by flat slot rather than by request.
+      Negative slots are skipped, so callers can leave a row unmapped without a mask tensor.
+    for:
+      - qsa_store_kv_cache_rows
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: quant_store_kv_mxfp8
     description: |
       Quantizes bf16 K/V rows to MXFP8 and scatters into a paged KV cache.
@@ -2236,6 +2333,116 @@ ops:
       - quantization
     kind:
       - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qwen4_grouped_gemma_rmsnorm
+    description: |
+      Gemma RMSNorm with the hidden dim split into HC groups, each normalized against its own mean square.
+      Kept separate from grouped_gemma_rmsnorm because the HC weight slice offset and the per-group layout differ.
+    for:
+      - qwen4_grouped_gemma_rmsnorm
+    labels:
+      - fused
+      - sglang
+      - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qwen4_hc_combine_norm
+    description: |
+      Delayed HC combine and grouped Gemma RMSNorm in one launch: each branch of the residual is scaled by its sigmoid weight and folded in with the block output.
+      Returns both the combined residual and its normalized form, skipping the intermediate materialization the eager path needs.
+    for:
+      - qwen4_hc_combine_norm
+    labels:
+      - fused
+      - sglang
+      - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qwen4_hc_gate_reduce
+    description: |
+      Applies the sigmoid HC gate and reduces the branch dimension of the normed input in a single pass.
+      The gate is computed on the full-width logits, so no separate multiply tensor is materialized.
+    for:
+      - qwen4_hc_gate_reduce
+    labels:
+      - fused
+      - sglang
+    kind:
+      - Reduction
+    stages:
+      - stable: '1.0'
+  - id: qwen4_hc_inject_combine
+    description: |
+      Broadcasts the block output across the HC branches with its sigmoid injection weight and adds it to the residual.
+      The residual layout stays flat, so the caller can keep feeding a packed buffer to the next block.
+    for:
+      - qwen4_hc_inject_combine
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qwen4_hc_scale_silu
+    description: |
+      Fuses the HC branch division and SiLU, keeping the division's source dtype as the rounding point.
+      Computing silu(x) / hc or accumulating in fp32 is not equivalent and would change the output bits.
+    for:
+      - qwen4_hc_scale_silu
+    labels:
+      - fused
+      - sglang
+      - Activation
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qwen4_qsa_all_blocks
+    description: |
+      Materializes the identity block list for rows whose compressed length already fits within top-k.
+      Columns past the row length are filled with -1, matching the sentinel the sparse attention path treats as unmapped.
+    for:
+      - qwen4_qsa_all_blocks
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qwen4_qsa_partial_rope
+    description: |
+      Rotary embedding over only the first rotary_dim lanes of a [tokens, heads, dim] tensor, leaving the tail untouched.
+      The axis map selects a separate position per M-RoPE axis, and both Neox and interleaved layouts are supported.
+    for:
+      - qwen4_qsa_partial_rope
+    labels:
+      - fused
+      - sglang
+      - RoPE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: qwen4_qsa_topk
+    description: |
+      Top-k selection per row over a variable-length score window, without any per-row host synchronization.
+      Indices are returned relative to the row's start and padded with -1 up to a fixed width.
+    for:
+      - qwen4_qsa_topk
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - Reduction
     stages:
       - stable: '1.0'
   - id: recompute_w_u
@@ -2847,7 +3054,7 @@ ops:
     labels:
       - fused
       - sglang
-      - diffusion
+      - Diffusion
     kind:
       - NeuralNetwork
     stages:
@@ -2888,7 +3095,7 @@ ops:
       - fused
       - sglang
       - MoE
-      - Quantization
+      - quantization
     kind:
       - NeuralNetwork
     stages:
@@ -3043,7 +3250,7 @@ ops:
     labels:
       - fused
       - sglang
-      - Quantization
+      - quantization
     kind:
       - NeuralNetwork
     stages:
@@ -3057,7 +3264,7 @@ ops:
     labels:
       - fused
       - sglang
-      - diffusion
+      - Diffusion
       - Normalization
       - Activation
     kind:
@@ -3101,7 +3308,7 @@ ops:
     labels:
       - fused
       - sglang
-      - diffusion
+      - Diffusion
       - Normalization
     kind:
       - NeuralNetwork
