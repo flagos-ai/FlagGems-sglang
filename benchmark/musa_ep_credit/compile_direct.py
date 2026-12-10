@@ -1,13 +1,26 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Compile the normal jit entry for MP31 and retain the generated device IR."""
 
 from pathlib import Path
 
 import triton
+from direct_packet import direct_packet
 from triton.backends import backends
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
-
-from direct_packet import direct_packet
 
 
 def main():
@@ -32,7 +45,8 @@ def main():
     )
     bitcode = str(Path("flagcx-direct-abi.bc").resolve())
     result = triton.compile(
-        source, target=GPUTarget("musa", 31, warp),
+        source,
+        target=GPUTarget("musa", 31, warp),
         options={"num_warps": 4, "extern_libs": {"flagcx": bitcode}},
     )
     for name, data in result.asm.items():

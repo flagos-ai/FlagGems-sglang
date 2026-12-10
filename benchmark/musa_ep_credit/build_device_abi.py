@@ -1,3 +1,17 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Compose pinned stock bitcode with signature-only LLVM extern adapters."""
 
 import argparse
@@ -37,9 +51,7 @@ def main():
         actual = tuple(arg.strip().split()[0] for arg in match[1].split(","))
         if actual != types:
             raise RuntimeError(f"{symbol} expected {types}, found {actual}")
-        parameters = ", ".join(
-            f"{arg} %a{i}" for i, arg in enumerate(types)
-        )
+        parameters = ", ".join(f"{arg} %a{i}" for i, arg in enumerate(types))
         proto = ", ".join(types)
         adapter = adapter_name(symbol)
         functions.extend(
@@ -55,11 +67,15 @@ def main():
     out = Path("void-adapters.ll")
     out.write_text("\n".join(headers + [""] + functions) + "\n")
     adapter_bc = "void-adapters.bc"
+    subprocess.run([bin_root / "llvm-as", out, "-o", adapter_bc], check=True)
     subprocess.run(
-        [bin_root / "llvm-as", out, "-o", adapter_bc], check=True
-    )
-    subprocess.run(
-        [bin_root / "llvm-link", source, adapter_bc, "-o", "flagcx-direct-abi.bc"],
+        [
+            bin_root / "llvm-link",
+            source,
+            adapter_bc,
+            "-o",
+            "flagcx-direct-abi.bc",
+        ],
         check=True,
     )
 

@@ -1,7 +1,20 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Two-node device Graph replay for the Triton packet exchange."""
 
 import argparse
-import ctypes as ct
 import json
 import math
 import os
@@ -13,65 +26,31 @@ from statistics import median
 import torch
 import torch.distributed as dist
 import torch_musa  # noqa: F401
-
 from direct_packet import direct_packet
-
+from flagcx_host import (
+    HEADER_BYTES,
+    PACKET_BYTES,
+    RECEIVE_SENTINEL,
+    SHORT_PACKET_BYTES,
+    FlagCX,
+    RegisteredPair,
+)
 
 ROOT = Path(__file__).resolve().parent
-PTR = ct.c_void_p
-REF = ct.POINTER(PTR)
-INT = ct.c_int
-EXPORTS = [
-    ("uniqueIdSize", ct.c_size_t, []),
-    ("makeUniqueId", INT, [PTR]),
-    ("openComm", INT, [INT, INT, PTR, REF]),
-    ("closeComm", INT, [PTR]),
-    ("openPair", INT, [PTR, PTR, INT, INT, REF]),
-    ("getDeviceViews", INT, [PTR, REF, REF, REF, REF]),
-    ("primeReceive", INT, [PTR]),
-    ("checkReceive", INT, [PTR, INT]),
-    ("freeDeviceViews", INT, [PTR]),
-    ("closePair", INT, [PTR]),
-    ("freePair", INT, [PTR]),
-]
+PACKET_LENGTHS = (PACKET_BYTES, HEADER_BYTES, SHORT_PACKET_BYTES)
 
 
-class DevicePointer:
-    def __init__(self, address, dtype):
-        if not address.value:
-            raise RuntimeError("FlagCX returned an empty device view")
-        self.address = address.value
-        self.dtype = dtype
-
-    def data_ptr(self):
-        return self.address
-
-
-def load_host_library(path):
-    host = ct.CDLL(str(path.resolve()))
-    for name, result, args in EXPORTS:
-        function = getattr(host, name)
-        function.restype = result
-        function.argtypes = args
-    return host
-
-
-def checked(status, name, rank):
-    if status:
-        raise RuntimeError(f"{name} failed on rank {rank}: status {status}")
-
-
-def make_graphs(host, pair, stream, exchange, frame, status, rank):
+def make_graphs(pair, stream, exchange, frame, status, rank, peer):
     graphs = {}
     with torch.musa.stream(stream):
         for label, action in exchange.items():
             frame.zero_()
             status.zero_()
-            checked(host.primeReceive(pair), "primeReceive", rank)
+            pair.prime_receive()
             stream.synchronize()
             dist.barrier()
             action()
-            check_frame(host, pair, status, label, 0, rank)
+            check_frame(pair, status, label, 0, rank, peer)
 
         for label, action in exchange.items():
             graph = torch.musa.MUSAGraph()
@@ -81,13 +60,25 @@ def make_graphs(host, pair, stream, exchange, frame, status, rank):
     return graphs
 
 
-def check_frame(host, pair, status, label, frame, rank):
-    checked(host.checkReceive(pair, frame), f"{label}/frame {frame}", rank)
+def check_frame(pair, status, label, frame, rank, peer):
+    size = PACKET_LENGTHS[(frame + peer) % len(PACKET_LENGTHS)]
+    base = frame * 17 + peer * 13
+    expected = bytes((base + byte) % 211 for byte in range(size))
+    expected += bytes([RECEIVE_SENTINEL]) * (PACKET_BYTES - size)
+    actual = pair.read_receive()
+    if actual != expected:
+        offset = next(
+            i for i, (a, b) in enumerate(zip(actual, expected)) if a != b
+        )
+        raise RuntimeError(
+            f"{label}: rank {rank}, frame {frame}, byte {offset}, "
+            f"expected {expected[offset]}, got {actual[offset]}"
+        )
     if status.item() != 1:
         raise RuntimeError(f"{label}: no device issuer on rank {rank}")
 
 
-def replay(host, pair, stream, graphs, frame, status, rank):
+def replay(pair, stream, graphs, frame, status, rank, peer):
     events = {label: [] for label in graphs}
     labels = list(graphs)
     with torch.musa.stream(stream):
@@ -99,7 +90,7 @@ def replay(host, pair, stream, graphs, frame, status, rank):
             for label in order:
                 frame.fill_(value)
                 status.zero_()
-                checked(host.primeReceive(pair), "primeReceive", rank)
+                pair.prime_receive()
                 stream.synchronize()
                 dist.barrier()
                 begin = torch.musa.Event(enable_timing=True)
@@ -107,7 +98,7 @@ def replay(host, pair, stream, graphs, frame, status, rank):
                 begin.record(stream)
                 graphs[label].replay()
                 end.record(stream)
-                check_frame(host, pair, status, label, value, rank)
+                check_frame(pair, status, label, value, rank, peer)
                 if value > 12:
                     events[label].append(begin.elapsed_time(end) * 1000)
     return events
@@ -132,9 +123,8 @@ def write_results(events, rank, world, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--host-library", type=Path, default=ROOT / "libpair_host.so"
-    )
+    parser.add_argument("--flagcx-library", default="libflagcx.so")
+    parser.add_argument("--musa-library", default="libmusart.so")
     parser.add_argument(
         "--bitcode", type=Path, default=ROOT / "flagcx-direct-abi.bc"
     )
@@ -158,34 +148,16 @@ def main():
     ):
         raise RuntimeError("Each rank must be paired with the other node")
 
-    host = load_host_library(args.host_library)
-    unique_id = torch.empty(host.uniqueIdSize(), dtype=torch.uint8)
-    id_buffer = PTR(unique_id.data_ptr())
-    if rank == 0:
-        checked(host.makeUniqueId(id_buffer), "makeUniqueId", rank)
-    dist.broadcast(unique_id, 0)
-    comm = PTR()
-    checked(
-        host.openComm(world, rank, id_buffer, ct.byref(comm)), "openComm", rank
-    )
+    host = FlagCX(args.flagcx_library, args.musa_library)
+    uid = host.unique_id(rank)
+    dist.broadcast(torch.frombuffer(uid, dtype=torch.uint8), 0)
+    comm = host.open_comm(world, rank, uid)
 
     stream = torch.musa.Stream()
-    pair = PTR()
-    checked(
-        host.openPair(comm, PTR(stream.musa_stream), rank, peer, ct.byref(pair)),
-        "openPair",
-        rank,
+    pair = RegisteredPair(host, comm, stream.musa_stream)
+    device_comm, send, recv, payload = pair.device_views(
+        torch.int8, torch.uint8
     )
-    views = [PTR() for _ in range(4)]
-    checked(
-        host.getDeviceViews(pair, *(ct.byref(view) for view in views)),
-        "getDeviceViews",
-        rank,
-    )
-    device_comm, send, recv = (
-        DevicePointer(view, torch.int8) for view in views[:3]
-    )
-    payload = DevicePointer(views[3], torch.uint8)
     with torch.musa.stream(stream):
         frame = torch.zeros((), dtype=torch.int32, device="musa")
         status = torch.zeros_like(frame)
@@ -200,7 +172,7 @@ def main():
             status,
             peer,
             rank,
-            4096,
+            PACKET_BYTES,
             256,
             num_warps=4,
             extern_libs={"flagcx": str(bitcode.resolve())},
@@ -211,17 +183,16 @@ def main():
         exchange["triton_credit_sync_off"] = lambda: launch(
             args.matched_bitcode
         )
-    graphs = make_graphs(host, pair, stream, exchange, frame, status, rank)
-    events = replay(host, pair, stream, graphs, frame, status, rank)
+    graphs = make_graphs(pair, stream, exchange, frame, status, rank, peer)
+    events = replay(pair, stream, graphs, frame, status, rank, peer)
     write_results(events, rank, world, args.output)
 
     graphs.clear()
-    checked(host.freeDeviceViews(pair), "freeDeviceViews", rank)
-    checked(host.closePair(pair), "closePair", rank)
+    pair.close_views()
     dist.barrier()
-    checked(host.freePair(pair), "freePair", rank)
+    pair.free_buffers()
     dist.barrier()
-    checked(host.closeComm(comm), "closeComm", rank)
+    host.close_comm(comm)
     dist.destroy_process_group()
 
 
