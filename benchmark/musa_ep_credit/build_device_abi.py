@@ -21,7 +21,10 @@ import re
 import subprocess
 from pathlib import Path
 
-from flagcx_abi import VOID_SIGNATURES, adapter_name
+from flaggems_sglang.communication.flagcx_abi import (
+    VOID_SIGNATURES,
+    adapter_name,
+)
 
 
 def main():

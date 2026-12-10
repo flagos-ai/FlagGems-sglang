@@ -15,57 +15,10 @@
 """One FlagTree CTA, with the complete credit protocol in Triton."""
 
 import triton
-from flagcx_abi import flagcx_effect, get_net, thread_idx_x
 from triton import language as tl
 
-
-@triton.jit
-def _registered_exchange(comm, send, recv, peer, size):
-    # The same stream owns these registered windows and their sequence numbers.
-    # Its previous receive consumer has completed before it grants this credit.
-    context: tl.constexpr = 0
-    credit: tl.constexpr = 0
-    ready: tl.constexpr = 1
-    world: tl.constexpr = 2
-    thread: tl.constexpr = 0
-    acquire: tl.constexpr = 2
-    signal_bits: tl.constexpr = 64
-
-    net = get_net(comm, context)
-    one = tl.full((), 1, tl.uint64)
-    offset = tl.full((), 0, tl.uint64)
-    flagcx_effect("flagcxDevNetIncreaseSignalShadow", (net, credit, one))
-    flagcx_effect(
-        "flagcxDevNetSignalSigIncS", (net, comm, world, peer, thread, credit)
-    )
-    flagcx_effect("flagcxDevNetIncreaseSignalShadow", (net, ready, one))
-    flagcx_effect(
-        "flagcxDevNetWaitSignalMeetShadowS",
-        (net, thread, credit, signal_bits, acquire),
-    )
-    # Even a header-only frame sends data and advances readiness exactly once.
-    flagcx_effect(
-        "flagcxDevNetPutS_RSigInc",
-        (
-            net,
-            comm,
-            world,
-            peer,
-            recv,
-            offset,
-            send,
-            offset,
-            size.to(tl.uint64),
-            thread,
-            ready,
-        ),
-    )
-    flagcx_effect(
-        "flagcxDevNetWaitSignalMeetShadowS",
-        (net, thread, ready, signal_bits, acquire),
-    )
-    # The send window can be reused only after its outstanding put drains.
-    flagcx_effect("flagcxDevNetFlushS", (net, thread, acquire))
+from flaggems_sglang.communication.flagcx import _registered_exchange
+from flaggems_sglang.communication.flagcx_abi import thread_idx_x
 
 
 @triton.jit
