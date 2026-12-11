@@ -236,7 +236,9 @@ class RegisteredWindow:
 
 
 @triton.jit
-def _registered_exchange(comm, send, recv, peer, size, SendBuf=None, BLOCK: tl.constexpr = 0):
+def _registered_exchange(
+    comm, send, recv, peer, size, SendBuf=None, BLOCK: tl.constexpr = 0
+):
     # The same stream owns these registered windows and their sequence numbers.
     # Its previous receive consumer has completed before it grants this credit.
     context: tl.constexpr = 0
@@ -263,8 +265,12 @@ def _registered_exchange(comm, send, recv, peer, size, SendBuf=None, BLOCK: tl.c
     if BLOCK:
         destination = tle.remote(
             (recv.to(tl.uint64), comm.to(tl.uint64)),
-            space="node", shard_id=peer, dtype=tl.int64, coopkind="thread",
-            signal_slot=ready, local_mem=send.to(tl.uint64),
+            space="node",
+            shard_id=peer,
+            dtype=tl.int64,
+            coopkind="thread",
+            signal_slot=ready,
+            local_mem=send.to(tl.uint64),
         )
         # The host passes a positive word count bounded by the registered capacity.
         tl.assume(size > 0)
@@ -311,7 +317,9 @@ def _exchange(Comm, SendMem, ReceiveMem, peer, byte_count):
 
 
 @triton.jit(do_not_specialize=["peer", "word_count"])
-def _exchange_remote(Comm, SendMem, ReceiveMem, SendBuf, peer, word_count, BLOCK: tl.constexpr):
+def _exchange_remote(
+    Comm, SendMem, ReceiveMem, SendBuf, peer, word_count, BLOCK: tl.constexpr
+):
     if thread_idx_x() == 0:
         generic = tl.pointer_type(tl.int8, address_space=0)
         _registered_exchange(
@@ -371,8 +379,12 @@ class PairedExchange:
         views = self.window.device_views(torch.int8, torch.int64)
         self.views = views[:3]
         self.send_buffer = views[3]
-        self.use_tle_remote = os.environ.get("SGLANG_FL_MUSA_FLAGCX_TLE_REMOTE") == "1"
-        self.words = min(triton.next_power_of_2(self.window.capacity // 8), 1 << 20)
+        self.use_tle_remote = (
+            os.environ.get("SGLANG_FL_MUSA_FLAGCX_TLE_REMOTE") == "1"
+        )
+        self.words = min(
+            triton.next_power_of_2(self.window.capacity // 8), 1 << 20
+        )
         _checked(
             self.api.musa.musaMemsetAsync,
             self.window.send,
@@ -409,12 +421,21 @@ class PairedExchange:
         count = _HEADER_BYTES + tx
         if self.use_tle_remote and count % 8 == 0 and count <= self.words * 8:
             _exchange_remote[(1,)](
-                *self.views, self.send_buffer, self.peer, count // 8, self.words,
-                num_warps=4, extern_libs=self.extern_libs,
+                *self.views,
+                self.send_buffer,
+                self.peer,
+                count // 8,
+                self.words,
+                num_warps=4,
+                extern_libs=self.extern_libs,
             )
         else:
             _exchange[(1,)](
-                *self.views, self.peer, count, num_warps=4, extern_libs=self.extern_libs,
+                *self.views,
+                self.peer,
+                count,
+                num_warps=4,
+                extern_libs=self.extern_libs,
             )
         if rx:
             _checked(

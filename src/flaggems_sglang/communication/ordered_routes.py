@@ -1,4 +1,19 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Preserve the original expert reduction groups across physical replica placement."""
+
 from dataclasses import dataclass
 
 import torch
@@ -16,7 +31,9 @@ class OrderedRoutePlan:
     ranks_per_node: int
 
 
-def plan_ordered_routes(ids, weights, physical_to_logical, num_logical_experts, ranks_per_node):
+def plan_ordered_routes(
+    ids, weights, physical_to_logical, num_logical_experts, ranks_per_node
+):
     """Keep a logical owner's slots together if one physical rank can compute them.
 
     When one original BF16 partial would span physical ranks, return one weighted
@@ -25,10 +42,22 @@ def plan_ordered_routes(ids, weights, physical_to_logical, num_logical_experts, 
     """
     world = 2 * ranks_per_node
     logical_per_rank, logical_tail = divmod(num_logical_experts, world)
-    physical_per_rank, physical_tail = divmod(physical_to_logical.numel(), world)
-    if min(logical_per_rank, physical_per_rank) < 1 or logical_tail or physical_tail:
-        raise ValueError("Ordered HT requires equal-size owner ranges in each numbering")
-    if ids.ndim != 2 or ids.shape != weights.shape or physical_to_logical.ndim != 1:
+    physical_per_rank, physical_tail = divmod(
+        physical_to_logical.numel(), world
+    )
+    if (
+        min(logical_per_rank, physical_per_rank) < 1
+        or logical_tail
+        or physical_tail
+    ):
+        raise ValueError(
+            "Ordered HT requires equal-size owner ranges in each numbering"
+        )
+    if (
+        ids.ndim != 2
+        or ids.shape != weights.shape
+        or physical_to_logical.ndim != 1
+    ):
         raise ValueError("Invalid HT route or placement shape")
     cap = physical_to_logical.numel()
     live = (ids >= 0) & (ids < cap)
@@ -49,14 +78,30 @@ def plan_ordered_routes(ids, weights, physical_to_logical, num_logical_experts, 
     local_ids = torch.where(selected, ids[rows], -1)
     local_weights = torch.where(selected, weights[rows], 0)
     lookup = torch.full_like(ids, -1, dtype=torch.int32)
-    lookup[rows, first] = torch.arange(rows.numel(), device=ids.device, dtype=torch.int32)
-    return OrderedRoutePlan(rows, local_ids, local_weights, lookup.contiguous(),
-                            owner.contiguous(), ranks_per_node)
+    lookup[rows, first] = torch.arange(
+        rows.numel(), device=ids.device, dtype=torch.int32
+    )
+    return OrderedRoutePlan(
+        rows,
+        local_ids,
+        local_weights,
+        lookup.contiguous(),
+        owner.contiguous(),
+        ranks_per_node,
+    )
 
 
 @triton.jit
-def _ordered_fold(values, lookup, owners, out, hidden: tl.constexpr, k: tl.constexpr,
-                  ranks: tl.constexpr, block: tl.constexpr):
+def _ordered_fold(
+    values,
+    lookup,
+    owners,
+    out,
+    hidden: tl.constexpr,
+    k: tl.constexpr,
+    ranks: tl.constexpr,
+    block: tl.constexpr,
+):
     row = tl.program_id(0)
     col = tl.program_id(1) * block + tl.arange(0, block)
     total = tl.full((block,), 0, tl.float32)
@@ -68,8 +113,11 @@ def _ordered_fold(values, lookup, owners, out, hidden: tl.constexpr, k: tl.const
                 idx = tl.load(lookup + row * k + slot)
                 owner = tl.load(owners + row * k + slot)
                 active = (idx >= 0) & (owner == node * ranks + lane)
-                value = tl.load(values + tl.maximum(idx, 0) * hidden + col,
-                                active & (col < hidden), other=0)
+                value = tl.load(
+                    values + tl.maximum(idx, 0) * hidden + col,
+                    active & (col < hidden),
+                    other=0,
+                )
                 partial += value.to(tl.float32)
             node_sum += partial.to(tl.bfloat16).to(tl.float32)
         total += node_sum
@@ -78,8 +126,14 @@ def _ordered_fold(values, lookup, owners, out, hidden: tl.constexpr, k: tl.const
 
 def fold_ordered_routes(values, plan):
     """Recover each logical rank's BF16 partial, then fold the two FP32 node sums."""
-    if values.dtype != torch.bfloat16 or values.ndim != 2 or values.size(0) != plan.source_rows.numel():
-        raise ValueError("Expected one BF16 expert result per dispatched route group")
+    if (
+        values.dtype != torch.bfloat16
+        or values.ndim != 2
+        or values.size(0) != plan.source_rows.numel()
+    ):
+        raise ValueError(
+            "Expected one BF16 expert result per dispatched route group"
+        )
     rows, k = plan.return_rows.shape
     hidden = values.size(1)
     if values.numel() == 0:
@@ -87,7 +141,14 @@ def fold_ordered_routes(values, plan):
     output = values.new_empty((rows, hidden))
     if rows and hidden:
         _ordered_fold[(rows, triton.cdiv(hidden, 256))](
-            values.contiguous(), plan.return_rows, plan.logical_owners, output,
-            hidden, k, plan.ranks_per_node, 256, enable_fp_fusion=False,
+            values.contiguous(),
+            plan.return_rows,
+            plan.logical_owners,
+            output,
+            hidden,
+            k,
+            plan.ranks_per_node,
+            256,
+            enable_fp_fusion=False,
         )
     return output
