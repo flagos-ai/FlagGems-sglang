@@ -353,7 +353,6 @@ class PairedExchange:
     ):
         if payload_capacity < 0:
             raise ValueError("negative FlagCX payload capacity")
-        self.peer = peer
         self.capacity = payload_capacity
         self.device = device
         self.cpu_group = cpu_group
@@ -361,15 +360,19 @@ class PairedExchange:
         self.extern_libs = {"flagcx": str(bitcode)}
         self.api = FlagCX(flagcx_library, musa_library)
         rank = dist.get_rank(cpu_group)
-        uid = self.api.unique_id(rank)
-        dist.broadcast(
-            torch.frombuffer(uid, dtype=torch.uint8),
-            dist.get_global_rank(cpu_group, 0),
-            group=cpu_group,
-        )
-        self.comm = self.api.open_comm(
-            dist.get_world_size(cpu_group), rank, uid
-        )
+        if peer == rank or not 0 <= peer < dist.get_world_size(cpu_group):
+            raise ValueError("FlagCX exchange requires a distinct reciprocal peer")
+        pair_rank = int(rank > peer)
+        self.peer = 1 - pair_rank
+        uid = self.api.unique_id(pair_rank)
+        uid_tensor = torch.frombuffer(uid, dtype=torch.uint8)
+        global_peer = dist.get_global_rank(cpu_group, peer)
+        # Each reciprocal pair shares one unique ID and owns its own signal slots.
+        if pair_rank == 0:
+            dist.send(uid_tensor, dst=global_peer, group=cpu_group, tag=1031)
+        else:
+            dist.recv(uid_tensor, src=global_peer, group=cpu_group, tag=1031)
+        self.comm = self.api.open_comm(2, pair_rank, uid)
         self.window = RegisteredWindow(
             self.api,
             self.comm,
