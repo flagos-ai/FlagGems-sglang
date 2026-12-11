@@ -361,7 +361,9 @@ class PairedExchange:
         self.api = FlagCX(flagcx_library, musa_library)
         rank = dist.get_rank(cpu_group)
         if peer == rank or not 0 <= peer < dist.get_world_size(cpu_group):
-            raise ValueError("FlagCX exchange requires a distinct reciprocal peer")
+            raise ValueError(
+                "FlagCX exchange requires a distinct reciprocal peer"
+            )
         pair_rank = int(rank > peer)
         self.peer = 1 - pair_rank
         uid = self.api.unique_id(pair_rank)
