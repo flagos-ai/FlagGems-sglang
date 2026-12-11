@@ -43,12 +43,18 @@ def _input_fn(shape, cur_dtype, device):
 
 @pytest.mark.fused_append_shared_experts
 def test_perf_fused_append_shared_experts():
+    shapes = list(SHAPES)
+    if (
+        flaggems_sglang.vendor_name == "metax"
+        and "C588" in torch.cuda.get_device_name()
+    ):
+        shapes.extend((m, 4, 1) for m in (7, 513, 4096, 4097))
     bench = OpBenchmark(
         op_name="fused_append_shared_experts",
         torch_op=get_reference("fused_append_shared_experts"),
         input_fn=_input_fn,
         dtypes=[torch.bfloat16],
-        shapes=SHAPES,
+        shapes=shapes,
         more_shapes=MORE_SHAPES,
         shape_desc="num_tokens, topk, num_shared_experts",
     )
