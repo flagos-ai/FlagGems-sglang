@@ -42,8 +42,12 @@ def _unpack(
         slot = tl.arange(0, K)
         expert = tl.load(src + HWORDS + slot)
         weight_bits = tl.load(src + HWORDS + K + slot)
-        active = (expert >= first_expert) & (expert < first_expert + local_experts)
-        tl.store(ids + row * K + slot, tl.where(active, expert - first_expert, -1))
+        active = (expert >= first_expert) & (
+            expert < first_expert + local_experts
+        )
+        tl.store(
+            ids + row * K + slot, tl.where(active, expert - first_expert, -1)
+        )
         tl.store(weights + row * K + slot, tl.where(active, weight_bits, 0))
 
 
@@ -68,7 +72,9 @@ def unpack_bf16(packet, hidden_size, topk, rank, slots):
         (rows, hidden_size), device=packet.device, dtype=torch.bfloat16
     )
     ids = torch.empty((rows, topk), device=packet.device, dtype=torch.int32)
-    weights = torch.empty((rows, topk), device=packet.device, dtype=torch.float32)
+    weights = torch.empty(
+        (rows, topk), device=packet.device, dtype=torch.float32
+    )
     if rows:
         words = packet.view(torch.int32)
         _unpack[(rows, triton.cdiv(hidden_size // 2, 1024))](

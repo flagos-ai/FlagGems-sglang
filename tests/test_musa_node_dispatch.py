@@ -17,7 +17,8 @@ import torch
 
 
 @pytest.mark.skipif(
-    not hasattr(torch, "musa") or not torch.musa.is_available(), reason="requires MUSA"
+    not hasattr(torch, "musa") or not torch.musa.is_available(),
+    reason="requires MUSA",
 )
 @pytest.mark.parametrize(
     "rows,hidden_size,topk", [(0, 6, 4), (1, 130, 4), (33, 4098, 8)]
