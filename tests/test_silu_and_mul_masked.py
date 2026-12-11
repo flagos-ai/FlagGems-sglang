@@ -14,6 +14,9 @@
 
 """Correctness test for moe/silu_and_mul_masked."""
 
+from importlib import import_module
+from unittest.mock import patch
+
 import pytest
 import torch
 
@@ -157,3 +160,36 @@ def test_silu_and_mul_masked(case_idx):
     # Restore check for reuse
     if check is not None:
         case["check"] = check
+
+
+@pytest.mark.silu_and_mul_masked
+@pytest.mark.skipif(
+    flaggems_sglang.vendor_name != "metax"
+    or not torch.cuda.is_available()
+    or "C588" not in torch.cuda.get_device_name(),
+    reason="MetaX C588 padded-row specialization",
+)
+@pytest.mark.parametrize(
+    "experts,tokens,hidden,counts",
+    [
+        (4, 256, 4096, [0, 1, 17, 128]),
+        (8, 256, 4096, [256, 16, 15, 0] * 2),
+        (32, 256, 4096, [255, 16, 1, 0] * 8),
+        (8, 256, 4096, [0] * 8),
+        (4, 16, 32, [0, 1, 3, 16]),
+    ],
+)
+def test_silu_and_mul_masked_c588_dispatch(experts, tokens, hidden, counts):
+    case = _case(experts, tokens, hidden, counts)
+    check = case.pop("check")
+    reference = get_reference("silu_and_mul_masked")
+    op = flaggems_sglang.silu_and_mul_masked
+    assert op.__module__.endswith("._metax.ops.silu_and_mul_masked")
+    backend = import_module(op.__module__)
+    with patch.object(
+        backend, "_launch_c588", wraps=backend._launch_c588
+    ) as launch:
+        result = op(**case)
+    assert launch.call_count == int(hidden == 4096)
+    assert result.shape == (experts, tokens, hidden // 2)
+    check(result, reference(**case))
