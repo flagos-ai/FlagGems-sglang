@@ -1941,6 +1941,18 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: pcp_reorder_rows
+    description: |
+      Reorder Prefill Context Parallel rows and zero reverse padding.
+    for:
+      - pcp_reorder_rows
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: per_group_transpose
     description: |
       Per-expert group transpose operation for MoE models.
