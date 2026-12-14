@@ -1604,6 +1604,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: layer_norm_gated_fwd
+    description: |
+      SGLang fused gated LayerNorm/RMSNorm forward with optional residual.
+      Returns output, mean, reciprocal standard deviation, and residual output.
+    for:
+      - layer_norm_gated_fwd
+    labels:
+      - fused
+      - normalization
+      - sglang
+      - FLA
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: layernorm_modulate
     description: |
       Affine-free LayerNorm followed by AdaLN modulation: LN(x) * (1 + scale) + shift.
