@@ -2138,6 +2138,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: prepare_decode_metadata
+    description: |
+      Builds NSA decode lengths, prefix offsets and token-slot page tables in preallocated buffers.
+      Samples physical page IDs and clears invalid tails when persistent request buffers are reused.
+    for:
+      - prepare_decode_metadata
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: qk_gemma_rmsnorm_rope
     description: |
       MiniMax-M3 Q/K prologue: per-head GemmaRMSNorm plus RoPE in one kernel.
