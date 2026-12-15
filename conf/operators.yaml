@@ -1424,6 +1424,18 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_dequantize_prefill_kv
+    description: Gather and dequantize 528-byte FP8 KV rows without a RoPE payload.
+    for:
+      - glm53_dequantize_prefill_kv
+    labels:
+      - fused
+      - sglang
+      - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.

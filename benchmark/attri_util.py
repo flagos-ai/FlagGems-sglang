@@ -43,6 +43,14 @@ LEGACY_NON_DNN_SHAPES = [(1024, shape) for shape in LEGACY_SHAPES]
 LEGACY_DNN_SHAPES = [(16, shape, shape, shape) for shape in LEGACY_SHAPES]
 
 # Default shapes settings
+GLM53_PREFILL_KV_SHAPES = [
+    (128, 4),
+    (4096, 4),
+    (4096, 8),
+    (8192, 8),
+    (8192, 16),
+]
+
 DEFAULT_SHAPES = [
     (1024 * 1024 * 1024,),  # from perf
     (64, 64),
