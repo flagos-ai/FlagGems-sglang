@@ -740,6 +740,20 @@ ops:
       - Reduction
     stages:
       - stable: '1.0'
+  - id: ep_ht_dispatch_pack
+    description: |
+      Pack FP8 expert-parallel dispatch records using one payload per token and destination peer.
+      Write counts into caller-owned buffers and fuse route planning with packet headers for small source batches on MUSA.
+    for:
+      - ep_ht_dispatch_pack
+    labels:
+      - fused
+      - sglang
+      - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: ep_scatter
     description: |
       Dispatch half of expert-parallel MoE: copies each valid (token, slot) into its expert's block-padded slab.
