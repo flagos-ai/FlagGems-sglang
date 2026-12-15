@@ -22,6 +22,10 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.reference_candidate import (
+    get_candidate,
+    reference_mode_enabled,
+)
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -126,13 +130,15 @@ def test_fused_append_shared_experts(case_idx):
 
     # Operator under test
     try:
-        from flaggems_sglang import fused_append_shared_experts
+        candidate = get_candidate(
+            "fused_append_shared_experts", reference=reference
+        )
     except (ImportError, ModuleNotFoundError):
         pytest.skip("moe/fused_append_shared_experts ops module not found")
         return
 
     try:
-        actual = fused_append_shared_experts(**kwargs)
+        actual = candidate(**kwargs)
     except NotImplementedError:
         pytest.skip("moe/fused_append_shared_experts not yet implemented")
         return
@@ -182,16 +188,20 @@ def test_append_c588_dynamic_dispatch(rows, k, s, scale, n_base, uses_dynamic):
                 device=routed_bits.device,
             )
         )
-    op = flaggems_sglang.fused_append_shared_experts
-    assert op.__module__.endswith("._metax.ops.fused_append_shared_experts")
-    backend = import_module(op.__module__)
-    kernel = backend._append_dynamic_four_one
-    with patch.object(kernel, "run", wraps=kernel.run) as launch:
+    reference = get_reference("fused_append_shared_experts")
+    op = get_candidate("fused_append_shared_experts", reference=reference)
+    expected_ids, expected_weights = reference(**case)
+    if reference_mode_enabled():
         ids, weights = op(**case)
-    assert launch.call_count == int(uses_dynamic)
-    expected_ids, expected_weights = get_reference(
-        "fused_append_shared_experts"
-    )(**case)
+    else:
+        assert op.__module__.endswith(
+            "._metax.ops.fused_append_shared_experts"
+        )
+        backend = import_module(op.__module__)
+        kernel = backend._append_dynamic_four_one
+        with patch.object(kernel, "run", wraps=kernel.run) as launch:
+            ids, weights = op(**case)
+        assert launch.call_count == int(uses_dynamic)
     torch.testing.assert_close(ids, expected_ids, atol=0, rtol=0)
     if uses_dynamic:
         torch.testing.assert_close(
