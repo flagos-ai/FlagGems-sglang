@@ -1424,6 +1424,17 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_kda_dense_conv
+    description: Perform dense token-major KDA prefill convolution and update its three-token state.
+    for:
+      - glm53_kda_dense_conv
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.

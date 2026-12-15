@@ -43,6 +43,8 @@ LEGACY_NON_DNN_SHAPES = [(1024, shape) for shape in LEGACY_SHAPES]
 LEGACY_DNN_SHAPES = [(16, shape, shape, shape) for shape in LEGACY_SHAPES]
 
 # Default shapes settings
+DENSE_KDA_CONV_SHAPES = [(1024, 1024), (4096, 1024)]
+
 DEFAULT_SHAPES = [
     (1024 * 1024 * 1024,),  # from perf
     (64, 64),
