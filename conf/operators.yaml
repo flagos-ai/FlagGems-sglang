@@ -1424,6 +1424,17 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_mhc_post_projection
+    description: Fuse mHC post residual reconstruction with the next IEEE FP32 projection and squared sum.
+    for:
+      - glm53_mhc_post_projection
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.
