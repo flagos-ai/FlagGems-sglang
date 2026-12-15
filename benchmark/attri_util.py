@@ -43,6 +43,13 @@ LEGACY_NON_DNN_SHAPES = [(1024, shape) for shape in LEGACY_SHAPES]
 LEGACY_DNN_SHAPES = [(16, shape, shape, shape) for shape in LEGACY_SHAPES]
 
 # Default shapes settings
+GLM53_GROUPED_SWIGLU_SHAPES = [
+    (128, 128, 2048),
+    (1024, 128, 2048),
+    (1024, 1024, 2048),
+    (8192, 2048, 2048),
+]
+
 DEFAULT_SHAPES = [
     (1024 * 1024 * 1024,),  # from perf
     (64, 64),
