@@ -868,6 +868,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: ep_ht_ordered_combine
+    description: |
+      Combine BF16 expert-parallel return packets in physical peer order.
+      Accumulates ragged peer contributions in FP32 and rounds once to BF16.
+    for:
+      - ep_ht_ordered_combine
+    labels:
+      - fused
+      - sglang
+      - MoE
+    kind:
+      - Reduction
+    stages:
+      - stable: '1.0'
   - id: fp8_quantize
     description: |
       Per-tensor FP8 quantization: out = saturate(x * scale_inv -> fp8).
