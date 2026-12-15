@@ -42,7 +42,7 @@ def _tiny_n_gemm_splitk_kernel(
 
     k0 = pid_s * (CHUNKS_PER * BLOCK_K)
 
-    offs_m = tl.arange(0, BLOCK_M)
+    offs_m = tl.program_id(2) * BLOCK_M + tl.arange(0, BLOCK_M)
     offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
     offs_k = tl.arange(0, BLOCK_K)
 
