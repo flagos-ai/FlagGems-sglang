@@ -1424,6 +1424,17 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_expand_pooled_topk
+    description: Expand selected pooled DSA indices to token slots and append the unpooled tail.
+    for:
+      - glm53_expand_pooled_topk
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.

@@ -43,6 +43,8 @@ LEGACY_NON_DNN_SHAPES = [(1024, shape) for shape in LEGACY_SHAPES]
 LEGACY_DNN_SHAPES = [(16, shape, shape, shape) for shape in LEGACY_SHAPES]
 
 # Default shapes settings
+POOL_EXPANSION_SHAPES = [(8,), (32,)]
+
 DEFAULT_SHAPES = [
     (1024 * 1024 * 1024,),  # from perf
     (64, 64),
