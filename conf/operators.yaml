@@ -1424,6 +1424,18 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_grouped_swiglu_quant
+    description: SwiGLU and optional per-row INT8 quantization of active packed expert rows.
+    for:
+      - glm53_grouped_swiglu_quant
+    labels:
+      - fused
+      - sglang
+      - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.
