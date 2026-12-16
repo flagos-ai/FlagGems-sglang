@@ -49,21 +49,24 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(rows, cols, group_size, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    device = flaggems_sglang.device
+    # enflame rejects device-side generators; draw on CPU and move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
+    g = create_generator(device, seed=seed)
     gs = rows if group_size == -1 else group_size
     qweight = torch.randint(
         0,
         torch.iinfo(torch.int32).max,
         (rows, cols),
         dtype=torch.int32,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     )
     scales = torch.rand(
         rows // gs,
         cols * 8,
         dtype=torch.float16,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     )
     zeros = torch.randint(
@@ -71,9 +74,13 @@ def _case(rows, cols, group_size, seed=0):
         torch.iinfo(torch.int32).max,
         (rows // gs, cols),
         dtype=torch.int32,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     )
+    if src != device:
+        qweight = qweight.to(device)
+        scales = scales.to(device)
+        zeros = zeros.to(device)
     return dict(
         qweight=qweight, scales=scales, zeros=zeros, check=assert_close
     )
@@ -107,7 +114,10 @@ def test_awq_dequantize(case_idx):
 
     # Resolve through the package so the Ascend vendor implementation is
     # picked up; importing flaggems_sglang.ops.* would bypass dispatch.
-    awq_dequantize = flaggems_sglang.get_op("awq_dequantize")
+    if flaggems_sglang.vendor_name == "enflame":
+        awq_dequantize = flaggems_sglang.get_op("awq_dequantize")
+    else:
+        awq_dequantize = flaggems_sglang.get_op("awq_dequantize")
     if awq_dequantize is None:
         pytest.skip("quantization/awq_dequantize ops module not found")
         return

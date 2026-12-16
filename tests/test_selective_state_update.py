@@ -78,7 +78,11 @@ def _case(
     seed=0,
 ):
     device = flaggems_sglang.device
-    g = create_generator(device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame gcu RNG requires a generator on the same device.
+        g = torch.Generator(device=device).manual_seed(seed)
+    else:
+        g = create_generator(device, seed=seed)
     state = torch.randn(
         batch,
         nheads,

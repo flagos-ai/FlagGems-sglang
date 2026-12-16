@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -76,11 +77,17 @@ def _case(
     def _t(*dims):
         # channels_last_3d strides from the start: that layout is the point
         # of the operator, not an afterthought.
-        return (
-            torch.randn(
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame device randn rejects a CPU generator; draw on CPU.
+            base = torch.randn(
+                *dims, dtype=torch.float32, device="cpu", generator=g
+            ).to(cfg.device)
+        else:
+            base = torch.randn(
                 *dims, dtype=torch.float32, device=cfg.device, generator=g
             )
-            .to(dtype)
+        return (
+            base.to(dtype)
             .permute(0, 2, 3, 4, 1)
             .contiguous()
             .permute(0, 4, 1, 2, 3)

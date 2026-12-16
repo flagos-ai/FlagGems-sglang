@@ -26,6 +26,24 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     bs, hidden = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        import torch
+
+        # torch_gcu rejects a device generator; draw on CPU then move.
+        g = torch.Generator(device="cpu").manual_seed(9)
+        x = (
+            torch.randn(
+                bs, hidden, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        w = (
+            torch.randn(hidden, dtype=torch.float32, device="cpu", generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        return (x, w, 1e-6)
     return workload.build_inputs(
         {"bs": bs, "hidden": hidden}, cur_dtype, device
     )[0]

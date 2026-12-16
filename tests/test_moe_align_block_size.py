@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -104,14 +105,19 @@ def _case(num_tokens, top_k, num_experts, block_size, seed=0):
     extra slot is the EP "filtered expert" bucket and gets no blocks, which is
     exactly how ``moe_runner.triton_utils`` calls it."""
     g = create_generator(cfg.device, seed=seed)
+    rng_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
     topk_ids = torch.randint(
         0,
         num_experts,
         (num_tokens, top_k),
         dtype=torch.int32,
-        device=cfg.device,
+        device=rng_device,
         generator=g,
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        topk_ids = topk_ids.to(cfg.device)
     numel = topk_ids.numel()
     arg_experts = num_experts + 1
     if numel < arg_experts + 1:

@@ -26,7 +26,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 _TOLERANCES = {
@@ -71,10 +75,19 @@ def _check(actual, expected):
 
 
 def _case(m, k, is_static=False, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
-    x = torch.randn(m, k, device=flaggems_sglang.device, generator=g).to(
-        torch.bfloat16
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator on device tensors.
+        g = create_generator("cpu", seed=seed)
+        x = (
+            torch.randn(m, k, device="cpu", generator=g)
+            .to(flaggems_sglang.device)
+            .to(torch.bfloat16)
+        )
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
+        x = torch.randn(m, k, device=flaggems_sglang.device, generator=g).to(
+            torch.bfloat16
+        )
     return dict(
         input=x,
         # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; the op writes

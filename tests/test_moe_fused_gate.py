@@ -80,12 +80,27 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    scores = torch.randn(
-        m, n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    bias = 0.1 * torch.randn(
-        n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a device generator; draw on CPU then move.
+        scores = (
+            torch.randn(m, n, generator=g, device="cpu", dtype=torch.float32)
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+        bias = 0.1 * torch.randn(
+            n, generator=g, device="cpu", dtype=torch.float32
+        ).to(flaggems_sglang.device)
+    else:
+        scores = torch.randn(
+            m,
+            n,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
+        bias = 0.1 * torch.randn(
+            n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
+        )
 
     return dict(
         scores=scores,

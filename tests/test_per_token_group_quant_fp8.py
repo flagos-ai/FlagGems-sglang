@@ -26,7 +26,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    cfg.cast_skip_mark()
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 _TOLERANCES = {
@@ -58,6 +62,20 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _x(m, k, dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rejects a CPU generator for device RNG; draw on CPU then move.
+        return (
+            (
+                torch.rand(
+                    m, k, generator=g, device="cpu", dtype=torch.float32
+                )
+                * 2
+                - 1
+            )
+            .to(dtype)
+            .to(flaggems_sglang.device)
+            .contiguous()
+        )
     return (
         (
             torch.rand(
@@ -78,6 +96,10 @@ def _x(m, k, dtype=torch.bfloat16, seed=0):
 def _check(actual, expected):
     aq, asc = actual
     eq, esc = expected
+    if flaggems_sglang.vendor_name == "enflame":
+        # Device-side fp8 casts abort on enflame; compare widened values on CPU.
+        aq, asc = aq.cpu(), asc.cpu()
+        eq, esc = eq.cpu(), esc.cpu()
     assert_close(asc, esc, dtype=torch.float32)
     # NOTE: torch_npu's aclnnInplaceCopy does not implement fp8e4m3fn, so the
     # fp8 -> fp32 widening must happen on CPU.
@@ -118,13 +140,26 @@ def test_per_token_group_quant_fp8(case_idx):
     )
     kwargs = case if isinstance(case, dict) else {}
 
-    expected = get_reference("per_token_group_quant_fp8")(**kwargs)
+    reference = get_reference("per_token_group_quant_fp8")
+    if flaggems_sglang.vendor_name == "enflame":
+        cpu_kwargs = {
+            key: value.cpu() if isinstance(value, torch.Tensor) else value
+            for key, value in kwargs.items()
+        }
+        expected = tuple(
+            value.to(kwargs["x"].device) for value in reference(**cpu_kwargs)
+        )
+    else:
+        expected = reference(**kwargs)
 
     # The vendor backend shadows the generic module; importing
     # flaggems_sglang.ops.* directly would bypass that dispatch.
-    per_token_group_quant_fp8 = flaggems_sglang.get_op(
-        "per_token_group_quant_fp8"
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        from flaggems_sglang import per_token_group_quant_fp8
+    else:
+        per_token_group_quant_fp8 = flaggems_sglang.get_op(
+            "per_token_group_quant_fp8"
+        )
     if per_token_group_quant_fp8 is None:
         pytest.skip(
             "quantization/per_token_group_quant_fp8 ops module not found"

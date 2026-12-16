@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -66,7 +67,11 @@ def _check(actual, expected):
 
 
 def _case(tokens, heads, head_dim, dtype=torch.bfloat16, seed=0, packed=False):
-    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # create_generator returns a CPU generator on enflame, which device RNG rejects.
+        g = torch.Generator(device=cfg.device).manual_seed(seed)
+    else:
+        g = create_generator(cfg.device, seed=seed)
     if packed:
         # q and k as strided views of one interleaved QKV projection.
         qkv = torch.randn(

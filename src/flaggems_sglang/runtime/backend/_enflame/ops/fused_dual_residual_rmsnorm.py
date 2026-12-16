@@ -44,7 +44,7 @@ def _fused_dual_residual_rmsnorm_kernel(
     x = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0).to(
         tl.float32
     )
-    rms1 = tl.sqrt(tl.sum(x * x, axis=0) * (1.0 / hidden) + eps) * RMS1_SCALE
+    rms1 = tl.sqrt(tl.sum(x * x, axis=0) * (1.0 / hidden) + eps)
     weight1 = tl.load(weight1_ptr + cols, mask=mask, other=0.0).to(tl.float32)
     normalized1 = ((x / rms1) * weight1).to(residual_ptr.dtype.element_ty)
     residual = tl.load(
@@ -95,7 +95,7 @@ def _fused_dual_residual_rmsnorm_rows_kernel(
         mask = (row_ids[:, None] < batch) & (cols[None, :] < hidden)
         x = tl.load(x_ptrs, mask=mask, other=0.0).to(tl.float32)
         residual = tl.load(r_ptrs, mask=mask, other=0.0)
-    inv_rms1 = tl.rsqrt(tl.sum(x * x, axis=1) * (1.0 / hidden) + eps)
+    rms1 = tl.sqrt(tl.sum(x * x, axis=1) * (1.0 / hidden) + eps)
     if COLS_EVEN:
         weight1 = tl.load(weight1_ptr + cols).to(tl.float32)
         weight2 = tl.load(weight2_ptr + cols).to(tl.float32)
@@ -107,7 +107,7 @@ def _fused_dual_residual_rmsnorm_rows_kernel(
         weight2 = tl.load(weight2_ptr + cols, mask=col_mask, other=0.0).to(
             tl.float32
         )
-    normalized1 = (x * inv_rms1[:, None] * weight1[None, :]).to(
+    normalized1 = ((x / rms1[:, None]) * weight1[None, :]).to(
         residual_ptr.dtype.element_ty
     )
     mid = (residual + normalized1).to(residual_ptr.dtype.element_ty)
@@ -119,8 +119,8 @@ def _fused_dual_residual_rmsnorm_rows_kernel(
         tl.store(mid_ptrs, mid, mask=mask)
 
     mid32 = mid.to(tl.float32)
-    inv_rms2 = tl.rsqrt(tl.sum(mid32 * mid32, axis=1) * (1.0 / hidden) + eps)
-    output = mid32 * inv_rms2[:, None] * weight2[None, :]
+    rms2 = tl.sqrt(tl.sum(mid32 * mid32, axis=1) * (1.0 / hidden) + eps)
+    output = (mid32 / rms2[:, None]) * weight2[None, :]
     if COLS_EVEN and ROWS_EVEN:
         tl.store(out_ptrs, output)
     else:
@@ -192,14 +192,14 @@ def _fused_dual_residual_rmsnorm_tile_kernel(
             residual = tl.load(
                 residual_ptr + offsets, mask=tile_mask, other=0.0
             )
-        inv_rms1 = tl.rsqrt(tl.sum(x * x, axis=1) * inv_hidden + eps)
-        normalized1 = (x * inv_rms1[:, None] * weight1).to(
+        rms1 = tl.sqrt(tl.sum(x * x, axis=1) * inv_hidden + eps)
+        normalized1 = ((x / rms1[:, None]) * weight1).to(
             residual_ptr.dtype.element_ty
         )
         mid = (residual + normalized1).to(residual_ptr.dtype.element_ty)
         mid32 = mid.to(tl.float32)
-        inv_rms2 = tl.rsqrt(tl.sum(mid32 * mid32, axis=1) * inv_hidden + eps)
-        output = mid32 * inv_rms2[:, None] * weight2
+        rms2 = tl.sqrt(tl.sum(mid32 * mid32, axis=1) * inv_hidden + eps)
+        output = (mid32 / rms2[:, None]) * weight2
         if EVEN_ROWS and EXACT_COLS:
             tl.store(mid_ptr + offsets, mid)
             tl.store(output_ptr + offsets, output)
@@ -244,20 +244,15 @@ def _fused_dual_residual_rmsnorm_persist_kernel(
             base = row * hidden
             x = tl.load(x_ptr + base + cols).to(tl.float32)
             residual = tl.load(residual_ptr + base + cols)
-            inv_rms1 = (
-                tl.rsqrt(tl.sum(x * x, axis=0) * inv_hidden + eps)
-                * RMS1_INV_SCALE
-            )
-            normalized1 = (x * inv_rms1 * weight1).to(
+            rms1 = tl.sqrt(tl.sum(x * x, axis=0) * inv_hidden + eps)
+            normalized1 = ((x / rms1) * weight1).to(
                 residual_ptr.dtype.element_ty
             )
             mid = (residual + normalized1).to(residual_ptr.dtype.element_ty)
             tl.store(mid_ptr + base + cols, mid)
             mid32 = mid.to(tl.float32)
-            inv_rms2 = tl.rsqrt(
-                tl.sum(mid32 * mid32, axis=0) * inv_hidden + eps
-            )
-            tl.store(output_ptr + base + cols, mid32 * inv_rms2 * weight2)
+            rms2 = tl.sqrt(tl.sum(mid32 * mid32, axis=0) * inv_hidden + eps)
+            tl.store(output_ptr + base + cols, (mid32 / rms2) * weight2)
     else:
         col_mask = cols < hidden
         weight1 = tl.load(weight1_ptr + cols, mask=col_mask, other=0.0).to(
@@ -274,22 +269,17 @@ def _fused_dual_residual_rmsnorm_persist_kernel(
             residual = tl.load(
                 residual_ptr + base + cols, mask=col_mask, other=0.0
             )
-            inv_rms1 = (
-                tl.rsqrt(tl.sum(x * x, axis=0) * inv_hidden + eps)
-                * RMS1_INV_SCALE
-            )
-            normalized1 = (x * inv_rms1 * weight1).to(
+            rms1 = tl.sqrt(tl.sum(x * x, axis=0) * inv_hidden + eps)
+            normalized1 = ((x / rms1) * weight1).to(
                 residual_ptr.dtype.element_ty
             )
             mid = (residual + normalized1).to(residual_ptr.dtype.element_ty)
             tl.store(mid_ptr + base + cols, mid, mask=col_mask)
             mid32 = mid.to(tl.float32)
-            inv_rms2 = tl.rsqrt(
-                tl.sum(mid32 * mid32, axis=0) * inv_hidden + eps
-            )
+            rms2 = tl.sqrt(tl.sum(mid32 * mid32, axis=0) * inv_hidden + eps)
             tl.store(
                 output_ptr + base + cols,
-                mid32 * inv_rms2 * weight2,
+                (mid32 / rms2) * weight2,
                 mask=col_mask,
             )
 

@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.testing.device_utils import widen_fp8
@@ -26,7 +27,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    cfg.cast_skip_mark(torch.float8_e4m3fn)
+    if flaggems_sglang.vendor_name != "enflame"
+    else []
+)
 
 
 # ---------------------------------------------------------------------------
@@ -83,7 +88,10 @@ def _check(actual, expected):
 
 
 def _case(expected_tokens, live_tokens, inter, dtype=torch.bfloat16, seed=0):
-    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=cfg.device).manual_seed(seed)
+    else:
+        g = create_generator(cfg.device, seed=seed)
     inp = torch.randn(
         expected_tokens,
         2 * inter,

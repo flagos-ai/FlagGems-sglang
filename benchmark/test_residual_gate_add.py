@@ -15,6 +15,7 @@
 """Benchmark for diffusion/residual_gate_add."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import residual_gate_add as workload
@@ -26,6 +27,23 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rejects an explicit device generator; draw the same CPU stream.
+        rows, hidden, broadcast = shape
+        broadcast = bool(broadcast)
+        g = torch.Generator(device="cpu").manual_seed(0)
+
+        def r(*s):
+            return (
+                torch.randn(*s, dtype=torch.float32, device="cpu", generator=g)
+                .to(cur_dtype)
+                .to(device)
+            )
+
+        gate = r(1, hidden) if broadcast else r(rows, hidden)
+        residual = r(rows, hidden)
+        update = r(rows, hidden)
+        return residual, update, gate
     return workload.build_case(shape, cur_dtype, device)
 
 

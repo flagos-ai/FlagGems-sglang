@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.utils.rng_utils import create_generator
 
@@ -61,6 +62,43 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(b, t, h, kdim, chunk_size=64, seed=0, gk_scale=1.0):
     g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn/rand reject a CPU generator on device tensors; draw on CPU.
+        q = (
+            torch.randn(
+                b, t, h, kdim, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        k = (
+            torch.randn(
+                b, t, h, kdim, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        gate = -0.05 * torch.rand(
+            b, t, h, kdim, dtype=torch.float32, device="cpu", generator=g
+        ).to(cfg.device)
+        gk = (
+            gate.reshape(b, -1, chunk_size, h, kdim)
+            .cumsum(dim=2)
+            .reshape(b, t, h, kdim)
+        )
+        beta = torch.rand(
+            b, t, h, dtype=torch.float32, device="cpu", generator=g
+        ).to(cfg.device)
+        return dict(
+            q=q.contiguous(),
+            k=k.contiguous(),
+            gk=gk.contiguous(),
+            beta=beta.contiguous(),
+            scale=kdim**-0.5,
+            gk_scale=gk_scale,
+            chunk_size=chunk_size,
+            check=_check,
+        )
     q = torch.randn(
         b, t, h, kdim, dtype=torch.float32, device=cfg.device, generator=g
     ).to(torch.bfloat16)

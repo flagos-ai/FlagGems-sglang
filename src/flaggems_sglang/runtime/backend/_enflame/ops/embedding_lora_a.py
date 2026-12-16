@@ -27,7 +27,7 @@ pipeline unrolled loops on its own).
 The wrapper feeds token ids as a zero-copy little-endian low-word int32
 view of the int64 input (probe-verified real 8-byte storage, stride 2;
 fake-int64 or non-contiguous inputs fall back to the ``.to(int32)`` cast
-kernel) — this removes the aten cast kernel from the device window while
+kernel) - this removes the aten cast kernel from the device window while
 keeping every path bit-correct.
 """
 

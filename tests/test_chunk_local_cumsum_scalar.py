@@ -69,14 +69,29 @@ def _case(
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
     t = nchunks * chunk_size
-    x = torch.randn(
-        batch,
-        t,
-        nheads,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # torch_gcu rejects a CPU generator paired with a device randn.
+        x = (
+            torch.randn(
+                batch,
+                t,
+                nheads,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+    else:
+        x = torch.randn(
+            batch,
+            t,
+            nheads,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
     return dict(g=x, chunk_size=chunk_size, reverse=reverse, scale=scale)
 
 

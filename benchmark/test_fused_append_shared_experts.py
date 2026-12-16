@@ -32,12 +32,21 @@ _N_BASE = 256
 def _input_fn(shape, cur_dtype, device):
     m, k, s = shape
     g = create_generator(device, seed=9)
-    topk_ids = torch.randint(
-        0, _N_BASE, (m, k), device=device, generator=g, dtype=torch.int32
-    )
-    topk_weights = torch.rand(
-        m, k, dtype=torch.float32, device=device, generator=g
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        topk_ids = torch.randint(
+            0, _N_BASE, (m, k), device="cpu", generator=g, dtype=torch.int32
+        ).to(device)
+        topk_weights = torch.rand(
+            m, k, dtype=torch.float32, device="cpu", generator=g
+        ).to(device)
+    else:
+        topk_ids = torch.randint(
+            0, _N_BASE, (m, k), device=device, generator=g, dtype=torch.int32
+        )
+        topk_weights = torch.rand(
+            m, k, dtype=torch.float32, device=device, generator=g
+        )
     yield topk_ids, topk_weights, s, 0.25, _N_BASE
 
 

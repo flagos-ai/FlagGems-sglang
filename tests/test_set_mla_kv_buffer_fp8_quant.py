@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -25,7 +26,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    cfg.cast_skip_mark()
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 # ---------------------------------------------------------------------------
@@ -74,21 +79,45 @@ def _check(actual, expected):
 
 
 def _case(tokens, slots, seed=0, dtype=torch.bfloat16):
-    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device draws reject a CPU generator; draw on CPU then move.
+        g = create_generator("cpu", seed=seed)
 
-    def _t(*shape):
-        return torch.randn(
-            *shape, dtype=torch.float32, device=cfg.device, generator=g
-        ).to(dtype)
+        def _t(*shape):
+            return (
+                torch.randn(
+                    *shape, dtype=torch.float32, device="cpu", generator=g
+                )
+                .to(cfg.device)
+                .to(dtype)
+            )
+
+    else:
+        g = create_generator(cfg.device, seed=seed)
+
+        def _t(*shape):
+            return torch.randn(
+                *shape, dtype=torch.float32, device=cfg.device, generator=g
+            ).to(dtype)
 
     # The buffer is allocated in the source dtype and viewed as fp8 inside
     # the kernel, so its last dim is half as wide in elements.
     kv_buffer = _t(slots, (_NOPE + _ROPE) // 2).contiguous()
     # loc values are distinct; duplicates would make the result depend on
     # write order.
-    loc = torch.randperm(slots, generator=g, device=cfg.device)[:tokens].to(
-        torch.int64
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        loc = (
+            torch.randperm(
+                slots,
+                generator=torch.Generator(device="cpu").manual_seed(seed),
+            )
+            .to(cfg.device)[:tokens]
+            .to(torch.int64)
+        )
+    else:
+        loc = torch.randperm(slots, generator=g, device=cfg.device)[
+            :tokens
+        ].to(torch.int64)
     return dict(
         kv_buffer=kv_buffer,
         loc=loc,

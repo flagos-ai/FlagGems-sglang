@@ -80,15 +80,21 @@ def _case(
     seed=0,
 ):
     device = flaggems_sglang.device
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device randn rejects the CPU generator from create_generator.
+    src = "cpu" if enflame else device
     g = create_generator(device, seed=seed)
     input = torch.randn(
         expert_num,
         token_num_padded,
         hidden_dim,
         generator=g,
-        device=device,
+        device=src,
         dtype=torch.float32,
-    ).to(dtype)
+    )
+    if enflame:
+        input = input.to(device)
+    input = input.to(dtype)
     masked_m = torch.tensor(counts, dtype=torch.int32, device=device)
     return dict(input=input, masked_m=masked_m, check=_check_factory(masked_m))
 

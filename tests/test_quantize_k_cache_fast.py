@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -24,8 +25,12 @@ from flaggems_sglang.utils.rng_utils import create_generator
 from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
-# on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+# on-device (backend CHECK failure); enflame runs the fp8 casts on device.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 # ---------------------------------------------------------------------------
@@ -106,12 +111,26 @@ def _check_factory(dim_nope=512, group_size=128):
 
 def _case(num_tokens, group_size=128, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    k_nope = (
-        2 * torch.randn(num_tokens, _DIM_NOPE, generator=g, device=cfg.device)
-    ).to(torch.bfloat16)
-    k_rope = torch.randn(
-        num_tokens, _DIM_ROPE, generator=g, device=cfg.device
-    ).to(torch.bfloat16)
+    if flaggems_sglang.vendor_name == "enflame":
+        # torch_gcu rejects a CPU generator paired with a device randn.
+        k_nope = 2 * torch.randn(
+            num_tokens, _DIM_NOPE, generator=g, device="cpu"
+        ).to(torch.bfloat16).to(cfg.device)
+        k_rope = (
+            torch.randn(num_tokens, _DIM_ROPE, generator=g, device="cpu")
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+    else:
+        k_nope = (
+            2
+            * torch.randn(
+                num_tokens, _DIM_NOPE, generator=g, device=cfg.device
+            )
+        ).to(torch.bfloat16)
+        k_rope = torch.randn(
+            num_tokens, _DIM_ROPE, generator=g, device=cfg.device
+        ).to(torch.bfloat16)
     return dict(
         k_nope=k_nope,
         k_rope=k_rope,

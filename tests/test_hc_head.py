@@ -67,12 +67,18 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame device RNG rejects a CPU generator; draw on CPU then move.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     x = torch.randn(
         t,
         hc_mult,
         hidden_size,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
     hc_fn = (
@@ -80,7 +86,7 @@ def _case(
             hc_mult,
             hc_mult * hidden_size,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
         * 0.02
@@ -91,9 +97,13 @@ def _case(
     hc_base = 0.1 * torch.randn(
         hc_mult,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     )
+    if src != flaggems_sglang.device:
+        x = x.to(flaggems_sglang.device)
+        hc_fn = hc_fn.to(flaggems_sglang.device)
+        hc_base = hc_base.to(flaggems_sglang.device)
 
     return dict(
         x=x,

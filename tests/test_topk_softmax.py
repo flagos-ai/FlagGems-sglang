@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -77,9 +78,15 @@ def _case(num_tokens, num_experts, k, renormalize=False, seed=0):
     g = create_generator(cfg.device, seed=seed)
     # fp32 logits keep the top-k ordering well defined: in bf16 equal softmax
     # scores are common at 128+ experts and the tie-break order is unspecified.
-    gating = torch.randn(
-        num_tokens, num_experts, device=cfg.device, generator=g
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator; draw on CPU then move.
+        gating = torch.randn(
+            num_tokens, num_experts, device="cpu", generator=g
+        ).to(cfg.device)
+    else:
+        gating = torch.randn(
+            num_tokens, num_experts, device=cfg.device, generator=g
+        )
     return dict(
         topk_weights=torch.zeros(
             num_tokens, k, dtype=torch.float32, device=cfg.device

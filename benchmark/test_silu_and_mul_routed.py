@@ -30,12 +30,27 @@ MORE_SHAPES = [(4096, n) for n in (1024, 4096)]
 def _input_fn(shape, cur_dtype, device):
     m, n = shape
     g = create_generator(device, seed=9)
-    gateup = torch.randn(
-        m, 2 * n, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
-    weights = torch.rand(
-        m, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        gateup = (
+            torch.randn(
+                m, 2 * n, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(device)
+            .to(cur_dtype)
+        )
+        weights = (
+            torch.rand(m, dtype=torch.float32, device="cpu", generator=g)
+            .to(device)
+            .to(cur_dtype)
+        )
+    else:
+        gateup = torch.randn(
+            m, 2 * n, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
+        weights = torch.rand(
+            m, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
     # out_dtype None, use_interleaved True: a bool only reaches the op
     # through a kwargs dict, and the split layout is covered by the test.
     yield gateup, weights, None, {"use_interleaved": True}

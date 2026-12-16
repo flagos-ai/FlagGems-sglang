@@ -15,6 +15,7 @@
 """Benchmark for moe/moe_fused_gate."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import moe_fused_gate as workload
@@ -28,6 +29,12 @@ from .op_benchmark import OpBenchmark, is_case_listing
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a device generator; build on CPU then move tensors.
+        args = workload.build_case(shape, cur_dtype, "cpu")
+        return tuple(
+            t.to(device) if isinstance(t, torch.Tensor) else t for t in args
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

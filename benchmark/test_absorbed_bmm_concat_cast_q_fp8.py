@@ -32,7 +32,10 @@ MORE_SHAPES = [(16, 8), (512, 16), (64, 8)]
 
 def _input_fn(shape, cur_dtype, device):
     tokens, heads = shape
-    g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=device).manual_seed(0)
+    else:
+        g = create_generator(device, seed=0)
 
     def _t(*dims):
         return (

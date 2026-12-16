@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -68,7 +69,10 @@ def _check(actual, expected):
 
 
 def _case(m, pool=4096, topk=8, hidden=4096, with_hidden=True, seed=0):
-    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=cfg.device).manual_seed(seed)
+    else:
+        g = create_generator(cfg.device, seed=seed)
     # randperm is generated on CPU and moved: some vendor backends have
     # no on-device kernel for it.
     perm_g = create_generator("cpu", seed=seed)

@@ -30,7 +30,10 @@ MORE_SHAPES = [(7, 128), (333, 1024), (256, 512)]
 
 def _input_fn(shape, cur_dtype, device):
     m, n_inter = shape
-    g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=device).manual_seed(0)
+    else:
+        g = create_generator(device, seed=0)
     gate_up = (
         2.0
         * torch.randn(

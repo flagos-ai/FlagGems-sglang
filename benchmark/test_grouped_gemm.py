@@ -37,9 +37,15 @@ def _metadata(sorted_topk_ids, num_experts, block_size_m=_BLOCK_SIZE_M):
     offs = torch.empty(num_experts + 1, device=device, dtype=torch.int32)
     offs[0] = 0
     ids = torch.arange(num_experts, device=device, dtype=torch.int32)
-    offs[1:] = torch.searchsorted(sorted_topk_ids, ids, side="right").to(
-        torch.int32
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # searchsorted(side="right") aborts on GCU; compare-and-sum is equivalent.
+        offs[1:] = (
+            (sorted_topk_ids[:, None] <= ids[None, :]).sum(0).to(torch.int32)
+        )
+    else:
+        offs[1:] = torch.searchsorted(sorted_topk_ids, ids, side="right").to(
+            torch.int32
+        )
     counts = (offs[1:] - offs[:-1]).contiguous()
     blocks = (counts + block_size_m - 1) // block_size_m
     block_offs = torch.empty(num_experts + 1, device=device, dtype=torch.int32)
@@ -64,23 +70,44 @@ def _metadata(sorted_topk_ids, num_experts, block_size_m=_BLOCK_SIZE_M):
 def _input_fn(shape, cur_dtype, device):
     m, n, k, num_experts = shape
     g = create_generator(device, seed=9)
-    a = torch.randn(m, k, dtype=torch.float32, device=device, generator=g).to(
-        cur_dtype
-    )
-    b = (
-        0.1
-        * torch.randn(
-            num_experts,
-            n,
-            k,
-            dtype=torch.float32,
-            device=device,
-            generator=g,
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a CPU generator on device draws; draw on CPU then move.
+        a = (
+            torch.randn(m, k, dtype=torch.float32, generator=g)
+            .to(cur_dtype)
+            .to(device)
         )
-    ).to(cur_dtype)
-    ids = torch.randint(
-        0, num_experts, (m,), device=device, generator=g, dtype=torch.int32
-    )
+        b = (
+            (
+                0.1
+                * torch.randn(
+                    num_experts, n, k, dtype=torch.float32, generator=g
+                )
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        ids = torch.randint(
+            0, num_experts, (m,), generator=g, dtype=torch.int32
+        ).to(device)
+    else:
+        a = torch.randn(
+            m, k, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
+        b = (
+            0.1
+            * torch.randn(
+                num_experts,
+                n,
+                k,
+                dtype=torch.float32,
+                device=device,
+                generator=g,
+            )
+        ).to(cur_dtype)
+        ids = torch.randint(
+            0, num_experts, (m,), device=device, generator=g, dtype=torch.int32
+        )
     counts, offs, block_offs, schedule = _metadata(
         torch.sort(ids)[0].contiguous(), num_experts
     )

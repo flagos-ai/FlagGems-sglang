@@ -29,6 +29,26 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; build inputs on CPU then move.
+        x, weights, kwargs = workload.build_case(shape, cur_dtype, "cpu")
+        batch_info = kwargs["batch_info"]
+        for field in (
+            "seg_indptr",
+            "weight_indices",
+            "lora_ranks",
+            "scalings",
+            "seg_lens",
+        ):
+            setattr(batch_info, field, getattr(batch_info, field).to(device))
+        if batch_info.permutation is not None:
+            batch_info.permutation = batch_info.permutation.to(device)
+        kwargs = dict(
+            kwargs,
+            output_offset=kwargs["output_offset"].to(device),
+            base_output=kwargs["base_output"].to(device),
+        )
+        return x.to(device), weights.to(device), kwargs
     return workload.build_case(shape, cur_dtype, device)
 
 

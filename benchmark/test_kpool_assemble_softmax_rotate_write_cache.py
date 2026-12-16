@@ -159,9 +159,25 @@ def _case_fn(shape, cur_dtype):
 
 def _input_fn(shape, cur_dtype, device):
     plan, (req, pool, start, count, base, loc) = _plan(shape, cur_dtype)
-    generator = torch.Generator(device=device).manual_seed(plan.params["seed"])
+    if flaggems_sglang.vendor_name == "enflame":
+        generator = torch.Generator(device="cpu").manual_seed(
+            plan.params["seed"]
+        )
+    else:
+        generator = torch.Generator(device=device).manual_seed(
+            plan.params["seed"]
+        )
 
     def rand(name, dtype):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame device randn rejects gcu generators; draw on CPU.
+            return (
+                torch.randn(
+                    plan.shape[name], device="cpu", generator=generator
+                )
+                .to(dtype)
+                .to(device)
+            )
         return torch.randn(
             plan.shape[name], device=device, generator=generator
         ).to(dtype)

@@ -33,6 +33,45 @@ MORE_SHAPES = [(7,), (333,), (1024,)]
 def _input_fn(shape, cur_dtype, device):
     (m,) = shape
     g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects a CPU generator; draw on CPU then move.
+        kv = (
+            torch.randn(
+                m, _HEAD_DIM, dtype=torch.float32, device=g.device, generator=g
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        weight = (
+            (
+                0.5
+                * torch.randn(
+                    _HEAD_DIM,
+                    dtype=torch.float32,
+                    device=g.device,
+                    generator=g,
+                )
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        angle = (
+            torch.rand(m, _ROPE_DIM // 2, device=g.device, generator=g)
+            * 6.283185307
+        )
+        freqs_cis = (
+            torch.polar(torch.ones_like(angle), angle)
+            .to(torch.complex64)
+            .to(device)
+        )
+        yield dict(
+            kv=kv.contiguous(),
+            weight=weight,
+            eps=_EPS,
+            freqs_cis=freqs_cis,
+            positions=None,
+        )
+        return
     kv = torch.randn(
         m, _HEAD_DIM, dtype=torch.float32, device=device, generator=g
     ).to(cur_dtype)

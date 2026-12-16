@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -65,9 +66,15 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(batch, vocab, top_p, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    logits = torch.randn(
-        batch, vocab, dtype=torch.float32, device=cfg.device, generator=g
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects the CPU generator from create_generator.
+        logits = torch.randn(
+            batch, vocab, dtype=torch.float32, generator=g
+        ).to(cfg.device)
+    else:
+        logits = torch.randn(
+            batch, vocab, dtype=torch.float32, device=cfg.device, generator=g
+        )
     probs = torch.softmax(logits, dim=-1)
     return dict(probs=probs.contiguous(), top_p=top_p, check=_check)
 

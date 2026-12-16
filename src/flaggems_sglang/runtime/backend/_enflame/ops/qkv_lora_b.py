@@ -166,10 +166,10 @@ def _qkv_lora_b_kernel(
 
 
 def _as_index(tensor):
-    if tensor.dtype != torch.int64:
-        return tensor, 1
     if not tensor.is_contiguous():
         tensor = tensor.contiguous()
+    if tensor.dtype != torch.int64:
+        return tensor, 1
     return tensor.view(torch.int32), 2
 
 
@@ -377,8 +377,11 @@ def _fast_path_ok(x, weights, batch_info, output_offset, base_output):
         and output_offset.dtype == torch.int32
         and output_offset.is_contiguous()
         and batch_info.seg_indptr.dtype == torch.int32
+        and batch_info.seg_indptr.is_contiguous()
         and batch_info.weight_indices.dtype == torch.int32
+        and batch_info.weight_indices.is_contiguous()
         and batch_info.lora_ranks.dtype == torch.int32
+        and batch_info.lora_ranks.is_contiguous()
         # Gather row bases (permutation) blow the fat-tile DSM budget
         # (measured 1.99MB > 917KB at 64x1024); routed to the legacy
         # kernel until gather-aware tiles are tuned.

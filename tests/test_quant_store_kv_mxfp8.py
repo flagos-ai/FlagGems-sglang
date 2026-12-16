@@ -25,8 +25,12 @@ from flaggems_sglang.utils.rng_utils import create_generator
 from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
-# on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+# on-device (backend CHECK failure); the enflame reference rounds on CPU.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 _TOLERANCES = {
@@ -61,12 +65,18 @@ _PAGE = 128
 
 def _case(t, nkv, d, num_pages, seed=0, dtype=torch.bfloat16):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    # torch_gcu rejects a CPU generator paired with a device randn.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     k = torch.randn(
         t,
         nkv,
         d,
         dtype=torch.float32,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     ).to(dtype)
     v = torch.randn(
@@ -74,12 +84,21 @@ def _case(t, nkv, d, num_pages, seed=0, dtype=torch.bfloat16):
         nkv,
         d,
         dtype=torch.float32,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     ).to(dtype)
-    slots = torch.randperm(
-        num_pages * _PAGE, generator=g, device=flaggems_sglang.device
-    )[:t]
+    if src != flaggems_sglang.device:
+        k = k.to(flaggems_sglang.device)
+        v = v.to(flaggems_sglang.device)
+    if flaggems_sglang.vendor_name == "enflame":
+        cpu_g = torch.Generator(device="cpu").manual_seed(seed)
+        slots = torch.randperm(num_pages * _PAGE, generator=cpu_g)[:t].to(
+            flaggems_sglang.device
+        )
+    else:
+        slots = torch.randperm(
+            num_pages * _PAGE, generator=g, device=flaggems_sglang.device
+        )[:t]
     loc = slots.to(torch.int32)
 
     sf = d // 32
@@ -145,14 +164,35 @@ def test_quant_store_kv_mxfp8(case_idx):
     )
     kwargs = case if isinstance(case, dict) else {}
 
-    expected = get_reference("quant_store_kv_mxfp8")(**kwargs)
+    reference_fn = get_reference("quant_store_kv_mxfp8")
+    if flaggems_sglang.vendor_name == "enflame":
+        cpu_kwargs = {
+            key: value.cpu() if isinstance(value, torch.Tensor) else value
+            for key, value in kwargs.items()
+        }
+        expected = tuple(
+            value.to(kwargs["k_cache"].device)
+            for value in reference_fn(**cpu_kwargs)
+        )
+    else:
+        expected = reference_fn(**kwargs)
 
     # The vendor backend shadows the generic module; importing
     # flaggems_sglang.ops.* directly would bypass that dispatch.
-    quant_store_kv_mxfp8 = flaggems_sglang.get_op("quant_store_kv_mxfp8")
-    if quant_store_kv_mxfp8 is None:
-        pytest.skip("quantization/quant_store_kv_mxfp8 ops module not found")
-        return
+    if flaggems_sglang.vendor_name == "enflame":
+        quant_store_kv_mxfp8 = flaggems_sglang.get_op("quant_store_kv_mxfp8")
+        if quant_store_kv_mxfp8 is None:
+            pytest.skip(
+                "quantization/quant_store_kv_mxfp8 ops module not found"
+            )
+            return
+    else:
+        quant_store_kv_mxfp8 = flaggems_sglang.get_op("quant_store_kv_mxfp8")
+        if quant_store_kv_mxfp8 is None:
+            pytest.skip(
+                "quantization/quant_store_kv_mxfp8 ops module not found"
+            )
+            return
 
     try:
         actual = quant_store_kv_mxfp8(**kwargs)

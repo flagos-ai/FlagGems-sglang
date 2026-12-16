@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -64,6 +65,25 @@ def _case(shape, group_size, dtype, eps, seed=0):
     g = create_generator(cfg.device, seed=seed)
     # The generator is bound to cfg.device, so every draw must name it too;
     # a bare torch.randn would default to CPU and reject the generator.
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame uses a CPU generator with a device generator rejected.
+        x = (
+            torch.randn(*shape, generator=g, device="cpu")
+            .to(dtype)
+            .to(cfg.device)
+        )
+        weight = (
+            (torch.randn(shape[-1], generator=g, device="cpu").to(dtype) * 0.2)
+            .to(dtype)
+            .to(cfg.device)
+        )
+        return dict(
+            x=x,
+            weight=weight,
+            group_size=group_size,
+            eps=eps,
+            check=assert_close,
+        )
     x = torch.randn(*shape, generator=g, device=cfg.device).to(dtype)
     weight = (
         torch.randn(shape[-1], generator=g, device=cfg.device).to(dtype) * 0.2

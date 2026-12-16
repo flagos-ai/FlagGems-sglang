@@ -32,25 +32,51 @@ MORE_SHAPES = [(17, 8), (128, 4), (512, 64)]
 def _input_fn(shape, cur_dtype, device):
     bs, draft_token_num = shape
     g = create_generator(device, seed=0)
-    req_to_token = torch.randint(
-        0,
-        1 << 20,
-        (_MAX_BATCH, _POOL_LEN),
-        dtype=torch.int32,
-        device=device,
-        generator=g,
-    )
-    pool_idx = torch.randperm(_MAX_BATCH, device=device, generator=g)[:bs].to(
-        torch.int32
-    )
-    start_offset = torch.randint(
-        0,
-        _POOL_LEN - draft_token_num,
-        (bs,),
-        dtype=torch.int32,
-        device=device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randint/randperm reject CPU generators; draw on CPU and move.
+        req_to_token = torch.randint(
+            0,
+            1 << 20,
+            (_MAX_BATCH, _POOL_LEN),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(device)
+        pool_idx = (
+            torch.randperm(
+                _MAX_BATCH, device="cpu", generator=g, dtype=torch.int32
+            )[:bs]
+            .to(torch.int32)
+            .to(device)
+        )
+        start_offset = torch.randint(
+            0,
+            _POOL_LEN - draft_token_num,
+            (bs,),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(device)
+    else:
+        req_to_token = torch.randint(
+            0,
+            1 << 20,
+            (_MAX_BATCH, _POOL_LEN),
+            dtype=torch.int32,
+            device=device,
+            generator=g,
+        )
+        pool_idx = torch.randperm(_MAX_BATCH, device=device, generator=g)[
+            :bs
+        ].to(torch.int32)
+        start_offset = torch.randint(
+            0,
+            _POOL_LEN - draft_token_num,
+            (bs,),
+            dtype=torch.int32,
+            device=device,
+            generator=g,
+        )
     yield dict(
         req_pool_indices=pool_idx,
         req_to_token=req_to_token,

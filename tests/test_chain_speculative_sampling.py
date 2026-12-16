@@ -60,32 +60,39 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(B, S, V, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects a CPU generator; draw on CPU then move.
+        rng_device = "cpu"
+    else:
+        rng_device = flaggems_sglang.device
 
     candidates = torch.randint(
         0,
         V,
         (B, S),
         dtype=torch.int32,
-        device=flaggems_sglang.device,
+        device=rng_device,
         generator=g,
     )
     retrive_index = torch.arange(
         B * S, dtype=torch.int64, device=flaggems_sglang.device
     ).reshape(B, S)
-    uniform_samples = torch.rand(
-        B, S - 1, generator=g, device=flaggems_sglang.device
-    )
+    uniform_samples = torch.rand(B, S - 1, generator=g, device=rng_device)
     uniform_samples_for_final_sampling = torch.rand(
-        B, generator=g, device=flaggems_sglang.device
+        B, generator=g, device=rng_device
     )
 
-    target_logits = torch.randn(
-        B, S, V, generator=g, device=flaggems_sglang.device
-    )
+    target_logits = torch.randn(B, S, V, generator=g, device=rng_device)
+    draft_logits = torch.randn(B, S - 1, V, generator=g, device=rng_device)
+    if flaggems_sglang.vendor_name == "enflame":
+        candidates = candidates.to(flaggems_sglang.device)
+        uniform_samples = uniform_samples.to(flaggems_sglang.device)
+        uniform_samples_for_final_sampling = (
+            uniform_samples_for_final_sampling.to(flaggems_sglang.device)
+        )
+        target_logits = target_logits.to(flaggems_sglang.device)
+        draft_logits = draft_logits.to(flaggems_sglang.device)
     target_probs = torch.softmax(target_logits, dim=-1)
-    draft_logits = torch.randn(
-        B, S - 1, V, generator=g, device=flaggems_sglang.device
-    )
     draft_probs = torch.softmax(draft_logits, dim=-1)
 
     return dict(

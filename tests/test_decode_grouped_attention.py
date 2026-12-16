@@ -60,7 +60,10 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(B, H_Q, H_KV, D, seq_len, dtype=torch.bfloat16, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
     total_tokens = B * seq_len
     sm_scale = 1.0 / (D**0.5)
 

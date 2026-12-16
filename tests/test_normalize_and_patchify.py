@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.utils.rng_utils import create_generator
 
@@ -71,21 +72,39 @@ def _case(
     dtype=torch.float32,
 ):
     g = create_generator(cfg.device, seed=seed)
-    image = torch.rand(
-        batch,
-        channels,
-        h,
-        w,
-        dtype=torch.float32,
-        device=cfg.device,
-        generator=g,
-    ).to(dtype)
-    scale = torch.rand(
-        channels, 1, 1, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    bias = torch.randn(
-        channels, 1, 1, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rand/randn need a matching generator; draw on CPU then move.
+        image = torch.rand(
+            batch,
+            channels,
+            h,
+            w,
+            dtype=torch.float32,
+            device="cpu",
+            generator=g,
+        ).to(device=cfg.device, dtype=dtype)
+        scale = torch.rand(
+            channels, 1, 1, dtype=torch.float32, device="cpu", generator=g
+        ).to(device=cfg.device, dtype=dtype)
+        bias = torch.randn(
+            channels, 1, 1, dtype=torch.float32, device="cpu", generator=g
+        ).to(device=cfg.device, dtype=dtype)
+    else:
+        image = torch.rand(
+            batch,
+            channels,
+            h,
+            w,
+            dtype=torch.float32,
+            device=cfg.device,
+            generator=g,
+        ).to(dtype)
+        scale = torch.rand(
+            channels, 1, 1, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+        bias = torch.randn(
+            channels, 1, 1, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
     return dict(
         image=image.contiguous(),
         image_scale=scale.contiguous(),
