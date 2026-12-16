@@ -12,9 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import sys
-import types
-
 import torch
 import triton
 import triton.language as tl
@@ -386,61 +383,6 @@ def _vector_rows(
         live[:, None],
         cache_modifier=".cs",
     )
-
-
-def _enflame_reference(quant_k_cache, page_table_1_flattened, group_size=128):
-    quant_k_cache = quant_k_cache.view(-1, quant_k_cache.shape[-1])
-    num_tiles = 512 // group_size
-
-    idx = page_table_1_flattened.long()
-    # aten advanced indexing on fp8 tensors reads wrong rows on GCU.
-    gathered = torch.index_select(quant_k_cache, 0, idx)
-
-    output = torch.empty(
-        gathered.shape[0],
-        576,
-        dtype=torch.bfloat16,
-        device=quant_k_cache.device,
-    )
-    input_nope_q = gathered[:, :512]
-    input_nope_s = gathered[:, 512 : 512 + num_tiles * 4].view(torch.float32)
-    input_rope = gathered[:, 512 + num_tiles * 4 :].view(torch.bfloat16)
-    output[:, 512:] = input_rope
-
-    for tile_idx in range(num_tiles):
-        lo = tile_idx * group_size
-        hi = lo + group_size
-        cur_nope = input_nope_q[:, lo:hi].to(torch.float32)
-        cur_scale = input_nope_s[:, tile_idx].unsqueeze(-1)
-        output[:, lo:hi] = cur_nope * cur_scale
-
-    return output.unsqueeze(1)
-
-
-def _register_enflame_reference():
-    vendors = types.ModuleType("flaggems_sglang.reference.vendors")
-    vendors.__path__ = []
-    vendors.__package__ = "flaggems_sglang.reference.vendors"
-    enflame = types.ModuleType("flaggems_sglang.reference.vendors._enflame")
-    enflame.__path__ = []
-    enflame.__package__ = "flaggems_sglang.reference.vendors._enflame"
-    module = types.ModuleType(
-        "flaggems_sglang.reference.vendors._enflame.dequantize_k_cache_paged"
-    )
-    module.__package__ = "flaggems_sglang.reference.vendors._enflame"
-    module.reference = _enflame_reference
-    enflame.dequantize_k_cache_paged = module
-    sys.modules.setdefault("flaggems_sglang.reference.vendors", vendors)
-    sys.modules.setdefault(
-        "flaggems_sglang.reference.vendors._enflame", enflame
-    )
-    sys.modules.setdefault(
-        "flaggems_sglang.reference.vendors._enflame.dequantize_k_cache_paged",
-        module,
-    )
-
-
-_register_enflame_reference()
 
 
 __all__ = ["dequantize_k_cache_paged"]

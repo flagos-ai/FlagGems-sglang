@@ -12,10 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import sys
-import types
-
-import torch
 import triton
 import triton.language as tl
 
@@ -234,54 +230,6 @@ def assign_draft_cache_locs_contiguous(
         num_stages=1,
     )
     return out_cache_loc
-
-
-def _enflame_reference(
-    req_pool_indices,
-    req_to_token,
-    seq_lens,
-    out_cache_loc,
-    topk,
-    speculative_num_steps,
-):
-    out = out_cache_loc.clone()
-    n = topk * speculative_num_steps
-    columns = seq_lens[: req_pool_indices.numel(), None] + torch.arange(
-        n, device=seq_lens.device
-    )
-    # GCU aten::index rejects 2D advanced indexing on int32 tensors.
-    rows = torch.index_select(req_to_token, 0, req_pool_indices.long())
-    values = torch.gather(rows, 1, columns.long())
-    out[: values.numel()] = values.reshape(-1)
-    return out
-
-
-def _register_enflame_reference():
-    vendors = types.ModuleType("flaggems_sglang.reference.vendors")
-    vendors.__path__ = []
-    vendors.__package__ = "flaggems_sglang.reference.vendors"
-    enflame = types.ModuleType("flaggems_sglang.reference.vendors._enflame")
-    enflame.__path__ = []
-    enflame.__package__ = "flaggems_sglang.reference.vendors._enflame"
-    module = types.ModuleType(
-        "flaggems_sglang.reference.vendors._enflame."
-        "assign_draft_cache_locs_contiguous"
-    )
-    module.__package__ = "flaggems_sglang.reference.vendors._enflame"
-    module.reference = _enflame_reference
-    enflame.assign_draft_cache_locs_contiguous = module
-    sys.modules.setdefault("flaggems_sglang.reference.vendors", vendors)
-    sys.modules.setdefault(
-        "flaggems_sglang.reference.vendors._enflame", enflame
-    )
-    sys.modules.setdefault(
-        "flaggems_sglang.reference.vendors._enflame."
-        "assign_draft_cache_locs_contiguous",
-        module,
-    )
-
-
-_register_enflame_reference()
 
 
 __all__ = ["assign_draft_cache_locs_contiguous"]

@@ -13,8 +13,6 @@
 # limitations under the License.
 
 import os
-import sys
-import types
 
 import torch
 import triton
@@ -502,27 +500,3 @@ def set_mla_kv_buffer_fp8_quant(
 
 
 __all__ = ["set_mla_kv_buffer_fp8_quant"]
-
-
-# Vendor reference override for the torch_gcu device-side fp8 cast abort.
-def _reference(kv_buffer, loc, cache_k_nope, cache_k_rope, fp8_dtype):
-    out = kv_buffer.cpu().clone()
-    view = out.view(fp8_dtype)
-    row = torch.cat([cache_k_nope.cpu(), cache_k_rope.cpu()], dim=-1)
-    view[loc.cpu().to(torch.int64)] = row.to(fp8_dtype)
-    return out.to(kv_buffer.device)
-
-
-def _register_reference():
-    module_name = (
-        "flaggems_sglang.reference.vendors._enflame."
-        "set_mla_kv_buffer_fp8_quant"
-    )
-    if module_name in sys.modules:
-        return
-    module = types.ModuleType(module_name)
-    module.reference = _reference
-    sys.modules[module_name] = module
-
-
-_register_reference()
