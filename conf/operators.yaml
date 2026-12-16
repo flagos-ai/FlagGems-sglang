@@ -1424,6 +1424,18 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_write_c8_kv_cache
+    description: Quantize BF16 latent rows and write 656-byte C8 records to consecutive slots within each physical cache block.
+    for:
+      - glm53_write_c8_kv_cache
+    labels:
+      - fused
+      - sglang
+      - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.
