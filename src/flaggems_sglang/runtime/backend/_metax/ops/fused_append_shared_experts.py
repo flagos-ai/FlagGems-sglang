@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from functools import lru_cache
+
 import torch
 import triton
 import triton.language as tl
@@ -19,6 +21,34 @@ import triton.language as tl
 _tensor_new_empty = torch.Tensor.new_empty
 _tensor_is_contiguous = torch.Tensor.is_contiguous
 _tensor_stride = torch.Tensor.stride
+
+
+@lru_cache(maxsize=None)
+def _is_c588(device_index):
+    return "C588" in torch.cuda.get_device_name(device_index)
+
+
+@triton.jit(do_not_specialize=["rows", "shared_id", "scale"])
+def _append_dynamic_four_one(
+    ids, weights, out_ids, out_weights, rows, shared_id, scale
+):
+    idx = tl.program_id(0) * 256 + tl.arange(0, 256)
+    row = idx // 5
+    col = idx % 5
+    source = row * 4 + col
+    routed = (row < rows) & (col < 4)
+    ids_bits = tl.load(ids + source, routed, other=shared_id)
+    weight_bits = tl.load(
+        weights.to(tl.pointer_type(tl.uint32)) + source,
+        routed,
+        other=scale.to(tl.uint32, bitcast=True),
+    )
+    tl.store(out_ids + idx, ids_bits, row < rows)
+    tl.store(
+        out_weights.to(tl.pointer_type(tl.uint32)) + idx,
+        weight_bits,
+        row < rows,
+    )
 
 
 @triton.jit
@@ -128,7 +158,33 @@ def fused_append_shared_experts(
         if _tensor_is_contiguous(topk_ids) and _tensor_is_contiguous(
             topk_weights
         ):
-            if m >= 12288 and k == 8 and (s == 1):
+            if (
+                k == 4
+                and s == 1
+                and m <= 4096
+                and isinstance(scale_factor, float)
+                and 0.0 < scale_factor <= 1.0
+                and isinstance(N, int)
+                and 0 <= N < 2**31
+                and topk_ids.is_cuda
+                and topk_ids.dtype == torch.int32
+                and topk_weights.dtype == torch.float32
+                and topk_weights.shape == topk_ids.shape
+                and topk_weights.device == topk_ids.device
+                and _is_c588(topk_ids.device.index)
+            ):
+                _append_dynamic_four_one.run(
+                    topk_ids,
+                    topk_weights,
+                    ids,
+                    weights,
+                    m,
+                    N,
+                    scale_factor,
+                    grid=((5 * m + 255) // 256,),
+                    warmup=False,
+                )
+            elif m >= 12288 and k == 8 and (s == 1):
                 _bits_large_append.run(
                     topk_ids,
                     topk_weights,
