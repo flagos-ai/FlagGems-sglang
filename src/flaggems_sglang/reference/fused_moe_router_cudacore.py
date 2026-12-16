@@ -16,7 +16,9 @@ import torch
 
 
 def reference(x, router_weight, topk, moe_softcapping, correction_bias=None):
-    logits = torch.matmul(x.to(torch.float64), router_weight.to(torch.float64).t()).float()
+    logits = torch.matmul(
+        x.to(torch.float64), router_weight.to(torch.float64).t()
+    ).float()
     if moe_softcapping != 0:
         logits = torch.tanh(logits / moe_softcapping) * moe_softcapping
     if correction_bias is not None:

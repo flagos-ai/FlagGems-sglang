@@ -21,4 +21,6 @@ from flaggems_sglang.reference.awq_dequantize import reference as _dequantize
 
 def reference(input, qweight, scales, qzeros, split_k_iters):
     w_deq = _dequantize(qweight, scales, qzeros)
-    return torch.matmul(input.to(torch.float64), w_deq.to(torch.float64)).to(input.dtype)
+    return torch.matmul(input.to(torch.float64), w_deq.to(torch.float64)).to(
+        input.dtype
+    )
