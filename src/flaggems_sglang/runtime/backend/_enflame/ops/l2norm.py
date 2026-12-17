@@ -13,6 +13,7 @@
 # limitations under the License.
 
 """FP32 last-dimension L2 normalization with grouped rows."""
+
 import torch
 import triton
 import triton.language as tl
@@ -57,8 +58,10 @@ def _install_l2norm_gcuir_compat():
     toolkit.gcu_compiler_opt = gcu_compiler_opt_compat
 
 
-# _install_l2norm_gcuir_compat()  # DISABLED 2026-11-11 重放剥离: 私有 GCUIR shim 按现行策略禁用(5dc28b9);
-# slice_pad_start 7vs8 系旧工具链缺陷,P01a 定案后 fresh 编译无需垫片(bmm_chunk 同批先例)
+# _install_l2norm_gcuir_compat()  # DISABLED 2026-11-11 replay strip:
+# private GCUIR shim disabled by current policy (5dc28b9);
+# slice_pad_start 7-vs-8 is a legacy toolchain defect; fresh compiles need no
+# shim after P01a ruling (bmm_chunk precedent)
 
 
 @triton.jit

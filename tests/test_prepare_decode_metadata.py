@@ -516,4 +516,10 @@ def test_invalid_version(monkeypatch):
     "case", CASES, ids=[case_config["index"] for case_config in CASES]
 )
 def test_triton_baseline(case):
+    if flaggems_sglang.vendor_name == "enflame" and case["params"]["B"] != 0:
+        pytest.skip(
+            "shared triton baseline hardcodes CUDA/ROCm/NPU device types; "
+            "GCU metadata tensors are rejected except for the zero-batch "
+            "early return"
+        )
     check(triton_baseline, case)

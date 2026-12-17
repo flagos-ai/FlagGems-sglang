@@ -26,7 +26,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    cfg.cast_skip_mark(torch.float8_e4m3fn)
+    if flaggems_sglang.vendor_name != "enflame"
+    else []
+)
 
 
 _TOLERANCES = {
@@ -67,22 +71,47 @@ def _quantize_mx(x):
     scale = torch.exp2(exp)
     # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
     # narrow cast runs on CPU and the bytes move back intact.
-    xq = narrow_cast(
-        (xg / scale.unsqueeze(-1)).clamp(-_FP8_MAX, _FP8_MAX),
-        torch.float8_e4m3fn,
-    )
+    scaled = (xg / scale.unsqueeze(-1)).clamp(-_FP8_MAX, _FP8_MAX)
+    if flaggems_sglang.vendor_name == "enflame":
+        # torch_gcu aborts on device-side fp8 casts; cast on CPU, copy bytes back.
+        xq = (
+            scaled.cpu()
+            .to(torch.float8_e4m3fn)
+            .view(torch.uint8)
+            .to(x.device)
+            .view(torch.float8_e4m3fn)
+        )
+    else:
+        xq = narrow_cast(scaled, torch.float8_e4m3fn)
     scale_u8 = (exp + 127).to(torch.uint8)
     return xq.reshape(m, k), scale_u8
 
 
 def _case(m, k, n, output_dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    a_f = torch.randn(
-        m, k, dtype=torch.float32, device=flaggems_sglang.device, generator=g
-    )
-    b_f = torch.randn(
-        n, k, dtype=torch.float32, device=flaggems_sglang.device, generator=g
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator; draw on CPU then move.
+        a_f = torch.randn(
+            m, k, dtype=torch.float32, device=g.device, generator=g
+        ).to(flaggems_sglang.device)
+        b_f = torch.randn(
+            n, k, dtype=torch.float32, device=g.device, generator=g
+        ).to(flaggems_sglang.device)
+    else:
+        a_f = torch.randn(
+            m,
+            k,
+            dtype=torch.float32,
+            device=flaggems_sglang.device,
+            generator=g,
+        )
+        b_f = torch.randn(
+            n,
+            k,
+            dtype=torch.float32,
+            device=flaggems_sglang.device,
+            generator=g,
+        )
     a, a_scale = _quantize_mx(a_f)
     b, b_scale = _quantize_mx(b_f)
     return dict(
@@ -124,12 +153,20 @@ def test_mxfp8_block_scaled_matmul(case_idx):
 
     expected = get_reference("mxfp8_block_scaled_matmul")(**kwargs)
 
-    # The vendor backend shadows the generic module; importing
-    # flaggems_sglang.ops.* directly would bypass that dispatch.
-    mxfp8_block_scaled_matmul = flaggems_sglang.get_op(
-        "mxfp8_block_scaled_matmul"
-    )
-    if mxfp8_block_scaled_matmul is None:
+    try:
+        # The vendor backend shadows the generic module; importing
+        # flaggems_sglang.ops.* directly would bypass that dispatch.
+        if flaggems_sglang.vendor_name == "enflame":
+            mxfp8_block_scaled_matmul = flaggems_sglang.get_op(
+                "mxfp8_block_scaled_matmul"
+            )
+        else:
+            mxfp8_block_scaled_matmul = flaggems_sglang.get_op(
+                "mxfp8_block_scaled_matmul"
+            )
+        if mxfp8_block_scaled_matmul is None:
+            raise ImportError
+    except (ImportError, ModuleNotFoundError):
         pytest.skip(
             "quantization/mxfp8_block_scaled_matmul ops module not found"
         )

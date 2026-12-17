@@ -78,12 +78,23 @@ def _case(
     device = flaggems_sglang.device
     g = create_generator(device, seed=seed)
     n = n_routed + n_shared
-    logits = torch.randn(
-        m, n, generator=g, device=device, dtype=torch.float32
-    ).to(dtype)
-    bias = 0.1 * torch.randn(
-        n_routed, generator=g, device=device, dtype=torch.float32
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device draws reject the CPU generator from create_generator.
+        logits = (
+            torch.randn(m, n, generator=g, device="cpu", dtype=torch.float32)
+            .to(dtype)
+            .to(device)
+        )
+        bias = 0.1 * torch.randn(
+            n_routed, generator=g, device="cpu", dtype=torch.float32
+        ).to(device)
+    else:
+        logits = torch.randn(
+            m, n, generator=g, device=device, dtype=torch.float32
+        ).to(dtype)
+        bias = 0.1 * torch.randn(
+            n_routed, generator=g, device=device, dtype=torch.float32
+        )
     global_scale_t = torch.tensor(
         global_scale, device=device, dtype=torch.float32
     )

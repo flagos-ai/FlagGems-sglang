@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -62,25 +63,51 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(bs, draft_token_num=8, max_batch=4096, pool_len=8192, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    req_to_token = torch.randint(
-        0,
-        1 << 20,
-        (max_batch, pool_len),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
-    pool_idx = torch.randperm(max_batch, device=cfg.device, generator=g)[
-        :bs
-    ].to(torch.int32)
-    start_offset = torch.randint(
-        0,
-        pool_len - draft_token_num,
-        (bs,),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randint/randperm reject CPU generators; draw on CPU and move.
+        req_to_token = torch.randint(
+            0,
+            1 << 20,
+            (max_batch, pool_len),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+        pool_idx = (
+            torch.randperm(
+                max_batch, device="cpu", generator=g, dtype=torch.int32
+            )[:bs]
+            .to(torch.int32)
+            .to(cfg.device)
+        )
+        start_offset = torch.randint(
+            0,
+            pool_len - draft_token_num,
+            (bs,),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+    else:
+        req_to_token = torch.randint(
+            0,
+            1 << 20,
+            (max_batch, pool_len),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
+        pool_idx = torch.randperm(max_batch, device=cfg.device, generator=g)[
+            :bs
+        ].to(torch.int32)
+        start_offset = torch.randint(
+            0,
+            pool_len - draft_token_num,
+            (bs,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
     return dict(
         req_pool_indices=pool_idx,
         req_to_token=req_to_token,

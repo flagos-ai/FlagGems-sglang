@@ -70,6 +70,12 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame create_generator yields a CPU generator, which device RNG rejects.
+    draw_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     s = sum(seg_lens)
     total_vocab = vocab_size + num_extra
     input_ids = torch.randint(
@@ -77,7 +83,7 @@ def _case(
         total_vocab,
         (s,),
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.int64,
     )
     weights = torch.randn(
@@ -85,7 +91,7 @@ def _case(
         r,
         vocab_size,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     extra_embeddings = None
@@ -95,9 +101,14 @@ def _case(
             num_extra,
             r,
             generator=g,
-            device=flaggems_sglang.device,
+            device=draw_device,
             dtype=torch.float32,
         ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        input_ids = input_ids.to(flaggems_sglang.device)
+        weights = weights.to(flaggems_sglang.device)
+        if extra_embeddings is not None:
+            extra_embeddings = extra_embeddings.to(flaggems_sglang.device)
     weight_indices = [i % num_lora for i in range(len(seg_lens))]
     batch_info = make_batch_info(
         seg_lens, weight_indices, lora_ranks=[r] * num_lora

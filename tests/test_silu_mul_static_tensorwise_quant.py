@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.testing.device_utils import widen_fp8
@@ -26,7 +27,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    cfg.cast_skip_mark()
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 # ---------------------------------------------------------------------------
@@ -81,9 +86,15 @@ def _check(actual, expected):
 def _case(num_tokens, max_tokens=None, intermediate=2048, seed=0):
     g = create_generator(cfg.device, seed=seed)
     max_tokens = max_tokens or num_tokens
-    x = torch.randn(
-        max_tokens, 2 * intermediate, device=cfg.device, generator=g
-    ).to(torch.bfloat16)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU then move.
+        x = torch.randn(
+            max_tokens, 2 * intermediate, device="cpu", generator=g
+        ).to(device=cfg.device, dtype=torch.bfloat16)
+    else:
+        x = torch.randn(
+            max_tokens, 2 * intermediate, device=cfg.device, generator=g
+        ).to(torch.bfloat16)
     # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; allocate int8 and
     # view as fp8 (bytes are identical to a zeroed fp8 buffer).
     return dict(

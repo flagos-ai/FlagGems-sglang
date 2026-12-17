@@ -15,6 +15,7 @@
 """Benchmark for diffusion/rmsnorm_scale."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import rmsnorm_scale as workload
@@ -26,6 +27,14 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     rows, dim = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU and move.
+        args = workload.build_inputs(
+            {"rows": rows, "dim": dim}, cur_dtype, "cpu"
+        )[0]
+        return tuple(
+            a.to(device) if isinstance(a, torch.Tensor) else a for a in args
+        )
     return workload.build_inputs(
         {"rows": rows, "dim": dim}, cur_dtype, device
     )[0]

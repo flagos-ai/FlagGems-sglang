@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+
 import torch
 import triton
 import triton.language as tl
@@ -22,27 +24,13 @@ _STREAMING_W_LARGE_BATCH = 2048
 _STREAMING_TREE_K = 8
 _SMALL_BATCH_LIMIT = 48
 
-# int64 tensors are int32-backed (Long->Int storage) unless true 64-bit
-# support is enabled (TORCH_GCU_ENABLE_INT64_AND_UINT64). Probe the real
-# layout once per device instead of assuming: with true 64-bit storage an
-# int32 view of an int64 tensor interleaves low/high words, which scrambles
-# every value the kernel writes through the view.
-_I64_WORD_STRIDE = None  # 1 = packed int32 words, 2 = true int64 words
 
-
-def _int64_word_stride(device):
-    global _I64_WORD_STRIDE
-    if _I64_WORD_STRIDE is None:
-        probe = torch.zeros(4, dtype=torch.int64, device=device)
-        probe[2] = 7
-        words = probe.view(torch.int32).tolist()
-        if len(words) == 8 and words[4] == 7 and words[5] == 0:
-            _I64_WORD_STRIDE = 2  # true 64-bit storage: low word at 2*i
-        elif len(words) >= 3 and words[2] == 7:
-            _I64_WORD_STRIDE = 1  # packed int32 storage: consecutive words
-        else:
-            _I64_WORD_STRIDE = 2
-    return _I64_WORD_STRIDE
+def _int64_word_stride():
+    # torch_gcu without TORCH_GCU_ENABLE_INT64_AND_UINT64 keeps ATen int64
+    # values as compact int32 words (element j at word j); with the gate on,
+    # values sit in the low word of each 8-byte slot (word 2*j).
+    enabled = os.environ.get("TORCH_GCU_ENABLE_INT64_AND_UINT64")
+    return 2 if enabled in ("1", "true") else 1
 
 
 @triton.jit
@@ -64,11 +52,18 @@ def _write_outputs(
     BLOCK_DRAFT: tl.constexpr,
     DRAFT_TOKEN_COLUMN: tl.constexpr,
     HAS_DRAFT_TOKENS: tl.constexpr,
+    WORD_STRIDE: tl.constexpr,
+    DRAFT_WORD_STRIDE: tl.constexpr,
 ):
     tl.store(topk_p_ptr + row, 1.0)
-    tl.store(topk_index_ptr + row, selected_index)
+    tl.store(topk_index_ptr + row * WORD_STRIDE, selected_index)
+    if WORD_STRIDE == 2:
+        tl.store(topk_index_ptr + row * WORD_STRIDE + 1, selected_index >> 31)
     position = tl.load(positions_ptr + row * stride_positions)
-    tl.store(out_positions_ptr + row, position + 1)
+    new_position = position + 1
+    tl.store(out_positions_ptr + row * WORD_STRIDE, new_position)
+    if WORD_STRIDE == 2:
+        tl.store(out_positions_ptr + row * WORD_STRIDE + 1, new_position >> 31)
 
     if HAS_DRAFT_TOKENS:
         columns = tl.arange(0, BLOCK_DRAFT)
@@ -92,6 +87,15 @@ def _write_outputs(
             values,
             mask=mask,
         )
+        if DRAFT_WORD_STRIDE == 2:
+            tl.store(
+                out_draft_tokens_ptr
+                + row * stride_out_draft_batch
+                + columns * stride_out_draft_column
+                + 1,
+                values >> 31,
+                mask=mask,
+            )
 
 
 @triton.jit
@@ -117,6 +121,8 @@ def _draft_topk1_streaming_kernel(
     BLOCK_DRAFT: tl.constexpr,
     DRAFT_TOKEN_COLUMN: tl.constexpr,
     HAS_DRAFT_TOKENS: tl.constexpr,
+    WORD_STRIDE: tl.constexpr,
+    DRAFT_WORD_STRIDE: tl.constexpr,
 ):
     # One program per row; per loop iteration K independent W-wide loads are
     # issued back-to-back (GCU400 exposes per-iteration load latency unless
@@ -209,6 +215,8 @@ def _draft_topk1_streaming_kernel(
         BLOCK_DRAFT,
         DRAFT_TOKEN_COLUMN,
         HAS_DRAFT_TOKENS,
+        WORD_STRIDE,
+        DRAFT_WORD_STRIDE,
     )
 
 
@@ -235,17 +243,16 @@ def chunk_topk1_outputs(
         device=device,
     )
     stride_positions = positions.stride(0)
-    positions_ptr = positions
-    topk_index_ptr = topk_index
-    out_positions_ptr = out_positions
-    if positions.dtype == torch.int64 and _int64_word_stride(device) == 1:
-        # int64 tensors are int32-backed (Long->Int storage); one int32 word
-        # per logical element, so the kernel addresses them through plain
-        # int32 views without flattening (explicit strides drive addressing).
-        positions_ptr = positions.view(torch.int32)
-        topk_index_ptr = topk_index.view(torch.int32)
-        out_positions_ptr = out_positions.view(torch.int32)
-        stride_positions = 1
+    word_stride = _int64_word_stride()
+    positions_ptr = (
+        positions
+        if positions.dtype == torch.int32
+        else positions.view(torch.int32)
+    )
+    if positions.dtype != torch.int32:
+        stride_positions = positions.stride(0) * word_stride
+    topk_index_ptr = topk_index.view(torch.int32)
+    out_positions_ptr = out_positions.view(torch.int32)
 
     has_draft_tokens = draft_tokens is not None
     if has_draft_tokens:
@@ -254,16 +261,14 @@ def chunk_topk1_outputs(
         if normalized_column < 0:
             normalized_column += draft_size
         out_draft_tokens = torch.empty_like(draft_tokens)
-        if (
-            draft_tokens.dtype == torch.int64
-            and _int64_word_stride(device) == 1
-        ):
+        if draft_tokens.dtype == torch.int64:
             draft_tokens_ptr = draft_tokens.view(torch.int32)
             out_draft_tokens_ptr = out_draft_tokens.view(torch.int32)
-            stride_draft_batch = draft_size
-            stride_draft_column = 1
-            stride_out_draft_batch = draft_size
-            stride_out_draft_column = 1
+            stride_draft_batch = draft_size * word_stride
+            stride_draft_column = word_stride
+            stride_out_draft_batch = draft_size * word_stride
+            stride_out_draft_column = word_stride
+            draft_word_stride = word_stride
         else:
             draft_tokens_ptr = draft_tokens
             out_draft_tokens_ptr = out_draft_tokens
@@ -271,6 +276,7 @@ def chunk_topk1_outputs(
             stride_draft_column = draft_tokens.stride(1)
             stride_out_draft_batch = out_draft_tokens.stride(0)
             stride_out_draft_column = out_draft_tokens.stride(1)
+            draft_word_stride = 1
         block_draft = triton.next_power_of_2(draft_size)
     else:
         draft_size = 0
@@ -282,6 +288,7 @@ def chunk_topk1_outputs(
         stride_draft_column = 0
         stride_out_draft_batch = 0
         stride_out_draft_column = 0
+        draft_word_stride = 1
         block_draft = 1
 
     output_args = (
@@ -302,6 +309,8 @@ def chunk_topk1_outputs(
         "BLOCK_DRAFT": block_draft,
         "DRAFT_TOKEN_COLUMN": normalized_column,
         "HAS_DRAFT_TOKENS": has_draft_tokens,
+        "WORD_STRIDE": word_stride,
+        "DRAFT_WORD_STRIDE": draft_word_stride,
     }
     return (
         topk_p,

@@ -94,13 +94,19 @@ def _case(
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
     seqlen = nchunks * chunk_size
+    # enflame create_generator yields a CPU generator, which device RNG rejects.
+    draw_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     a = torch.randn(
         batch,
         seqlen,
         ngroups,
         k,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     b = torch.randn(
@@ -109,9 +115,12 @@ def _case(
         ngroups,
         k,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        a = a.to(flaggems_sglang.device)
+        b = b.to(flaggems_sglang.device)
     return dict(
         a=a,
         b=b,

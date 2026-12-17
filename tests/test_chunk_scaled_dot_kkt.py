@@ -74,36 +74,73 @@ def _case(
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
     t = nchunks * chunk_size
-    k = torch.randn(
-        batch,
-        t,
-        hg,
-        k_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
-    beta = torch.rand(
-        batch,
-        t,
-        h,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    )
-    g_cumsum = None
-    if use_g:
-        raw = (
-            -torch.rand(
+    if flaggems_sglang.vendor_name == "enflame":
+        # torch_gcu rejects a CPU generator paired with a device randn.
+        k = (
+            torch.randn(
                 batch,
                 t,
-                h,
+                hg,
+                k_dim,
                 generator=g,
-                device=flaggems_sglang.device,
+                device="cpu",
                 dtype=torch.float32,
             )
-            * 0.1
+            .to(dtype)
+            .to(flaggems_sglang.device)
         )
+        beta = torch.rand(
+            batch,
+            t,
+            h,
+            generator=g,
+            device="cpu",
+            dtype=torch.float32,
+        ).to(flaggems_sglang.device)
+    else:
+        k = torch.randn(
+            batch,
+            t,
+            hg,
+            k_dim,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
+        beta = torch.rand(
+            batch,
+            t,
+            h,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        )
+    g_cumsum = None
+    if use_g:
+        if flaggems_sglang.vendor_name == "enflame":
+            raw = (
+                -torch.rand(
+                    batch,
+                    t,
+                    h,
+                    generator=g,
+                    device="cpu",
+                    dtype=torch.float32,
+                ).to(flaggems_sglang.device)
+                * 0.1
+            )
+        else:
+            raw = (
+                -torch.rand(
+                    batch,
+                    t,
+                    h,
+                    generator=g,
+                    device=flaggems_sglang.device,
+                    dtype=torch.float32,
+                )
+                * 0.1
+            )
         g_cumsum = (
             raw.view(batch, nchunks, chunk_size, h)
             .cumsum(dim=2)

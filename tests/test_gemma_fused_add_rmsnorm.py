@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -65,16 +66,41 @@ _EPS = 1e-6
 def _case(shape, dtype=torch.bfloat16, seed=0):
     g = create_generator(cfg.device, seed=seed)
     n = shape[-1]
-    x = torch.randn(
-        *shape, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    residual = torch.randn(
-        *shape, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    weight = (
-        0.5
-        * torch.randn(n, dtype=torch.float32, device=cfg.device, generator=g)
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator; draw on CPU then move.
+        x = (
+            torch.randn(*shape, dtype=torch.float32, device="cpu", generator=g)
+            .to(dtype)
+            .to(cfg.device)
+        )
+        residual = (
+            torch.randn(*shape, dtype=torch.float32, device="cpu", generator=g)
+            .to(dtype)
+            .to(cfg.device)
+        )
+        weight = (
+            (
+                0.5
+                * torch.randn(
+                    n, dtype=torch.float32, device="cpu", generator=g
+                )
+            )
+            .to(dtype)
+            .to(cfg.device)
+        )
+    else:
+        x = torch.randn(
+            *shape, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+        residual = torch.randn(
+            *shape, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+        weight = (
+            0.5
+            * torch.randn(
+                n, dtype=torch.float32, device=cfg.device, generator=g
+            )
+        ).to(dtype)
     return dict(x=x, residual=residual, weight=weight, eps=_EPS, check=_check)
 
 

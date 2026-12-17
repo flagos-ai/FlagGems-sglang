@@ -240,6 +240,10 @@ def _rows1d(
                 tl.store(Y + row * D + c, product + sh)
 
 
+def create_device_generator(device, seed):
+    return torch.Generator(device=device).manual_seed(seed)
+
+
 def scale_residual_rmsnorm_scale_shift(
     residual, update, gate, weight, scale, shift, eps
 ):

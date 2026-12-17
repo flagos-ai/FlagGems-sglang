@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -25,7 +26,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.uint64)
+pytestmark = (
+    cfg.cast_skip_mark(torch.uint64)
+    if flaggems_sglang.vendor_name != "enflame"
+    else []
+)
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +53,12 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
     )
     tol.update(overrides)
     equal_nan = tol.pop("equal_nan", True)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU comparison kernels abort on uint32; int64 is an exact carrier.
+        if actual.dtype == torch.uint32:
+            actual = actual.to(torch.int64)
+        if expected.dtype == torch.uint32:
+            expected = expected.to(torch.int64)
     torch.testing.assert_close(
         actual.to(torch.float32) if actual.dtype.is_floating_point else actual,
         (
@@ -66,7 +77,10 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(n, m, seed=0):
-    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=cfg.device).manual_seed(seed)
+    else:
+        g = create_generator(cfg.device, seed=seed)
     s = torch.randint(
         0, 1 << 30, (n,), dtype=torch.int32, device=cfg.device, generator=g
     )

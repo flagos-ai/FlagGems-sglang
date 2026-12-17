@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -71,27 +72,58 @@ def _case(
 ):
     g = create_generator(cfg.device, seed=seed)
     shape = (tokens, rope_dim) if heads is None else (tokens, heads, rope_dim)
-    x = torch.randn(
-        *shape, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
     rows = 4096 if use_pos else tokens
-    angle = (
-        torch.rand(rows, rope_dim // 2, device=cfg.device, generator=g)
-        * 6.283185307
-    )
-    freqs_cis = torch.polar(torch.ones_like(angle), angle).to(torch.complex64)
-    positions = (
-        torch.randint(
-            0,
-            rows,
-            (tokens,),
-            device=cfg.device,
-            generator=g,
-            dtype=torch.int32,
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects CPU generators; draw on CPU then move.
+        x = (
+            torch.randn(*shape, dtype=torch.float32, device="cpu", generator=g)
+            .to(dtype)
+            .to(cfg.device)
         )
-        if use_pos
-        else None
-    )
+        angle = (
+            torch.rand(rows, rope_dim // 2, device="cpu", generator=g)
+            * 6.283185307
+        )
+        freqs_cis = (
+            torch.polar(torch.ones_like(angle), angle)
+            .to(torch.complex64)
+            .to(cfg.device)
+        )
+        positions = (
+            torch.randint(
+                0,
+                rows,
+                (tokens,),
+                device="cpu",
+                generator=g,
+                dtype=torch.int32,
+            ).to(cfg.device)
+            if use_pos
+            else None
+        )
+    else:
+        x = torch.randn(
+            *shape, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+        angle = (
+            torch.rand(rows, rope_dim // 2, device=cfg.device, generator=g)
+            * 6.283185307
+        )
+        freqs_cis = torch.polar(torch.ones_like(angle), angle).to(
+            torch.complex64
+        )
+        positions = (
+            torch.randint(
+                0,
+                rows,
+                (tokens,),
+                device=cfg.device,
+                generator=g,
+                dtype=torch.int32,
+            )
+            if use_pos
+            else None
+        )
     return dict(
         x=x.contiguous(),
         freqs_cis=freqs_cis,

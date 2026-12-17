@@ -599,6 +599,8 @@ class Benchmark:
             return None
 
     def unpack_to_args_kwargs(self, input_tuple: Tuple[Any, ...]):
+        if vendor_name == "enflame" and isinstance(input_tuple, dict):
+            input_tuple = (input_tuple,)
         args = []
         kwargs = {}
         if isinstance(input_tuple, dict):

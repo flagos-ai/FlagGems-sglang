@@ -26,7 +26,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 _TOLERANCES = {
@@ -62,13 +66,22 @@ _GROUP = 128
 def _case(rows_per_expert, k, seed=0, dtype=torch.bfloat16):
     g = create_generator(flaggems_sglang.device, seed=seed)
     m_total = sum(rows_per_expert)
-    A = torch.randn(
-        m_total,
-        k,
-        dtype=torch.float32,
-        device=flaggems_sglang.device,
-        generator=g,
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        A = (
+            torch.randn(
+                m_total, k, dtype=torch.float32, device=g.device, generator=g
+            )
+            .to(flaggems_sglang.device)
+            .to(dtype)
+        )
+    else:
+        A = torch.randn(
+            m_total,
+            k,
+            dtype=torch.float32,
+            device=flaggems_sglang.device,
+            generator=g,
+        ).to(dtype)
     offs = torch.tensor(
         [0] + list(torch.tensor(rows_per_expert).cumsum(0).tolist()),
         dtype=torch.int32,

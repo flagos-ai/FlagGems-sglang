@@ -32,17 +32,44 @@ def _input_fn(shape, cur_dtype, device):
     seg_lens, num_lora, h, kv_lora_rank, rank = shape
     g = create_generator(device, seed=0)
     s = sum(seg_lens)
-    attn_output = torch.randn(
-        s, h, kv_lora_rank, generator=g, device=device, dtype=torch.float32
-    ).to(cur_dtype)
-    a_buf = torch.randn(
-        num_lora,
-        rank,
-        kv_lora_rank,
-        generator=g,
-        device=device,
-        dtype=torch.float32,
-    ).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame create_generator returns a CPU generator, so draws run on CPU.
+        attn_output = (
+            torch.randn(
+                s,
+                h,
+                kv_lora_rank,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        a_buf = (
+            torch.randn(
+                num_lora,
+                rank,
+                kv_lora_rank,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+    else:
+        attn_output = torch.randn(
+            s, h, kv_lora_rank, generator=g, device=device, dtype=torch.float32
+        ).to(cur_dtype)
+        a_buf = torch.randn(
+            num_lora,
+            rank,
+            kv_lora_rank,
+            generator=g,
+            device=device,
+            dtype=torch.float32,
+        ).to(cur_dtype)
     batch_info = make_batch_info(
         list(seg_lens),
         [i % num_lora for i in range(len(seg_lens))],

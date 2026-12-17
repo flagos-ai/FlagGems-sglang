@@ -59,6 +59,22 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _x(m, n, dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a CPU generator for device RNG; draw on CPU then move.
+        return (
+            (
+                torch.randn(
+                    m,
+                    n,
+                    generator=g,
+                    device="cpu",
+                    dtype=torch.float32,
+                )
+                * 20
+            )
+            .to(flaggems_sglang.device)
+            .to(dtype)
+        )
     return (
         torch.randn(
             m,

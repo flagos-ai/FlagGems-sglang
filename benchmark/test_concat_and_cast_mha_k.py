@@ -15,6 +15,7 @@
 """Benchmark for kvcache/concat_and_cast_mha_k."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import concat_and_cast_mha_k as workload
@@ -28,6 +29,30 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators and device randn with CPU ones.
+        num_tokens, num_heads, nope_dim, rope_dim = shape
+        g = torch.Generator(device="cpu").manual_seed(0)
+        k = torch.zeros(
+            num_tokens,
+            num_heads,
+            nope_dim + rope_dim,
+            dtype=cur_dtype,
+            device=device,
+        )
+        k_nope = (
+            torch.randn(
+                num_tokens, num_heads, nope_dim, device="cpu", generator=g
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        k_rope = (
+            torch.randn(num_tokens, 1, rope_dim, device="cpu", generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        return k, k_nope, k_rope
     return workload.build_case(shape, cur_dtype, device)
 
 

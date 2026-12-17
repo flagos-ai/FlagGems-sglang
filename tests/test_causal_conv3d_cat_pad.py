@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.utils.rng_utils import create_generator
 
@@ -63,6 +64,14 @@ def _case(b, c, t, h, w, cache_t, padding, seed=0, dtype=torch.bfloat16):
     g = create_generator(cfg.device, seed=seed)
 
     def _t(*shape):
+        if flaggems_sglang.vendor_name == "enflame":
+            return (
+                torch.randn(
+                    *shape, dtype=torch.float32, device=g.device, generator=g
+                )
+                .to(cfg.device)
+                .to(dtype)
+            )
         return torch.randn(
             *shape, dtype=torch.float32, device=cfg.device, generator=g
         ).to(dtype)

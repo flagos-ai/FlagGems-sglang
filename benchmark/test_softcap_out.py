@@ -15,6 +15,7 @@
 """Benchmark for activation_norm/softcap_out."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import softcap_out as workload
@@ -26,6 +27,12 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     m, n = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; build on CPU then move.
+        args, _ = workload.build_inputs({"m": m, "n": n}, cur_dtype, "cpu")
+        return tuple(
+            t.to(device) if isinstance(t, torch.Tensor) else t for t in args
+        )
     args, _ = workload.build_inputs({"m": m, "n": n}, cur_dtype, device)
     return args
 

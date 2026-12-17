@@ -69,34 +69,29 @@ def _case(
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
     state_len = state_len if state_len is not None else width - 1
-    x = torch.randn(
-        batch,
-        dim,
-        seqlen,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
+
+    def _randn(*shape):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame device randn rejects the CPU generator from create_generator.
+            return torch.randn(
+                *shape,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            ).to(flaggems_sglang.device)
+        return torch.randn(
+            *shape,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        )
+
+    x = _randn(batch, dim, seqlen).to(dtype)
     if seqlen == 1:
         x = x.squeeze(-1)
-    conv_state = torch.randn(
-        batch,
-        dim,
-        state_len,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
-    weight = torch.randn(
-        dim,
-        width,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
-    bias = torch.randn(
-        dim, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
+    conv_state = _randn(batch, dim, state_len).to(dtype)
+    weight = _randn(dim, width).to(dtype)
+    bias = _randn(dim).to(dtype)
     return dict(
         x=x, conv_state=conv_state, weight=weight, bias=bias, check=_check
     )

@@ -32,14 +32,19 @@ def _input_fn(shape, cur_dtype, device):
     (s,) = shape
     heads = 32
     g = create_generator(device, seed=0)
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     x = torch.randn(
-        1, s, heads, _HEAD_DIM, dtype=torch.float32, device=device, generator=g
+        1, s, heads, _HEAD_DIM, dtype=torch.float32, device=src, generator=g
     ).to(cur_dtype)
+    if src != device:
+        x = x.to(device)
     weight = (
-        torch.randn(_HEAD_DIM, dtype=torch.float32, device=device, generator=g)
+        torch.randn(_HEAD_DIM, dtype=torch.float32, device=src, generator=g)
         .to(cur_dtype)
         .contiguous()
     )
+    if src != device:
+        weight = weight.to(device).contiguous()
     yield dict(x=x, weight=weight, eps=1e-6)
 
 

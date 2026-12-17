@@ -59,21 +59,26 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _x(m, k, dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    return (
-        (
-            torch.rand(
-                m,
-                k,
-                generator=g,
-                device=flaggems_sglang.device,
-                dtype=torch.float32,
-            )
-            * 2
-            - 1
-        )
-        .to(dtype)
-        .contiguous()
+    # enflame device RNG rejects the CPU generator from create_generator.
+    rng_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
     )
+    x = (
+        torch.rand(
+            m,
+            k,
+            generator=g,
+            device=rng_device,
+            dtype=torch.float32,
+        )
+        * 2
+        - 1
+    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        x = x.to(flaggems_sglang.device)
+    return x.contiguous()
 
 
 def _check(actual, expected):

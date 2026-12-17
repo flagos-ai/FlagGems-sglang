@@ -21,6 +21,7 @@ follows the spec from kernel-comp-baseline/problems/rope/mrope_fused.
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -70,23 +71,30 @@ def test_mrope_fused(case):
     seed = 42
 
     g = create_generator(device, seed=seed)
+    # enflame device RNG rejects a CPU generator; draw on CPU then move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     q = torch.randn(
-        num_tokens, n_qh * head_size, generator=g, device=device, dtype=dtype
+        num_tokens, n_qh * head_size, generator=g, device=src, dtype=dtype
     )
     k = torch.randn(
-        num_tokens, n_kh * head_size, generator=g, device=device, dtype=dtype
+        num_tokens, n_kh * head_size, generator=g, device=src, dtype=dtype
     )
     cos_sin_cache = torch.randn(
-        max_pos, rotary_dim, generator=g, device=device, dtype=dtype
+        max_pos, rotary_dim, generator=g, device=src, dtype=dtype
     )
     positions = torch.randint(
         0,
         max_pos,
         (3, num_tokens),
         generator=g,
-        device=device,
+        device=src,
         dtype=torch.int64,
     )
+    if src != device:
+        q = q.to(device)
+        k = k.to(device)
+        cos_sin_cache = cos_sin_cache.to(device)
+        positions = positions.to(device)
 
     # Reference (pure torch)
     q_ref, k_ref = mrope_fused_ref(

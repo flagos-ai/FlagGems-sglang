@@ -104,57 +104,57 @@ _MAX_TOPK_UNROLL = 16
 
 
 @triton.jit
-def _row8_slots(Idx, E, W, tbi, tbe, tbw, NLE, ROWS, sd, scale):
-    v = tl.load(Idx + tbi + 0).to(tl.int32)
+def _row8_slots(IDX, E, W, tbi, tbe, tbw, NLE, ROWS, sd, scale):
+    v = tl.load(IDX + tbi + 0).to(tl.int32)
     d0 = tl.where(v < 0, v + ROWS, v) * sd
     w0 = tl.where(
         tl.load(E + tbe + 0).to(tl.int32) != NLE,
         tl.load(W + tbw + 0).to(tl.float32) * scale,
         0.0,
     )
-    v = tl.load(Idx + tbi + 1).to(tl.int32)
+    v = tl.load(IDX + tbi + 1).to(tl.int32)
     d1 = tl.where(v < 0, v + ROWS, v) * sd
     w1 = tl.where(
         tl.load(E + tbe + 1).to(tl.int32) != NLE,
         tl.load(W + tbw + 1).to(tl.float32) * scale,
         0.0,
     )
-    v = tl.load(Idx + tbi + 2).to(tl.int32)
+    v = tl.load(IDX + tbi + 2).to(tl.int32)
     d2 = tl.where(v < 0, v + ROWS, v) * sd
     w2 = tl.where(
         tl.load(E + tbe + 2).to(tl.int32) != NLE,
         tl.load(W + tbw + 2).to(tl.float32) * scale,
         0.0,
     )
-    v = tl.load(Idx + tbi + 3).to(tl.int32)
+    v = tl.load(IDX + tbi + 3).to(tl.int32)
     d3 = tl.where(v < 0, v + ROWS, v) * sd
     w3 = tl.where(
         tl.load(E + tbe + 3).to(tl.int32) != NLE,
         tl.load(W + tbw + 3).to(tl.float32) * scale,
         0.0,
     )
-    v = tl.load(Idx + tbi + 4).to(tl.int32)
+    v = tl.load(IDX + tbi + 4).to(tl.int32)
     d4 = tl.where(v < 0, v + ROWS, v) * sd
     w4 = tl.where(
         tl.load(E + tbe + 4).to(tl.int32) != NLE,
         tl.load(W + tbw + 4).to(tl.float32) * scale,
         0.0,
     )
-    v = tl.load(Idx + tbi + 5).to(tl.int32)
+    v = tl.load(IDX + tbi + 5).to(tl.int32)
     d5 = tl.where(v < 0, v + ROWS, v) * sd
     w5 = tl.where(
         tl.load(E + tbe + 5).to(tl.int32) != NLE,
         tl.load(W + tbw + 5).to(tl.float32) * scale,
         0.0,
     )
-    v = tl.load(Idx + tbi + 6).to(tl.int32)
+    v = tl.load(IDX + tbi + 6).to(tl.int32)
     d6 = tl.where(v < 0, v + ROWS, v) * sd
     w6 = tl.where(
         tl.load(E + tbe + 6).to(tl.int32) != NLE,
         tl.load(W + tbw + 6).to(tl.float32) * scale,
         0.0,
     )
-    v = tl.load(Idx + tbi + 7).to(tl.int32)
+    v = tl.load(IDX + tbi + 7).to(tl.int32)
     d7 = tl.where(v < 0, v + ROWS, v) * sd
     w7 = tl.where(
         tl.load(E + tbe + 7).to(tl.int32) != NLE,

@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.testing.device_utils import narrow_cast, widen_fp8
@@ -24,9 +25,13 @@ from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
-# torch_gcu aborts the whole process when casting to these dtypes
-# on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+# torch_gcu aborts the whole process when casting to fp8 on-device; enflame
+# narrows the test inputs on the host so only other vendors need the skip.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +75,10 @@ _QUANT_BLOCK = 128
 
 
 def _case(t, topk, hidden, num_experts, seed=0, drop=0.0):
-    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=cfg.device).manual_seed(seed)
+    else:
+        g = create_generator(cfg.device, seed=seed)
 
     ids = torch.randint(
         0,
@@ -94,12 +102,19 @@ def _case(t, topk, hidden, num_experts, seed=0, drop=0.0):
     # fp8 keeps the payload bit-exact through the copy, which is all this
     # operator does to it; the scales carry the magnitudes. aclnnInplaceCopy
     # has no fp8 kernel on Ascend, so the cast happens on CPU.
-    recv_x = narrow_cast(
-        torch.randn(
-            t, hidden, dtype=torch.float32, device=cfg.device, generator=g
-        ),
-        torch.float8_e4m3fn,
+    raw_x = torch.randn(
+        t, hidden, dtype=torch.float32, device=cfg.device, generator=g
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        recv_x = (
+            raw_x.cpu()
+            .to(torch.float8_e4m3fn)
+            .view(torch.uint8)
+            .to(cfg.device)
+            .view(torch.float8_e4m3fn)
+        )
+    else:
+        recv_x = narrow_cast(raw_x, torch.float8_e4m3fn)
     recv_x_scale = torch.rand(
         t,
         hidden // _QUANT_BLOCK,

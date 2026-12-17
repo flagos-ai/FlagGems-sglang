@@ -16,6 +16,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -60,9 +61,17 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(num_tokens, topk=8, hidden=4096, seed=0):
     g = create_generator(cfg.device, seed=seed)
     n = num_tokens * topk
-    x = torch.randn(num_tokens, hidden, device=cfg.device, generator=g).to(
-        torch.bfloat16
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU then move.
+        x = (
+            torch.randn(num_tokens, hidden, generator=g, device="cpu")
+            .to(cfg.device)
+            .to(torch.bfloat16)
+        )
+    else:
+        x = torch.randn(num_tokens, hidden, device=cfg.device, generator=g).to(
+            torch.bfloat16
+        )
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     dst = (
         torch.randperm(n, generator=create_generator("cpu", seed=seed))

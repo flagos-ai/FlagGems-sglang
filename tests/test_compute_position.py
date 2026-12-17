@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -66,18 +67,39 @@ def _check(actual, expected):
 
 def _case(bs, max_len=128, with_prefix=True, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    seq_lens = torch.randint(
-        1,
-        max_len + 1,
-        (bs,),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
-    if with_prefix:
-        prefix = torch.randint(
-            0, 4096, (bs,), dtype=torch.int32, device=cfg.device, generator=g
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        seq_lens = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=g.device,
+            generator=g,
+        ).to(cfg.device)
+    else:
+        seq_lens = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
         )
+    if with_prefix:
+        if flaggems_sglang.vendor_name == "enflame":
+            prefix = torch.randint(
+                0, 4096, (bs,), dtype=torch.int32, device=g.device, generator=g
+            ).to(cfg.device)
+        else:
+            prefix = torch.randint(
+                0,
+                4096,
+                (bs,),
+                dtype=torch.int32,
+                device=cfg.device,
+                generator=g,
+            )
     else:
         prefix = torch.empty(0, dtype=torch.int32, device=cfg.device)
     return dict(

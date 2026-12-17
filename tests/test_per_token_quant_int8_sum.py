@@ -63,7 +63,10 @@ def _check(actual, expected):
 
 
 def _case(m, n, cal_sum=True, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
     x = (
         torch.randn(m, n, device=flaggems_sglang.device, generator=g)
         .to(torch.bfloat16)
