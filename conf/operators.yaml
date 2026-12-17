@@ -1435,6 +1435,17 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_swiglu_fp8_quant
+    description: Fuse flat-route clamped BF16 SwiGLU and row-major FP8 group quantization.
+    for:
+      - glm53_swiglu_fp8_quant
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.
@@ -2160,6 +2171,20 @@ ops:
       - fused
       - sglang
       - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: prepare_decode_metadata
+    description: |
+      Builds NSA decode lengths, prefix offsets and token-slot page tables in preallocated buffers.
+      Samples physical page IDs and clears invalid tails when persistent request buffers are reused.
+    for:
+      - prepare_decode_metadata
+    labels:
+      - fused
+      - sglang
+      - Attention
     kind:
       - NeuralNetwork
     stages:

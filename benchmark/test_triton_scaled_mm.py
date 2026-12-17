@@ -35,18 +35,6 @@ MORE_SHAPES = [(32, 32, 32), (17, 64, 96)]
 def _input_fn(shape, cur_dtype, device):
     m, k, n = shape
     g = create_generator(device, seed=0)
-    a = torch.clamp(
-        0.1
-        * torch.randn(m, k, dtype=torch.float16, device=device, generator=g),
-        -0.3,
-        0.3,
-    ).to(torch.float8_e4m3fn)
-    b = torch.clamp(
-        0.1
-        * torch.randn(k, n, dtype=torch.float16, device=device, generator=g),
-        -0.3,
-        0.3,
-    ).to(torch.float8_e4m3fn)
     g = torch.Generator(device=device).manual_seed(0)
     # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final narrow
     # cast runs on CPU and the bytes move back intact.

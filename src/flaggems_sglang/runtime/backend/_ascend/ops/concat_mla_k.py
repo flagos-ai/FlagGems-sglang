@@ -16,15 +16,14 @@
 
 Size-dispatched copy of NoPE plus broadcast RoPE into fresh storage:
 
-* Large tensors (>= 2M NoPE elements) take ``torch.cat`` into the
-  preallocated output: the NPU's native copy kernels sustain higher
-  bandwidth than a Triton scatter once the (N+R)-wide output rows grow
-  past the coalescing sweet spot.
-* Canonical power-of-two layouts run a fused-row kernel: one program per
-  token builds the full contiguous (H, N+R) output row with a single
-  store, so every cache line is written exactly once (no read-modify-write
-  from partial rows). This also makes the RoPE broadcast free of the
-  strided 128-byte stores that otherwise halve effective bandwidth.
+* Canonical power-of-two layouts run the fused row kernel: one program owns a
+  whole token row and writes the full contiguous ``(H, N+R)`` block with a
+  single unpredicated store, so each output cache line is written once (no
+  read-modify-write from partial rows) and the RoPE broadcast costs nothing.
+  Each program folds ``STEPS`` tokens spaced by the grid size so the launch
+  keeps every AI Core busy without inflating per-program setup.
+* Large tensors (>= 2M NoPE elements) keep the ``torch.cat`` fallback for
+  shapes the fused row kernel cannot take.
 * Any other shape (odd head counts, unaligned dims, strided inputs) runs
   the block-pointer kernel with boundary-checked rectangular views.
 """
@@ -35,7 +34,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _concat_mla_k_fused_row(
+def _concat_mla_k_row_kernel(
     out_ptr,
     nope_ptr,
     rope_ptr,
@@ -43,22 +42,76 @@ def _concat_mla_k_fused_row(
     N: tl.constexpr,
     R: tl.constexpr,
     NR: tl.constexpr,
+    PROGRAMS: tl.constexpr,
+    STEPS: tl.constexpr,
 ):
-    token = tl.program_id(0)
+    """Fused row copy: ``STEPS`` token rows per program, one contiguous store.
+
+    ``tl.where`` on the column split keeps both loads unmasked over a single
+    rectangular tile, and the store covers the whole ``(H, N+R)`` row so the
+    write side is fully coalesced.
+    """
+    pid = tl.program_id(0)
     heads = tl.arange(0, H)
     cols = tl.arange(0, NR)
-    is_rope = cols >= N
-    nope = tl.load(
-        nope_ptr + token * (H * N) + heads[:, None] * N + cols[None, :],
-        mask=(cols < N)[None, :],
-        other=0,
-    )
-    rope = tl.load(rope_ptr + token * R + (cols - N), mask=is_rope, other=0)
-    rope = tl.broadcast_to(rope[None, :], (H, NR))
-    value = tl.where(is_rope[None, :], rope, nope)
-    tl.store(
-        out_ptr + token * (H * NR) + heads[:, None] * NR + cols[None, :], value
-    )
+    is_rope = (cols >= N)[None, :]
+    for step in range(STEPS):
+        token = pid + step * PROGRAMS
+        nope = tl.load(
+            nope_ptr + token * (H * N) + heads[:, None] * N + cols[None, :],
+            mask=(cols < N)[None, :],
+            other=0,
+        )
+        rope = tl.load(
+            rope_ptr + token * R + (cols - N), mask=(cols >= N), other=0
+        )
+        rope = tl.broadcast_to(rope[None, :], (H, NR))
+        tl.store(
+            out_ptr + token * (H * NR) + heads[:, None] * NR + cols[None, :],
+            tl.where(is_rope, rope, nope),
+        )
+
+
+@triton.jit(do_not_specialize=["tokens"])
+def _concat_mla_k_row_kernel_masked(
+    out_ptr,
+    nope_ptr,
+    rope_ptr,
+    tokens,
+    H: tl.constexpr,
+    N: tl.constexpr,
+    R: tl.constexpr,
+    NR: tl.constexpr,
+    PROGRAMS: tl.constexpr,
+    STEPS: tl.constexpr,
+):
+    """Tail-safe variant: skips steps whose token id is past the end."""
+    pid = tl.program_id(0)
+    heads = tl.arange(0, H)
+    cols = tl.arange(0, NR)
+    is_rope = (cols >= N)[None, :]
+    for step in range(STEPS):
+        token = pid + step * PROGRAMS
+        if token < tokens:
+            nope = tl.load(
+                nope_ptr
+                + token * (H * N)
+                + heads[:, None] * N
+                + cols[None, :],
+                mask=(cols < N)[None, :],
+                other=0,
+            )
+            rope = tl.load(
+                rope_ptr + token * R + (cols - N), mask=(cols >= N), other=0
+            )
+            rope = tl.broadcast_to(rope[None, :], (H, NR))
+            tl.store(
+                out_ptr
+                + token * (H * NR)
+                + heads[:, None] * NR
+                + cols[None, :],
+                tl.where(is_rope, rope, nope),
+            )
 
 
 @triton.jit
@@ -144,11 +197,49 @@ def _can_fuse_fused_row(tokens, heads, nope_dim, rope_dim, k_nope, k_rope):
         return False
     if k_rope.stride() != (rope_dim, rope_dim, 1):
         return False
+    # The row kernel indexes with 32-bit arithmetic, so every element offset
+    # (output rows are the widest: tokens * heads * (nope + rope)) must stay
+    # in range. Past that the caller keeps the native ``torch.cat`` path.
+    if tokens * heads * (nope_dim + rope_dim) >= 2**31:
+        return False
     return True
 
 
+# Launch shape for the fused row kernel, calibrated on this machine with
+# ``do_bench_npu`` (H=128, N=128, R=64). One program per token is far from
+# optimal: a program pays a large fixed setup cost, so folding several token
+# rows into one program while keeping the grid wide is what saturates the
+# AI Cores. Measured best (programs, steps) per token count:
+#   t=8 -> (8,1) 2.08us, t=64 -> (32,2) 3.85us, t=256 -> (128,2) 9.11us,
+#   t=512 -> (256,2) 14.76us (vs 20.94us at (512,1)),
+#   t=1024 -> (256,4) 25.04us, t=4096 -> (512,8) 269.1us (vs 362us for
+#   the native ``torch.cat`` fallback it replaces).
+# So: at least two steps once the grid can be widened, four once the grid
+# hits its cap, and never more than ``_ROW_PROGRAMS_MAX`` programs.
+_ROW_PROGRAMS_MAX = 512
+_ROW_MIN_STEPS_SMALL = 2
+_ROW_MIN_STEPS_LARGE = 4
+_ROW_LARGE_TOKENS = 1024
+# At or below this many tokens a single program per token is already the
+# fastest launch (t=8: 2.08us; stepping down to 2 programs costs 3.94us).
+_ROW_SMALL_TOKENS = 8
+
+
+def _row_launch(tokens):
+    """Pick (programs, steps) for the fused row kernel."""
+    if tokens <= _ROW_SMALL_TOKENS:
+        return tokens, 1
+    min_steps = (
+        _ROW_MIN_STEPS_LARGE
+        if tokens >= _ROW_LARGE_TOKENS
+        else _ROW_MIN_STEPS_SMALL
+    )
+    programs = min(_ROW_PROGRAMS_MAX, triton.cdiv(tokens, min_steps))
+    return programs, triton.cdiv(tokens, programs)
+
+
 def concat_mla_k(k, k_nope, k_rope):
-    """Copy NoPE and broadcast RoPE into new storage; all inputs are read-only."""
+    """Copy NoPE and broadcast RoPE into fresh storage; inputs read-only."""
     tokens, heads = k.shape[:2]
     nope_dim, rope_dim = k_nope.shape[2], k_rope.shape[2]
     out = torch.empty(
@@ -156,22 +247,40 @@ def concat_mla_k(k, k_nope, k_rope):
     )
     if tokens == 0 or heads == 0:
         return out
+    if _can_fuse_fused_row(tokens, heads, nope_dim, rope_dim, k_nope, k_rope):
+        # One contiguous full-row store per token; no partial cache lines.
+        programs, steps = _row_launch(tokens)
+        if steps * programs == tokens:
+            _concat_mla_k_row_kernel[(programs,)](
+                out,
+                k_nope,
+                k_rope,
+                H=heads,
+                N=nope_dim,
+                R=rope_dim,
+                NR=nope_dim + rope_dim,
+                PROGRAMS=programs,
+                STEPS=steps,
+                num_warps=8,
+            )
+        else:
+            _concat_mla_k_row_kernel_masked[(programs,)](
+                out,
+                k_nope,
+                k_rope,
+                tokens,
+                H=heads,
+                N=nope_dim,
+                R=rope_dim,
+                NR=nope_dim + rope_dim,
+                PROGRAMS=programs,
+                STEPS=steps,
+                num_warps=8,
+            )
+        return out
     if tokens * heads * nope_dim >= 2 * 1024 * 1024:
         # Bandwidth regime: the native cat kernels beat the Triton scatter.
         torch.cat([k_nope, k_rope.expand(-1, heads, -1)], dim=-1, out=out)
-        return out
-    if _can_fuse_fused_row(tokens, heads, nope_dim, rope_dim, k_nope, k_rope):
-        # One contiguous full-row store per token; no partial cache lines.
-        _concat_mla_k_fused_row[(tokens,)](
-            out,
-            k_nope,
-            k_rope,
-            H=heads,
-            N=nope_dim,
-            R=rope_dim,
-            NR=nope_dim + rope_dim,
-            num_warps=8,
-        )
         return out
     block_h = min(
         128, max(8, triton.next_power_of_2(triton.cdiv(tokens * heads, 32)))
