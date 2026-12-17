@@ -30,11 +30,13 @@ def _build_inputs(plan, cur_dtype, device):
 
 
 def _case_fn(shape, cur_dtype):
-    (n,) = shape
+    case = workload.Case(*shape)
+    binding = case._asdict()
     yield BenchmarkCasePlan(
-        shape={"cu_seqlens_q": (n + 1,)},
-        params={"configuration": shape, "seed": 0, "n": n},
+        shape={"cu_seqlens_q": (case.n + 1,)},
+        params={"configuration": shape, "seed": 0, **binding},
         builder_args=(shape,),
+        baseline_key=workload.key_shape(binding),
     )
 
 
@@ -48,7 +50,7 @@ def test_perf_seqlens_expand():
         dtypes=workload.DTYPES,
         shapes=workload.SHAPES,
         more_shapes=workload.MORE_SHAPES,
-        shape_desc="n",
+        shape_desc="n, max_q",
     )
     bench.set_gems_from_module(flaggems_sglang)
     bench.run()

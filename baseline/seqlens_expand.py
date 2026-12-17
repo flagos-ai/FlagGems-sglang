@@ -14,16 +14,32 @@
 
 """Native SGLang collection workload for seqlens_expand."""
 
+from typing import NamedTuple
+
 import torch
 
 OP_NAME = "seqlens_expand"
-DTYPES = [torch.bfloat16]
+DTYPES = [torch.int32]
 IS_INPLACE = False
 
 MAX_Q = 8
 
-SHAPES = [(n,) for n in (1, 8, 64, 512)]
-MORE_SHAPES = [(n,) for n in (4096,)]
+
+class Case(NamedTuple):
+    n: int
+    max_q: int = MAX_Q
+
+
+SHAPES = [Case(n) for n in (1, 8, 64, 512, 4096)]
+MORE_SHAPES = [
+    Case(8, max_q=8192),
+    Case(64, max_q=1024),
+    Case(64, max_q=128),
+    Case(512, max_q=64),
+    Case(8192),
+    Case(3072),
+    Case(769),
+]
 
 
 def native():
@@ -37,12 +53,11 @@ def native():
 
 
 def grid():
-    return [{"n": n, **{"max_q": MAX_Q}} for (n,) in (*SHAPES, *MORE_SHAPES)]
+    return [case._asdict() for case in (*SHAPES, *MORE_SHAPES)]
 
 
 def build_case(shape, cur_dtype, device):
-    (n,) = shape
-    max_q = MAX_Q
+    n, max_q = Case(*shape)
     g = torch.Generator(device=device).manual_seed(0)
     extend_seq_lens = torch.randint(
         1, max_q + 1, (n,), dtype=torch.int32, device=device, generator=g
@@ -59,16 +74,16 @@ def build_case(shape, cur_dtype, device):
 
 
 def build_inputs(binding, dtype, device):
-    shape = (binding["n"],)
-    return build_case(shape, dtype, device), {}
+    return build_case(Case(**binding), dtype, device), {}
 
 
 def key_shape(binding):
-    return [binding["n"]]
+    n, max_q = Case(**binding)
+    return [n] if max_q == MAX_Q else [n, max_q]
 
 
 def config(binding, dtype):
-    n, max_q = binding["n"], binding["max_q"]
+    n, max_q = Case(**binding)
     return {
         "inputs": {
             "extend_seq_lens": {"shape": [n], "dtype": "torch.int32"},
