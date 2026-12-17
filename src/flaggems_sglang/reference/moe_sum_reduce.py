@@ -13,5 +13,11 @@
 # limitations under the License.
 
 
-def reference(input, routed_scaling_factor):
-    return input.float().sum(dim=1).mul(routed_scaling_factor).to(input.dtype)
+def reference(input, routed_scaling_factor, output=None):
+    result = (
+        input.float().sum(dim=1).mul(routed_scaling_factor).to(input.dtype)
+    )
+    if output is not None:
+        output.copy_(result)
+        return output
+    return result
