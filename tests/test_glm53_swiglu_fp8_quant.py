@@ -24,7 +24,8 @@ OP = "glm53_swiglu_fp8_quant"
 pytestmark = [
     pytest.mark.glm53_swiglu_fp8_quant,
     pytest.mark.skipif(
-        flaggems_sglang.vendor_name != "hygon", reason="hygon operator"
+        flaggems_sglang.vendor_name not in ("hygon", "enflame"),
+        reason="hygon operator",
     ),
 ]
 

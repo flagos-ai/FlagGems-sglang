@@ -42,8 +42,8 @@ def _input_fn(shape, cur_dtype, device):
 
 @pytest.mark.glm53_mhc_pre_epilogue_norm
 def test_perf_glm53_mhc_pre_epilogue_norm():
-    if flaggems_sglang.vendor_name != "ascend":
-        pytest.skip("ascend operator")
+    if flaggems_sglang.vendor_name not in ("ascend", "enflame"):
+        pytest.skip("ascend or enflame operator")
     bench = OpBenchmark(
         op_name=OP,
         torch_op=get_reference(OP),

@@ -24,7 +24,9 @@ OP = "glm53_mhc_pre_epilogue_norm"
 pytestmark = [
     pytest.mark.glm53_mhc_pre_epilogue_norm,
     pytest.mark.skipif(
-        flaggems_sglang.vendor_name != "ascend", reason="ascend operator"
+        flaggems_sglang.vendor_name != "ascend"
+        and flaggems_sglang.vendor_name != "enflame",
+        reason="ascend or enflame operator",
     ),
 ]
 
