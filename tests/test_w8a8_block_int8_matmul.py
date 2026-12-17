@@ -61,14 +61,17 @@ _BLOCK = [128, 128]
 
 
 def _case(m, n, k, dtype=torch.bfloat16, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    device = flaggems_sglang.device
+    # enflame rejects device-side generators; draw on CPU and move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
+    g = create_generator(device, seed=seed)
     block_n, block_k = _BLOCK
     A = torch.randint(
         -8,
         8,
         (m, k),
         dtype=torch.int8,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     )
     B = torch.randint(
@@ -76,7 +79,7 @@ def _case(m, n, k, dtype=torch.bfloat16, seed=0):
         8,
         (n, k),
         dtype=torch.int8,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     )
     As = (
@@ -85,7 +88,7 @@ def _case(m, n, k, dtype=torch.bfloat16, seed=0):
             m,
             k // block_k,
             dtype=torch.float32,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         )
     ).contiguous()
@@ -95,10 +98,15 @@ def _case(m, n, k, dtype=torch.bfloat16, seed=0):
             n // block_n,
             k // block_k,
             dtype=torch.float32,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         )
     ).contiguous()
+    if src != device:
+        A = A.to(device)
+        B = B.to(device)
+        As = As.to(device)
+        Bs = Bs.to(device)
     return dict(
         A=A,
         B=B,

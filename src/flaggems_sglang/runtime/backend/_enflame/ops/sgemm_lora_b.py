@@ -146,6 +146,8 @@ def _sgemm_lora_b_kernel(
                 other=0.0,
             ).to(tl.float32)
             accumulator += x_values[:, None] * weight_values[None, :]
+            # gcu400 broadcast-FMA loop races at num_warps=4 without a barrier.
+            tl.debug_barrier()
 
     if not hoist_base:
         if bf16_epi:

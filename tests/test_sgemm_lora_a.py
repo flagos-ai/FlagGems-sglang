@@ -70,7 +70,11 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects the CPU generator returned by create_generator.
+        g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
     s = sum(seg_lens)
     x = torch.randn(
         s, k, generator=g, device=flaggems_sglang.device, dtype=torch.float32

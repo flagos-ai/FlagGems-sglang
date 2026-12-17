@@ -15,6 +15,7 @@
 """Benchmark for moe/zero_experts_identity."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import zero_experts_identity as workload
@@ -28,6 +29,35 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects explicit device generators; draw the same CPU stream.
+        num_tokens, top_k, hidden, num_experts = shape
+        g = torch.Generator(device="cpu").manual_seed(9)
+        idx = torch.randint(
+            0,
+            num_experts + workload._NUM_ZERO,
+            (num_tokens, top_k),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(device)
+        scales = torch.rand(
+            num_tokens, top_k, dtype=torch.float32, device="cpu", generator=g
+        ).to(device)
+        h = (
+            torch.randn(num_tokens, hidden, device="cpu", generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        return (
+            idx,
+            scales,
+            num_experts,
+            {
+                "zero_expert_type": "identity",
+                "hidden_states": h,
+            },
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

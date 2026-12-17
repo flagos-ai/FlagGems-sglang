@@ -123,7 +123,7 @@ def test_selected_case_materializes_exactly_once(monkeypatch):
     monkeypatch.setattr(
         benchmark,
         "_measure_input",
-        lambda input, case_id=None, dtype=None: consts.BenchmarkMetrics(
+        lambda input, case_id=None, dtype=None, baseline_key=None: consts.BenchmarkMetrics(
             case_id=case_id
         ),
     )
@@ -197,7 +197,7 @@ def test_full_run_preserves_planned_case_order(monkeypatch):
     monkeypatch.setattr(
         benchmark,
         "_measure_input",
-        lambda input, case_id=None, dtype=None: consts.BenchmarkMetrics(
+        lambda input, case_id=None, dtype=None, baseline_key=None: consts.BenchmarkMetrics(
             case_id=case_id
         ),
     )

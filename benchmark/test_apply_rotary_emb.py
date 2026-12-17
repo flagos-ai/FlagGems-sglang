@@ -32,19 +32,45 @@ MORE_SHAPES = [(7, 64), (333, 64), (1024, 128)]
 def _input_fn(shape, cur_dtype, device):
     tokens, rope_dim = shape
     g = create_generator(device, seed=0)
-    x = torch.randn(
-        tokens,
-        _HEADS,
-        rope_dim,
-        dtype=torch.float32,
-        device=device,
-        generator=g,
-    ).to(cur_dtype)
-    angle = (
-        torch.rand(tokens, rope_dim // 2, device=device, generator=g)
-        * 6.283185307
-    )
-    freqs_cis = torch.polar(torch.ones_like(angle), angle).to(torch.complex64)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects CPU generators; draw on CPU then move.
+        x = (
+            torch.randn(
+                tokens,
+                _HEADS,
+                rope_dim,
+                dtype=torch.float32,
+                device="cpu",
+                generator=g,
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        angle = (
+            torch.rand(tokens, rope_dim // 2, device="cpu", generator=g)
+            * 6.283185307
+        )
+        freqs_cis = (
+            torch.polar(torch.ones_like(angle), angle)
+            .to(torch.complex64)
+            .to(device)
+        )
+    else:
+        x = torch.randn(
+            tokens,
+            _HEADS,
+            rope_dim,
+            dtype=torch.float32,
+            device=device,
+            generator=g,
+        ).to(cur_dtype)
+        angle = (
+            torch.rand(tokens, rope_dim // 2, device=device, generator=g)
+            * 6.283185307
+        )
+        freqs_cis = torch.polar(torch.ones_like(angle), angle).to(
+            torch.complex64
+        )
     yield dict(
         x=x.contiguous(), freqs_cis=freqs_cis, positions=None, inverse=False
     )

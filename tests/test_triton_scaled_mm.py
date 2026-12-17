@@ -26,7 +26,10 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+if flaggems_sglang.vendor_name == "enflame":
+    pytestmark = []
+else:
+    pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
 
 
 _TOLERANCES = {
@@ -60,13 +63,19 @@ def _case(
     m, k, n, in_dtype, out_dtype=torch.float16, seed=0, *, scale_range=None
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame pairs a CPU generator with CPU draws and stages fp8 casts on CPU.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     if in_dtype == torch.int8:
         a = torch.randint(
             -8,
             8,
             (m, k),
             dtype=in_dtype,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         )
         b = torch.randint(
@@ -74,7 +83,7 @@ def _case(
             8,
             (k, n),
             dtype=in_dtype,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         )
         rtol, atol = 0.15, 0.1
@@ -88,7 +97,7 @@ def _case(
                     m,
                     k,
                     dtype=torch.float16,
-                    device=flaggems_sglang.device,
+                    device=src,
                     generator=g,
                 ),
                 -0.3,
@@ -103,7 +112,7 @@ def _case(
                     k,
                     n,
                     dtype=torch.float16,
-                    device=flaggems_sglang.device,
+                    device=src,
                     generator=g,
                 ),
                 -0.3,
@@ -112,17 +121,27 @@ def _case(
             in_dtype,
         )
         rtol, atol = 0.25, 0.15
+    if src != flaggems_sglang.device:
+        if in_dtype == torch.float8_e4m3fn:
+            a = a.view(torch.uint8).to(flaggems_sglang.device).view(in_dtype)
+            b = b.view(torch.uint8).to(flaggems_sglang.device).view(in_dtype)
+        else:
+            a = a.to(flaggems_sglang.device)
+            b = b.to(flaggems_sglang.device)
     if scale_range is None:
         scale_min, scale_width = 0.1, 0.05
     else:
         scale_min, scale_max = scale_range
         scale_width = scale_max - scale_min
     scale_a = scale_min + scale_width * torch.rand(
-        m, 1, dtype=torch.float32, device=flaggems_sglang.device, generator=g
+        m, 1, dtype=torch.float32, device=src, generator=g
     )
     scale_b = scale_min + scale_width * torch.rand(
-        n, 1, dtype=torch.float32, device=flaggems_sglang.device, generator=g
+        n, 1, dtype=torch.float32, device=src, generator=g
     )
+    if src != flaggems_sglang.device:
+        scale_a = scale_a.to(flaggems_sglang.device)
+        scale_b = scale_b.to(flaggems_sglang.device)
     return dict(
         input=a,
         weight=b,

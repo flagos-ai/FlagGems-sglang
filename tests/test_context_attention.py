@@ -62,30 +62,57 @@ def _case(
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
     total = sum(seq_lens)
-    q = torch.randn(
-        total,
-        num_heads,
-        head_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=dtype,
-    )
-    k = torch.randn(
-        total,
-        num_heads,
-        head_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=dtype,
-    )
-    v = torch.randn(
-        total,
-        num_heads,
-        head_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=dtype,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # torch_gcu rejects a CPU generator paired with a device randn.
+        q = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device="cpu",
+            dtype=dtype,
+        ).to(flaggems_sglang.device)
+        k = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device="cpu",
+            dtype=dtype,
+        ).to(flaggems_sglang.device)
+        v = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device="cpu",
+            dtype=dtype,
+        ).to(flaggems_sglang.device)
+    else:
+        q = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=dtype,
+        )
+        k = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=dtype,
+        )
+        v = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=dtype,
+        )
 
     b_start_loc = torch.zeros(
         len(seq_lens), dtype=torch.int32, device=flaggems_sglang.device

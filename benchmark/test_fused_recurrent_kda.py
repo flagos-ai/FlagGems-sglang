@@ -33,19 +33,37 @@ MORE_SHAPES = [(2, 64), (8, 32), (32, 128)]
 def _input_fn(shape, cur_dtype, device):
     b, t = shape
     g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rejects a CPU generator for a device tensor; draw on CPU then move.
+        def _t(*dims):
+            return (
+                torch.randn(
+                    *dims, dtype=torch.float32, device="cpu", generator=g
+                )
+                .to(device)
+                .to(cur_dtype)
+            )
 
-    def _t(*dims):
-        return torch.randn(
-            *dims, dtype=torch.float32, device=device, generator=g
-        ).to(cur_dtype)
+        beta = torch.rand(
+            b, t, _H, dtype=torch.float32, device="cpu", generator=g
+        ).to(device)
+        gate = -0.05 * torch.rand(
+            b, t, _H, _K, dtype=torch.float32, device="cpu", generator=g
+        ).to(device)
+    else:
 
-    beta = torch.rand(
-        b, t, _H, dtype=torch.float32, device=device, generator=g
-    )
-    # Log-space decay, <= 0.
-    gate = -0.05 * torch.rand(
-        b, t, _H, _K, dtype=torch.float32, device=device, generator=g
-    )
+        def _t(*dims):
+            return torch.randn(
+                *dims, dtype=torch.float32, device=device, generator=g
+            ).to(cur_dtype)
+
+        beta = torch.rand(
+            b, t, _H, dtype=torch.float32, device=device, generator=g
+        )
+        # Log-space decay, <= 0.
+        gate = -0.05 * torch.rand(
+            b, t, _H, _K, dtype=torch.float32, device=device, generator=g
+        )
     yield dict(
         q=_t(b, t, _H, _K).contiguous(),
         k=_t(b, t, _H, _K).contiguous(),

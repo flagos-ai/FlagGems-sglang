@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -68,12 +69,25 @@ def _case(
     seed=0,
 ):
     g = create_generator(cfg.device, seed=seed)
-    h = torch.randn(num_tokens, hidden_dim, device=cfg.device, generator=g).to(
-        torch.bfloat16
-    )
-    w = torch.randn(
-        num_experts, hidden_dim, device=cfg.device, generator=g
-    ).to(torch.bfloat16)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU.
+        h = (
+            torch.randn(num_tokens, hidden_dim, device="cpu", generator=g)
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        w = (
+            torch.randn(num_experts, hidden_dim, device="cpu", generator=g)
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+    else:
+        h = torch.randn(
+            num_tokens, hidden_dim, device=cfg.device, generator=g
+        ).to(torch.bfloat16)
+        w = torch.randn(
+            num_experts, hidden_dim, device=cfg.device, generator=g
+        ).to(torch.bfloat16)
     return dict(
         hidden_states=h,
         router_weights=w,

@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -66,6 +67,15 @@ def _case(rows, dim, gate_rows=None, seed=0):
     g = create_generator(cfg.device, seed=seed)
 
     def _t(*shape):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame create_generator returns a CPU generator: draw on CPU then move.
+            return (
+                torch.randn(
+                    *shape, dtype=torch.float32, device=g.device, generator=g
+                )
+                .to(torch.bfloat16)
+                .to(cfg.device)
+            )
         return torch.randn(
             *shape, dtype=torch.float32, device=cfg.device, generator=g
         ).to(torch.bfloat16)

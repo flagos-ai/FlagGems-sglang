@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -79,27 +80,53 @@ def _case(
     headwise=False,
 ):
     g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rejects a CPU generator for a device tensor; draw on CPU then move.
+        def _t(*dims):
+            return (
+                torch.randn(
+                    *dims, dtype=torch.float32, device="cpu", generator=g
+                )
+                .to(cfg.device)
+                .to(dtype)
+            )
 
-    def _t(*dims):
-        return torch.randn(
-            *dims, dtype=torch.float32, device=cfg.device, generator=g
-        ).to(dtype)
+        beta = torch.rand(
+            b,
+            t,
+            h,
+            vdim if headwise else 1,
+            dtype=torch.float32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+        if not headwise:
+            beta = beta.squeeze(-1)
+        gate = -0.05 * torch.rand(
+            b, t, h, kdim, dtype=torch.float32, device="cpu", generator=g
+        ).to(cfg.device)
+    else:
 
-    beta = torch.rand(
-        b,
-        t,
-        h,
-        vdim if headwise else 1,
-        dtype=torch.float32,
-        device=cfg.device,
-        generator=g,
-    )
-    if not headwise:
-        beta = beta.squeeze(-1)
-    # Log-space decay, <= 0.
-    gate = -0.05 * torch.rand(
-        b, t, h, kdim, dtype=torch.float32, device=cfg.device, generator=g
-    )
+        def _t(*dims):
+            return torch.randn(
+                *dims, dtype=torch.float32, device=cfg.device, generator=g
+            ).to(dtype)
+
+        beta = torch.rand(
+            b,
+            t,
+            h,
+            vdim if headwise else 1,
+            dtype=torch.float32,
+            device=cfg.device,
+            generator=g,
+        )
+        if not headwise:
+            beta = beta.squeeze(-1)
+        # Log-space decay, <= 0.
+        gate = -0.05 * torch.rand(
+            b, t, h, kdim, dtype=torch.float32, device=cfg.device, generator=g
+        )
     return dict(
         q=_t(b, t, h, kdim).contiguous(),
         k=_t(b, t, h, kdim).contiguous(),

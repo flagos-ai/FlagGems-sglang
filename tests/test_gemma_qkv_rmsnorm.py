@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.utils.rng_utils import create_generator
 
@@ -74,6 +75,18 @@ def _case(
     g = create_generator(cfg.device, seed=seed)
 
     def _t(cols):
+        if flaggems_sglang.vendor_name == "enflame":
+            return (
+                torch.randn(
+                    m,
+                    cols,
+                    dtype=torch.float32,
+                    device=g.device,
+                    generator=g,
+                )
+                .to(cfg.device)
+                .to(dtype)
+            )
         return torch.randn(
             m, cols, dtype=torch.float32, device=cfg.device, generator=g
         ).to(dtype)
@@ -90,12 +103,28 @@ def _case(
     if not kv:
         k = v = None
 
-    q_weight = torch.randn(
-        head_dim, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    k_weight = torch.randn(
-        head_dim, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        q_weight = (
+            torch.randn(
+                head_dim, dtype=torch.float32, device=g.device, generator=g
+            )
+            .to(cfg.device)
+            .to(dtype)
+        )
+        k_weight = (
+            torch.randn(
+                head_dim, dtype=torch.float32, device=g.device, generator=g
+            )
+            .to(cfg.device)
+            .to(dtype)
+        )
+    else:
+        q_weight = torch.randn(
+            head_dim, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+        k_weight = torch.randn(
+            head_dim, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
     return dict(
         q=q,
         k=k,

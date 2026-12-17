@@ -15,6 +15,7 @@
 """Benchmark for diffusion/fused_pack_qkv."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import fused_pack_qkv as workload
@@ -26,6 +27,34 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     bs, seq, num_heads, head_dim = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rejects an explicit device generator; draw the same CPU stream.
+        g = torch.Generator(device="cpu").manual_seed(9)
+
+        def r():
+            return (
+                torch.randn(
+                    bs,
+                    seq,
+                    num_heads,
+                    head_dim,
+                    device="cpu",
+                    generator=g,
+                )
+                .to(cur_dtype)
+                .to(device)
+            )
+
+        total = bs * seq
+        n_valid = max(1, int(total * workload.KEEP))
+        indices = (
+            torch.randperm(
+                total, generator=torch.Generator(device="cpu").manual_seed(9)
+            )[:n_valid]
+            .to(torch.int64)
+            .to(device)
+        )
+        return (r(), r(), r(), indices)
     return workload.build_inputs(
         {"bs": bs, "seq": seq, "num_heads": num_heads, "head_dim": head_dim},
         cur_dtype,

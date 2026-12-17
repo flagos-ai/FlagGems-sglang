@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -61,13 +62,16 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(
     bs, max_len=8192, page_size=64, max_batch=256, max_context=131072, seed=0
 ):
-    g = create_generator(cfg.device, seed=seed)
+    device = cfg.device
+    # enflame rejects CPU generators on device RNG; draw on CPU and move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
+    g = create_generator(device, seed=seed)
     req_to_token = torch.randint(
         0,
         1 << 22,
         (max_batch, max_context),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
     # torch_gcu randperm hangs on-device; generate on CPU then move.
@@ -84,9 +88,12 @@ def _case(
         max_len + 1,
         (bs,),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
+    if src != device:
+        req_to_token = req_to_token.to(device)
+        seqlens = seqlens.to(device)
     width = (max_len + page_size - 1) // page_size
     return dict(
         req_to_token=req_to_token,

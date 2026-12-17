@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -64,25 +65,44 @@ def _case(bs, topk=4, steps=3, max_batch=256, pool_len=8192, seed=0):
     # randperm is generated on CPU and moved: some vendor backends have
     # no on-device kernel for it.
     perm_g = create_generator("cpu", seed=seed)
-    req_to_token = torch.randint(
-        0,
-        1 << 20,
-        (max_batch, pool_len),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randint rejects CPU generators; draw on CPU and move.
+        req_to_token = torch.randint(
+            0,
+            1 << 20,
+            (max_batch, pool_len),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+        seq_lens = torch.randint(
+            0,
+            pool_len - topk * steps,
+            (bs,),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+    else:
+        req_to_token = torch.randint(
+            0,
+            1 << 20,
+            (max_batch, pool_len),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
+        seq_lens = torch.randint(
+            0,
+            pool_len - topk * steps,
+            (bs,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
     pool_idx = torch.randperm(max_batch, device="cpu", generator=perm_g)[
         :bs
     ].to(device=cfg.device, dtype=torch.int32)
-    seq_lens = torch.randint(
-        0,
-        pool_len - topk * steps,
-        (bs,),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
     return dict(
         req_pool_indices=pool_idx,
         req_to_token=req_to_token,

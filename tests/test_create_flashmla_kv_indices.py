@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -68,14 +69,25 @@ def _case(
     seed=0,
 ):
     g = create_generator(cfg.device, seed=seed)
-    req_to_token = torch.randint(
-        0,
-        1 << 22,
-        (max_batch, max_context),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randint rejects CPU generators; draw on CPU and move.
+        req_to_token = torch.randint(
+            0,
+            1 << 22,
+            (max_batch, max_context),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+    else:
+        req_to_token = torch.randint(
+            0,
+            1 << 22,
+            (max_batch, max_context),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     req_pool_indices = (
         torch.randperm(
@@ -85,14 +97,24 @@ def _case(
         .to(torch.int32)
         .to(cfg.device)
     )
-    lens = torch.randint(
-        1,
-        max_len + 1,
-        (bs,),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        lens = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+    else:
+        lens = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
     width = (max_len + page_size - 1) // page_size
     return dict(
         req_to_token=req_to_token,

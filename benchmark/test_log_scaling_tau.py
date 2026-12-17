@@ -15,6 +15,7 @@
 """Benchmark for attention/log_scaling_tau."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import log_scaling_tau as workload
@@ -26,6 +27,14 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     t, heads, d = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU and move to device.
+        args = workload.build_inputs(
+            {"t": t, "heads": heads, "d": d}, cur_dtype, "cpu"
+        )[0]
+        return tuple(
+            a.to(device) if isinstance(a, torch.Tensor) else a for a in args
+        )
     return workload.build_inputs(
         {"t": t, "heads": heads, "d": d}, cur_dtype, device
     )[0]

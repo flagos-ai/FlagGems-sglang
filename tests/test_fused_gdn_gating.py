@@ -65,12 +65,15 @@ def _check(actual, expected):
 
 
 def _case(batch, num_heads, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device randn rejects the CPU generator from create_generator.
+    src = "cpu" if enflame else flaggems_sglang.device
+    g = create_generator(src, seed=seed)
     a_log = (
         torch.randn(
             num_heads,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
         * 0.5
@@ -79,22 +82,27 @@ def _case(batch, num_heads, seed=0):
         batch,
         num_heads,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     )
     b = torch.randn(
         batch,
         num_heads,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     )
     dt_bias = torch.randn(
         num_heads,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     )
+    if enflame:
+        a_log = a_log.to(flaggems_sglang.device)
+        a = a.to(flaggems_sglang.device)
+        b = b.to(flaggems_sglang.device)
+        dt_bias = dt_bias.to(flaggems_sglang.device)
     return dict(A_log=a_log, a=a, b=b, dt_bias=dt_bias, check=_check)
 
 

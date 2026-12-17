@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Compare device implementations with the PyTorch reference."""
+
 import pytest
 import torch
 
@@ -106,7 +107,10 @@ def _inputs(case, device):
 
 
 def _check(args):
-    assert args[0].device.type in ("cuda", "npu"), "Comparisons run on device"
+    assert args[0].device.type in ("cuda", "npu") or (
+        flaggems_sglang.vendor_name == "enflame"
+        and args[0].device.type == "gcu"
+    ), "Comparisons run on device"
     before = [value.clone() for value in args[:6]]
     expected = reference(*args)
     baseline = triton_baseline(*args)

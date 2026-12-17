@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -63,7 +64,14 @@ _EPS = 1e-6
 
 
 def _case(batch, seq, hidden, seed=0):
-    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        from flaggems_sglang.runtime.backend._enflame.ops import (
+            scale_residual_rmsnorm_scale_shift as _enflame_op,
+        )
+
+        g = _enflame_op.create_device_generator(cfg.device, seed)
+    else:
+        g = create_generator(cfg.device, seed=seed)
 
     def _t(*shape):
         return torch.randn(

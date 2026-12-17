@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -71,10 +72,20 @@ def _case(
     batch, dim, flip=False, shift=0.0, scale=1.0, max_period=10000, seed=0
 ):
     g = create_generator(cfg.device, seed=seed)
-    t = (
-        torch.rand(batch, dtype=torch.float32, device=cfg.device, generator=g)
-        * 1000
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        t = (
+            torch.rand(
+                batch, dtype=torch.float32, device=g.device, generator=g
+            ).to(cfg.device)
+            * 1000
+        )
+    else:
+        t = (
+            torch.rand(
+                batch, dtype=torch.float32, device=cfg.device, generator=g
+            )
+            * 1000
+        )
     return dict(
         t=t,
         dim=dim,
