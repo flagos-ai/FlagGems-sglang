@@ -1,0 +1,27 @@
+{
+  "flagtree": "0.7.1a2+mthreads3.6",
+  "compiler": "/opt/flagtree/triton/backends/mthreads/compiler.py",
+  "compiler_sha256": "3d8e178b6a62365cae560ff52981b1e2cd2f01de41aa9b2fc32bb5e8527a6e3f",
+  "source_sha256": "d2497e893e7aa10c3f4d64dd04074be3256e1b3fe448c9620e4c4e77e9315b5b",
+  "target": {
+    "backend": "musa",
+    "arch": 31,
+    "warp_size": 32
+  },
+  "binary": "op066-native-weights.mubin",
+  "sha256": "103277290a730e19397b746767db841b17fdb6730fab401ad4d9cac1d40646f8",
+  "name": "ocr_op066_native_weights_kernel",
+  "grid": [
+    18030,
+    1,
+    1
+  ],
+  "threads": 32,
+  "shared": 0,
+  "num_stages": 1,
+  "triton": "3.6.0",
+  "compile_ms": 308.054,
+  "scratch_pointer_count": 2,
+  "global_scratch_size": 0,
+  "profile_scratch_size": 0
+}
