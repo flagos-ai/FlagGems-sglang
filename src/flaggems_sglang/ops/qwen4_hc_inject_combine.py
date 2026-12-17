@@ -105,6 +105,49 @@ def _hc_inject_combine_kernel(
     )
 
 
+@triton.jit
+def _hc_inject_combine_fused_kernel(
+    injection_logits_ptr,
+    block_output_ptr,
+    residual_ptr,
+    output_ptr,
+    stride_logits_row,
+    stride_block_row,
+    stride_residual_row,
+    stride_output_row,
+    hidden_size: tl.constexpr,
+    hc_count: tl.constexpr,
+    block_h: tl.constexpr,
+) -> None:
+    row = tl.program_id(0)
+    offsets = tl.program_id(1) * block_h + tl.arange(0, block_h)
+    mask = offsets < hidden_size
+    dtype: tl.constexpr = residual_ptr.dtype.element_ty
+    block_output = tl.load(
+        block_output_ptr + row.to(tl.int64) * stride_block_row + offsets,
+        mask=mask,
+        other=0.0,
+    ).to(tl.float32)
+    res_base = residual_ptr + row.to(tl.int64) * stride_residual_row + offsets
+    out_base = output_ptr + row.to(tl.int64) * stride_output_row + offsets
+    logit_base = injection_logits_ptr + row.to(tl.int64) * stride_logits_row
+    for branch in tl.static_range(0, hc_count):
+        logits = tl.load(logit_base + branch).to(tl.float32)
+        scaled = (logits / hc_count).to(dtype).to(tl.float32)
+        gate = tl.sigmoid(scaled).to(dtype).to(tl.float32)
+        injection_weight = (2.0 * gate).to(dtype).to(tl.float32)
+        branch_off = branch * hidden_size
+        residual = tl.load(res_base + branch_off, mask=mask, other=0.0).to(
+            tl.float32
+        )
+        tl.store(
+            out_base + branch_off,
+            residual
+            + (block_output * injection_weight).to(dtype).to(tl.float32),
+            mask=mask,
+        )
+
+
 def qwen4_hc_inject_combine(
     injection_logits: torch.Tensor,
     block_output: torch.Tensor,
@@ -131,6 +174,26 @@ def qwen4_hc_inject_combine(
         return output
     hidden_size = block_output.shape[-1]
     rows = block_output.numel() // hidden_size
+    if rows >= 1024 and hc_count <= 8:
+        block_h = 1024
+        _hc_inject_combine_fused_kernel[
+            (rows, triton.cdiv(hidden_size, block_h))
+        ](
+            injection_logits,
+            block_output,
+            residual,
+            output,
+            injection_logits.stride(-2),
+            block_output.stride(-2),
+            residual.stride(-2),
+            output.stride(-2),
+            hidden_size=hidden_size,
+            hc_count=hc_count,
+            block_h=block_h,
+            num_warps=4,
+            enable_fp_fusion=False,
+        )
+        return output
     block_h = 256
     _hc_inject_combine_kernel[
         (rows, hc_count, triton.cdiv(hidden_size, block_h))

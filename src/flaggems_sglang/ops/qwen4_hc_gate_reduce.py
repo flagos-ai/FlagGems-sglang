@@ -94,7 +94,10 @@ def qwen4_hc_gate_reduce(
     if not logits.numel():
         return output
     rows = logits.numel() // logits.shape[-1]
-    block_h = 256
+    if rows >= 1024 and hidden_size >= 512:
+        block_h, num_warps = 512, 2
+    else:
+        block_h, num_warps = 256, 4
     _hc_gate_reduce_kernel[(rows, triton.cdiv(hidden_size, block_h))](
         logits,
         normed,
@@ -105,7 +108,7 @@ def qwen4_hc_gate_reduce(
         hidden_size=hidden_size,
         hc_count=hc_count,
         block_h=block_h,
-        num_warps=4,
+        num_warps=num_warps,
         enable_fp_fusion=False,
     )
     return output

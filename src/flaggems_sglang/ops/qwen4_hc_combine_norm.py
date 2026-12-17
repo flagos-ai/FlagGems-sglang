@@ -159,6 +159,83 @@ def _hc_combine_norm_kernel(
     )
 
 
+@triton.jit
+def _hc_combine_norm_fused_branches_kernel(
+    block_ptr,
+    residual_ptr,
+    injection_ptr,
+    weight_ptr,
+    output_ptr,
+    normed_ptr,
+    stride_block_row,
+    stride_residual_row,
+    stride_injection_row,
+    stride_output_row,
+    stride_normed_row,
+    hidden_size: tl.constexpr,
+    hc_count: tl.constexpr,
+    weight_shared: tl.constexpr,
+    eps: tl.constexpr,
+    block_h: tl.constexpr,
+    num_tiles_padded: tl.constexpr,
+) -> None:
+    """Fuse all HC branches per token so block_output is loaded once for large prefill."""
+
+    row = tl.program_id(0).to(tl.int64)
+    tile_ids = tl.arange(0, num_tiles_padded)
+    offsets = tile_ids[:, None] * block_h + tl.arange(0, block_h)[None, :]
+    mask = offsets < hidden_size
+    dtype: tl.constexpr = residual_ptr.dtype.element_ty
+
+    block = tl.load(
+        block_ptr + row * stride_block_row + offsets,
+        mask=mask,
+        other=0.0,
+    ).to(tl.float32)
+    if weight_shared:
+        w_shared = tl.load(weight_ptr + offsets, mask=mask, other=0.0).to(
+            tl.float32
+        )
+
+    for branch in tl.static_range(0, hc_count):
+        branch_offsets = branch * hidden_size + offsets
+        residual = tl.load(
+            residual_ptr + row * stride_residual_row + branch_offsets,
+            mask=mask,
+            other=0.0,
+        ).to(tl.float32)
+        injection = tl.load(
+            injection_ptr + row * stride_injection_row + branch,
+        ).to(tl.float32)
+        scaled = (injection / hc_count).to(dtype).to(tl.float32)
+        gate = tl.sigmoid(scaled).to(dtype).to(tl.float32)
+        injection = (2.0 * gate).to(dtype).to(tl.float32)
+
+        delta = (block * injection).to(dtype).to(tl.float32)
+        combined = (residual + delta).to(dtype)
+        tl.store(
+            output_ptr + row * stride_output_row + branch_offsets,
+            combined,
+            mask=mask,
+        )
+
+        combined_f32 = combined.to(tl.float32)
+        sum_sq = tl.sum(tl.sum(combined_f32 * combined_f32, axis=1), axis=0)
+        inv_rms = tl.rsqrt(sum_sq / hidden_size + eps)
+        if weight_shared:
+            weight = w_shared
+        else:
+            weight = tl.load(
+                weight_ptr + branch_offsets, mask=mask, other=0.0
+            ).to(tl.float32)
+        normalized = (combined_f32 * inv_rms) * (1.0 + weight)
+        tl.store(
+            normed_ptr + row * stride_normed_row + branch_offsets,
+            normalized,
+            mask=mask,
+        )
+
+
 def qwen4_hc_combine_norm(
     residual: torch.Tensor,
     block_output: torch.Tensor,
@@ -202,29 +279,53 @@ def qwen4_hc_combine_norm(
 
     block_h = 512
     rows = residual.shape[0]
-    _hc_combine_norm_kernel[(rows, hc_count)](
-        block_output,
-        residual,
-        injection_logits,
-        norm_weight,
-        output,
-        normalized,
-        block_output.stride(0),
-        residual.stride(0),
-        injection_logits.stride(0),
-        output.stride(0),
-        normalized.stride(0),
-        hidden_size=hidden_size,
-        hc_count=hc_count,
-        weight_shared=norm_weight.numel() == hidden_size,
-        eps=eps,
-        block_h=block_h,
-        num_tiles_padded=triton.next_power_of_2(
-            triton.cdiv(hidden_size, block_h)
-        ),
-        num_warps=8 if hidden_size > 2048 else 4,
-        enable_fp_fusion=False,
+    num_tiles_padded = triton.next_power_of_2(
+        triton.cdiv(hidden_size, block_h)
     )
+    if rows >= 1024 and hc_count > 1:
+        _hc_combine_norm_fused_branches_kernel[(rows,)](
+            block_output,
+            residual,
+            injection_logits,
+            norm_weight,
+            output,
+            normalized,
+            block_output.stride(0),
+            residual.stride(0),
+            injection_logits.stride(0),
+            output.stride(0),
+            normalized.stride(0),
+            hidden_size=hidden_size,
+            hc_count=hc_count,
+            weight_shared=norm_weight.numel() == hidden_size,
+            eps=eps,
+            block_h=block_h,
+            num_tiles_padded=num_tiles_padded,
+            num_warps=4,
+            enable_fp_fusion=False,
+        )
+    else:
+        _hc_combine_norm_kernel[(rows, hc_count)](
+            block_output,
+            residual,
+            injection_logits,
+            norm_weight,
+            output,
+            normalized,
+            block_output.stride(0),
+            residual.stride(0),
+            injection_logits.stride(0),
+            output.stride(0),
+            normalized.stride(0),
+            hidden_size=hidden_size,
+            hc_count=hc_count,
+            weight_shared=norm_weight.numel() == hidden_size,
+            eps=eps,
+            block_h=block_h,
+            num_tiles_padded=num_tiles_padded,
+            num_warps=8 if hidden_size > 2048 else 4,
+            enable_fp_fusion=False,
+        )
     return output, normalized
 
 

@@ -35,7 +35,7 @@ def can_use_hc_triton(*tensors: torch.Tensor) -> bool:
 def _hc_scale_silu_kernel(
     x_ptr,
     out_ptr,
-    n: tl.constexpr,
+    n,
     width: tl.constexpr,
     stride: tl.constexpr,
     hc: tl.constexpr,
