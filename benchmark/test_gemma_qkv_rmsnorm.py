@@ -34,6 +34,14 @@ def _input_fn(shape, cur_dtype, device):
     g = create_generator(device, seed=9)
 
     def _t(cols):
+        if flaggems_sglang.vendor_name == "enflame":
+            return (
+                torch.randn(
+                    m, cols, dtype=torch.float32, device=g.device, generator=g
+                )
+                .to(device)
+                .to(cur_dtype)
+            )
         return torch.randn(
             m, cols, dtype=torch.float32, device=device, generator=g
         ).to(cur_dtype)

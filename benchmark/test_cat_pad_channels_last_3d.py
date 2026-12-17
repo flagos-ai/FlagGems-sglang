@@ -37,9 +37,17 @@ def _input_fn(shape, cur_dtype, device):
     def _t(*dims):
         # Materialized channels_last_3d from the start: the layout is the
         # point of this operator.
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame device randn rejects a CPU generator; draw on CPU.
+            base = torch.randn(
+                *dims, dtype=torch.float32, device="cpu", generator=g
+            ).to(device)
+        else:
+            base = torch.randn(
+                *dims, dtype=torch.float32, device=device, generator=g
+            )
         return (
-            torch.randn(*dims, dtype=torch.float32, device=device, generator=g)
-            .to(cur_dtype)
+            base.to(cur_dtype)
             .permute(0, 2, 3, 4, 1)
             .contiguous()
             .permute(0, 4, 1, 2, 3)

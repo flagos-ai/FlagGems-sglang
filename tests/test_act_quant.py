@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.testing.device_utils import widen_fp8
@@ -26,7 +27,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 # ---------------------------------------------------------------------------
@@ -91,9 +96,17 @@ def _case(
     m, n, block_size=128, round_scale=False, dtype=torch.bfloat16, seed=0
 ):
     g = create_generator(cfg.device, seed=seed)
-    x = torch.randn(
-        m, n, generator=g, device=cfg.device, dtype=torch.float32
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects CPU generators; draw on CPU.
+        x = (
+            torch.randn(m, n, generator=g, device="cpu", dtype=torch.float32)
+            .to(cfg.device)
+            .to(dtype)
+        )
+    else:
+        x = torch.randn(
+            m, n, generator=g, device=cfg.device, dtype=torch.float32
+        ).to(dtype)
     scale_fmt = "ue8m0" if round_scale else None
     return dict(
         x=x,

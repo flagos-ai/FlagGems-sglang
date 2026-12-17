@@ -23,6 +23,11 @@ _AWQ_REVERSE_ORDER = [0, 4, 1, 5, 2, 6, 3, 7]
 def _reverse_awq_order(t: torch.Tensor) -> torch.Tensor:
     idx = torch.arange(t.shape[-1], dtype=torch.int32, device=t.device)
     idx = idx.view(-1, 32 // _BITS)[:, _AWQ_REVERSE_ORDER].view(-1)
+    import flaggems_sglang
+
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU aten advanced indexing on int8/uint8 tensors is wrong at 256 cols.
+        return (torch.index_select(t, 1, idx) & 0xF).contiguous()
     return (t[:, idx] & 0xF).contiguous()
 
 

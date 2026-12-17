@@ -15,10 +15,12 @@
 """Benchmark for lora/chunked_sgmv_expand."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import chunked_sgmv_expand as workload
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .cases import BenchmarkCasePlan
 from .op_benchmark import OpBenchmark
@@ -32,7 +34,67 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
-    return workload.build_case(shape, cur_dtype, device)
+    if flaggems_sglang.vendor_name != "enflame":
+        return workload.build_case(shape, cur_dtype, device)
+    # enflame device RNG rejects device generators; draw on CPU then move.
+    seg_len, num_segs, num_lora, r = shape[:4]
+    slice_sizes = list(shape[4:])
+    g = create_generator(device, seed=0)
+    seg_lens = [seg_len] * num_segs
+    s = sum(seg_lens)
+    n_slices = len(slice_sizes)
+    output_dim = sum(slice_sizes)
+    max_slice_size = max(slice_sizes)
+    offsets = [0]
+    for sz in slice_sizes:
+        offsets.append(offsets[-1] + sz)
+    slice_offsets = torch.tensor(offsets, dtype=torch.int32, device=device)
+    x = (
+        torch.randn(
+            s, n_slices * r, generator=g, device="cpu", dtype=torch.float32
+        )
+        .to(device)
+        .to(cur_dtype)
+    )
+    weights = (
+        torch.randn(
+            num_lora,
+            output_dim,
+            r,
+            generator=g,
+            device="cpu",
+            dtype=torch.float32,
+        )
+        .to(device)
+        .to(cur_dtype)
+    )
+    base_output = (
+        torch.randn(
+            s, output_dim, generator=g, device="cpu", dtype=torch.float32
+        )
+        .to(device)
+        .to(cur_dtype)
+    )
+    weight_indices = [i % num_lora for i in range(num_segs)]
+    scalings = [0.5 + 0.25 * i for i in range(num_lora)]
+    batch_info = workload.make_batch_info(
+        seg_lens,
+        weight_indices,
+        device=device,
+        lora_ranks=[r] * num_lora,
+        scalings=scalings,
+        permutation="identity",
+    )
+    return (
+        x,
+        weights,
+        {
+            "batch_info": batch_info,
+            "slice_offsets": slice_offsets,
+            "max_slice_size": max_slice_size,
+            "base_output": base_output,
+        },
+    )
 
 
 def _case_fn(shape, cur_dtype):

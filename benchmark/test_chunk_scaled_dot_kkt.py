@@ -28,6 +28,48 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        import torch
+
+        # torch_gcu rejects a device generator; draw on CPU then move.
+        batch, nchunks, chunk_size, hg, h, k_dim, use_g = shape
+        g = torch.Generator(device="cpu").manual_seed(0)
+        t = nchunks * chunk_size
+        k = (
+            torch.randn(
+                batch,
+                t,
+                hg,
+                k_dim,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        beta = torch.rand(
+            batch, t, h, generator=g, device="cpu", dtype=torch.float32
+        ).to(device)
+        g_cumsum = None
+        if use_g:
+            raw = (
+                -torch.rand(
+                    batch,
+                    t,
+                    h,
+                    generator=g,
+                    device="cpu",
+                    dtype=torch.float32,
+                ).to(device)
+                * 0.1
+            )
+            g_cumsum = (
+                raw.view(batch, nchunks, chunk_size, h)
+                .cumsum(dim=2)
+                .view(batch, t, h)
+            )
+        return k, beta, g_cumsum, {"chunk_size": chunk_size}
     return workload.build_case(shape, cur_dtype, device)
 
 

@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -72,6 +73,39 @@ def _case(
     use_pos=False,
     weight=True,
 ):
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects a CPU generator; draw on CPU then move.
+        g = create_generator("cpu", seed=seed)
+        kv = torch.randn(m, head_dim, dtype=torch.float32, generator=g).to(
+            dtype
+        )
+        w = (
+            (0.5 * torch.randn(head_dim, dtype=torch.float32, generator=g)).to(
+                dtype
+            )
+            if weight
+            else None
+        )
+        rows = 4096 if use_pos else m
+        angle = torch.rand(rows, rope_dim // 2, generator=g) * 6.283185307
+        freqs_cis = torch.polar(torch.ones_like(angle), angle).to(
+            torch.complex64
+        )
+        positions = (
+            torch.randint(0, rows, (m,), generator=g, dtype=torch.int32).to(
+                cfg.device
+            )
+            if use_pos
+            else None
+        )
+        return dict(
+            kv=kv.to(cfg.device).contiguous(),
+            weight=w.to(cfg.device) if w is not None else None,
+            eps=_EPS,
+            freqs_cis=freqs_cis.to(cfg.device),
+            positions=positions,
+            check=assert_close,
+        )
     g = create_generator(cfg.device, seed=seed)
     kv = torch.randn(
         m, head_dim, dtype=torch.float32, device=cfg.device, generator=g

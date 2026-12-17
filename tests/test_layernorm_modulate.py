@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -64,11 +65,14 @@ _EPS = 1e-6
 
 def _case(batch, seq, hidden, seed=0):
     g = create_generator(cfg.device, seed=seed)
+    # enflame device randn rejects a CPU generator; draw on CPU then move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
 
     def _t(*shape):
-        return torch.randn(
-            *shape, dtype=torch.float32, device=cfg.device, generator=g
+        t = torch.randn(
+            *shape, dtype=torch.float32, device=src, generator=g
         ).to(torch.bfloat16)
+        return t.to(cfg.device) if src != cfg.device else t
 
     return dict(
         x=_t(batch, seq, hidden).contiguous(),

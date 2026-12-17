@@ -25,8 +25,12 @@ from flaggems_sglang.utils.rng_utils import create_generator
 from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
-# on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+# on-device (backend CHECK failure); enflame fp8 casts do not abort.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 _TOLERANCES = {
@@ -75,9 +79,15 @@ def _check(actual, expected):
 
 def _case(m, k, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    x = torch.randn(m, k, device=flaggems_sglang.device, generator=g).to(
-        torch.bfloat16
+    # torch_gcu rejects a CPU generator paired with a device randn.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
     )
+    x = torch.randn(m, k, device=src, generator=g).to(torch.bfloat16)
+    if src != flaggems_sglang.device:
+        x = x.to(flaggems_sglang.device)
     return dict(x=x, check=_check)
 
 
@@ -107,11 +117,17 @@ def test_to_mxfp8(case_idx):
 
     expected = get_reference("to_mxfp8")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.to_mxfp8 import to_mxfp8
-    except (ImportError, ModuleNotFoundError):
-        pytest.skip("quantization/to_mxfp8 ops module not found")
-        return
+    if flaggems_sglang.vendor_name == "enflame":
+        to_mxfp8 = flaggems_sglang.get_op("to_mxfp8")
+        if to_mxfp8 is None:
+            pytest.skip("quantization/to_mxfp8 ops module not found")
+            return
+    else:
+        try:
+            from flaggems_sglang.ops.to_mxfp8 import to_mxfp8
+        except (ImportError, ModuleNotFoundError):
+            pytest.skip("quantization/to_mxfp8 ops module not found")
+            return
 
     try:
         actual = to_mxfp8(**kwargs)

@@ -58,6 +58,20 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _x(m, hidden_size, dtype=torch.bfloat16, seed=0):
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU then move.
+        g = create_generator("cpu", seed=seed)
+        return (
+            torch.randn(
+                m,
+                hidden_size,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(flaggems_sglang.device)
+            .to(dtype)
+        )
     g = create_generator(flaggems_sglang.device, seed=seed)
     return torch.randn(
         m,

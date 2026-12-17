@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -65,12 +66,18 @@ def _check(actual, expected):
 
 def _case(num_tokens, num_experts, k, renormalize=False, scaling=1.0, seed=0):
     g = create_generator(cfg.device, seed=seed)
+    # enflame create_generator yields a CPU generator, which device RNG rejects.
+    draw_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
     # fp32 logits: in bf16 there are few enough distinct values that equal
     # sigmoid scores are common at 128+ experts, and the kernel's tie-break
     # order is not part of the contract.
     gating = torch.randn(
-        num_tokens, num_experts, device=cfg.device, generator=g
+        num_tokens, num_experts, device=draw_device, generator=g
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        gating = gating.to(cfg.device)
     return dict(
         topk_weights=torch.zeros(
             num_tokens, k, dtype=torch.float32, device=cfg.device

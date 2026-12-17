@@ -30,21 +30,39 @@ MORE_SHAPES = [(16, 3, 448, 448, 14)]
 def _input_fn(shape, cur_dtype, device):
     batch, channels, h, w, patch = shape
     g = create_generator(device, seed=9)
-    image = torch.rand(
-        batch,
-        channels,
-        h,
-        w,
-        dtype=torch.float32,
-        device=device,
-        generator=g,
-    ).to(cur_dtype)
-    scale = torch.rand(
-        channels, 1, 1, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
-    bias = torch.randn(
-        channels, 1, 1, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rand/randn need a matching generator; draw on CPU then move.
+        image = torch.rand(
+            batch,
+            channels,
+            h,
+            w,
+            dtype=torch.float32,
+            device="cpu",
+            generator=g,
+        ).to(device=device, dtype=cur_dtype)
+        scale = torch.rand(
+            channels, 1, 1, dtype=torch.float32, device="cpu", generator=g
+        ).to(device=device, dtype=cur_dtype)
+        bias = torch.randn(
+            channels, 1, 1, dtype=torch.float32, device="cpu", generator=g
+        ).to(device=device, dtype=cur_dtype)
+    else:
+        image = torch.rand(
+            batch,
+            channels,
+            h,
+            w,
+            dtype=torch.float32,
+            device=device,
+            generator=g,
+        ).to(cur_dtype)
+        scale = torch.rand(
+            channels, 1, 1, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
+        bias = torch.randn(
+            channels, 1, 1, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
     # No padding here; the pad-to-a-patch-multiple path is covered by the
     # test.
     yield image, scale, bias, patch, h, w

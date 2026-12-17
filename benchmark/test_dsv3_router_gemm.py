@@ -33,12 +33,25 @@ MORE_SHAPES = [(1, 128), (16, 512), (8, 64)]
 def _input_fn(shape, cur_dtype, device):
     num_tokens, num_experts = shape
     g = create_generator(device, seed=0)
-    h = torch.randn(num_tokens, _HIDDEN, device=device, generator=g).to(
-        cur_dtype
-    )
-    w = torch.randn(num_experts, _HIDDEN, device=device, generator=g).to(
-        cur_dtype
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU.
+        h = (
+            torch.randn(num_tokens, _HIDDEN, device="cpu", generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        w = (
+            torch.randn(num_experts, _HIDDEN, device="cpu", generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+    else:
+        h = torch.randn(num_tokens, _HIDDEN, device=device, generator=g).to(
+            cur_dtype
+        )
+        w = torch.randn(num_experts, _HIDDEN, device=device, generator=g).to(
+            cur_dtype
+        )
     yield dict(hidden_states=h, router_weights=w, out_dtype=torch.float32)
 
 

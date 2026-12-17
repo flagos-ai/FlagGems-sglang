@@ -15,18 +15,34 @@
 """fused_moe_gemm -- grouped GEMM for the SGLang fused-MoE expert path
 (Huawei Ascend NPU specialization).
 
-Computes ``C[t, s, :] = A[t, :] @ B[topk_ids[t, s], :, :].T * topk_weights[t, s]``
+Computes
+``C[t, s, :] = A[t, :] @ B[topk_ids[t, s], :, :].T * topk_weights[t, s]``
 for every (token, expert-slot) pair -- the "up" GEMM of fused MoE, one expert
 matrix per slot.
 
-Design (measured on 910B4):
+Design (measured on 910B4): two kernels, picked per call by
+:func:`_use_gemv` from an estimated-cost comparison.
 
-* Slots are grouped per expert with ``moe_align``-style block padding, then a
-  plain ``tl.dot`` GEMM runs per (padded M-block, N-block).  The previous
-  kernel kept a 1-D accumulator per (route, N-block) and computed the K
-  reduction with ``tl.sum(a[:, None] * b)`` -- a vector-core GEMV, ~0.8-0.9x
-  of the aclnn reference at prefill sizes.  The aligned dot kernel is
-  3-14x faster (e.g. [4096, 4096] route count: 490 ms -> 34 ms).
+* ``_gemv_kernel`` -- a vector-core GEMV: one program per (route, N-block)
+  keeps a ``BLOCK_N`` accumulator and reduces over K, which is the
+  contiguous axis of ``B[e]``.  It needs no routing pre-pass, so the whole
+  call is a single kernel launch (~2-3 us floor).  For small total work
+  (``routes * N * K``) that launch floor plus one pass over the touched
+  ``B`` rows beats any aligned GEMM -- e.g. 34 routes at K=N=128: 6 us vs
+  422 us for the dot path.
+* ``_moe_gemm_kernel`` -- ``moe_align``-style per-expert block padding and a
+  cube-unit ``tl.dot`` GEMM, ``BLOCK_M=32`` rows per expert group.  It costs
+  a routing pre-pass that is nearly constant for small route counts
+  (~0.2-0.3 ms, dominated by a handful of small torch kernels) plus
+  (routes padded up to ``num_experts * BLOCK_M`` rows) of GEMM, but its
+  large-K tiles run several times faster per padded row than the GEMV, so
+  it wins once the GEMM is large -- at 128+ routes and K=N=4096 it is 3-14x
+  faster than the aclnn reference.  The pre-pass is what keeps it from
+  being competitive below ~100 routes even when the GEMM itself would be
+  cheap, hence the two-kernel dispatch.
+
+Invariants shared by both paths:
+
 * BLOCK_M must be >= 32 for ``tl.dot`` on Ascend: 16-wide tiles compile
   and usually pass but produce wrong results on some launches (observed
   flaky output across identical runs).  The M blocks, the expert ids and
@@ -37,9 +53,8 @@ Design (measured on 910B4):
   masked load sits on the dot path.  The N tail must stay masked on the
   store: an unmasked BLOCK_N-wide store past row end spills into the next
   C row (row-major) and clobbers whichever program writes it last.
-* Sentinel rows (expert-group padding) clamp to the last token and write
-  into padded C rows that the consumer ignores -- unmasked loads/stores
-  keep the whole loop affine.
+* Sentinel rows (expert-group padding) clamp to the last token and are
+  masked off on the store, so they neither read nor write out of bounds.
 """
 
 import torch
@@ -55,12 +70,39 @@ _BLOCK_M = 32
 _BLOCK_N = 128
 _BLOCK_K = 128
 
-# Below this route count the align pass (argsort + searchsorted + several
-# small kernels) costs more than it saves and the old per-route GEMV kernel
-# -- one vector program per (route, N-block), no align -- is faster.
-# Measured crossover: 16 routes 0.46x with the dot path, 1.4x with the GEMV;
-# 64 routes 3.1x with the dot path.
-_GEMV_MAX_ROUTES = 32
+# GEMV tiles.  Reducing over the contiguous K axis with BN=128/BK=128 is
+# ~2x the throughput of the older BN=64/BK=32 row-major layout, at every
+# size from 3 routes to 8192 (measured 3 / 6 / 87 / 944 us at
+# (routes, K=N) = (2, 128) / (34, 128) / (2, 4096) / (34, 4096)).
+_GEMV_BLOCK_N = 128
+_GEMV_BLOCK_K = 128
+
+# Ascend 910B4: 48 vector cores.  The GEMV grid is capped at one program
+# per core; extra programs only add waves.
+_VECTOR_CORES = 48
+
+# --- dispatch cost model (microseconds on 910B4) -------------------------
+# Both expressions are fitted to a 69-point sweep of the two kernels measured
+# separately with ``triton.backends.ascend.testing.do_bench_npu`` (routes
+# 2..8192, K and N in 64..4096, E in 2..32, top_k 1..4).  On that sweep the
+# fitted pair picks the faster kernel at every point.
+
+# GEMV: one launch plus a single streaming pass over routes*N*K elements.
+_GEMV_LAUNCH_US = 2.0
+_GEMV_THROUGHPUT = 3.5e5  # elements/us of bf16 A/B traffic
+
+# Aligned dot path: the routing pre-pass, then the cube GEMM.
+_ALIGN_BASE_US = 140.0
+_ALIGN_PER_SLOT_US = 0.10
+_DOT_LAUNCH_US = 30.0
+_DOT_MAC_RATE = 2.5e6  # bf16 MACs/us for a fully occupied cube pipeline
+_DOT_PROG_HALF = 250.0  # program count at half the peak cube rate
+_DOT_N_EXP = 0.2  # wide-N tiles overlap better than tall-K ones
+# The dot path also pays a fixed alignment pre-pass, so on a near-tie it is
+# the riskier choice (a misjudged align cost cannot be recovered inside the
+# GEMM).  Padding its estimate by 25% leaves every measured decision
+# unchanged while keeping a margin at the crossover.
+_DOT_SAFETY = 1.25
 
 
 @triton.jit
@@ -101,6 +143,8 @@ def _gemv_kernel(
         n_mask = offs_n < N
         accumulator = tl.zeros((BLOCK_N,), dtype=tl.float32)
 
+        # B[e] is row-major (n, k), so one BLOCK_N x BLOCK_K tile is a
+        # contiguous 2-D slab and the reduction runs along the fast axis.
         for k_start in tl.range(0, K, BLOCK_K):
             offs_k = k_start + tl.arange(0, BLOCK_K)
             k_mask = offs_k < K
@@ -114,12 +158,12 @@ def _gemv_kernel(
             b = tl.load(
                 B_ptr
                 + expert_id * stride_be
-                + offs_n[None, :].to(tl.int64) * stride_bn
-                + offs_k[:, None].to(tl.int64) * stride_bk,
-                mask=k_mask[:, None] & n_mask[None, :],
+                + offs_n[:, None].to(tl.int64) * stride_bn
+                + offs_k[None, :].to(tl.int64) * stride_bk,
+                mask=n_mask[:, None] & k_mask[None, :],
                 other=0.0,
             ).to(tl.float32)
-            accumulator += tl.sum(a[:, None] * b, axis=0)
+            accumulator += tl.sum(b * a[None, :], axis=1)
 
         tl.store(
             Out_ptr
@@ -177,6 +221,11 @@ def _moe_gemm_kernel(
             acc += tl.dot(a, tl.trans(b))
         w = tl.load(W_ptr + tl.minimum(j, NREAL - 1)).to(tl.float32)
         res = (acc * w[:, None]).to(C_ptr.dtype.element_ty)
+        # Rows stay in padded slot order: the store is a plain unit-stride
+        # block.  Scattering straight to the caller's slot rows instead
+        # makes the store gather/scatter and costs ~10x more (measured
+        # 16.8 -> 0.57 ms at 1024 routes), so the row permutation is done
+        # afterwards as one contiguous gather.
         tl.store(
             C_ptr + offs_m[:, None].to(tl.int64) * N + offs_n[None, :],
             res,
@@ -184,30 +233,42 @@ def _moe_gemm_kernel(
         )
 
 
-def _moe_align(topk_ids, block_size, num_experts):
+def _moe_align(topk_ids, block_size, num_experts, num_rows=None):
     """Group slots by expert, padding each group to whole M-blocks.
 
     Returns ``(sorted_slot_ids, expert_ids, num_padded, maxpad)`` where
     ``sorted_slot_ids[r]`` is the slot occupying padded row ``r`` (sentinel
-    ``num_slots`` beyond the live rows) and ``expert_ids`` holds one expert
+    ``num_rows`` beyond the live rows) and ``expert_ids`` holds one expert
     per M-block.
+
+    Ascend runs ``argsort`` for int32/int64 on AiCpu; the keys are expert
+    ids (< 2**24), so sorting them as float32 is exact, moves the sort to
+    AiCore, and is much faster (measured 276 -> 237 us at 34 routes,
+    440 -> 309 us at 1024 routes, 1471 -> 654 us at 8192 routes) for
+    bit-identical ``sorted_ids`` / ``expert_ids`` / ``npad``.
     """
-    flat = topk_ids.flatten().to(torch.int64)
-    n = flat.numel()
-    counts = torch.bincount(flat, minlength=num_experts)
+    n = topk_ids.numel()
+    flat = topk_ids.flatten()
+    if num_rows is None:
+        num_rows = n
+    ids32 = flat.to(torch.int32)
+    counts = torch.bincount(flat.to(torch.int64), minlength=num_experts)
     padded = ((counts + block_size - 1) // block_size) * block_size
     off = torch.zeros(num_experts + 1, dtype=torch.int64, device=flat.device)
     off[1:] = torch.cumsum(padded, 0)
-    order = torch.argsort(flat, stable=True)
+    keys = ids32.to(torch.float32)
+    order = torch.argsort(keys, stable=True)
+    sorted_keys = keys[order]
     starts = torch.searchsorted(
-        flat[order],
-        torch.arange(num_experts, device=flat.device, dtype=torch.int64),
+        sorted_keys,
+        torch.arange(num_experts, device=flat.device, dtype=torch.float32),
     )
-    rank = torch.arange(n, device=flat.device) - starts[flat[order]]
-    dest = off[:-1][flat[order]] + rank
+    rank = torch.arange(n, device=flat.device) - starts[sorted_keys.long()]
+    grouped = ids32[order].long()
+    dest = off[:-1][grouped] + rank
     maxpad = int(off[-1].item())
     sorted_ids = torch.full(
-        (maxpad,), n, dtype=torch.int32, device=flat.device
+        (maxpad,), num_rows, dtype=torch.int32, device=flat.device
     )
     sorted_ids[dest] = order.to(torch.int32)
     eid = torch.repeat_interleave(
@@ -219,6 +280,49 @@ def _moe_align(topk_ids, block_size, num_experts):
     return sorted_ids, eid.contiguous(), npad, maxpad
 
 
+def _gemv_cost(routes, N, K):
+    """Estimated GEMV time (us): one streaming pass over routes*N*K elements.
+
+    The kernel has no routing pre-pass, so its whole cost is one launch plus
+    that pass; both terms are fitted on 910B4.
+    """
+    return _GEMV_LAUNCH_US + (routes * N * K) / _GEMV_THROUGHPUT
+
+
+def _dot_cost(routes, num_experts, N, K, block_m):
+    """Estimated time (us) of ``_moe_align`` + ``_moe_gemm_kernel``.
+
+    * align: ~constant plus a per-slot term.  The pad bound uses the
+      worst-case layout, so the router's choices -- which the dispatcher
+      cannot see -- never change the decision.
+    * the cube GEMM: ``npad * N * K / rate`` over the padded row count.
+      ``rate`` rises with the program count (tail waves are perfectly
+      overlapped up to ~250 programs), which is what makes wide-N shapes
+      favour the dot path much earlier than tall-K ones.
+    """
+    npad_ub = -(-(routes + num_experts * (block_m - 1)) // block_m) * block_m
+    progs = (-(-npad_ub // block_m)) * (-(-N // _BLOCK_N))
+    rate = (
+        _DOT_MAC_RATE
+        * (N / 4096.0) ** _DOT_N_EXP
+        * progs
+        / (progs + _DOT_PROG_HALF)
+    )
+    gemm = _DOT_LAUNCH_US + npad_ub * N * K / rate
+    return _DOT_SAFETY * (_ALIGN_BASE_US + _ALIGN_PER_SLOT_US * routes + gemm)
+
+
+def _use_gemv(routes, num_experts, N, K):
+    """Pick the per-route GEMV (no routing pre-pass) over the aligned dot."""
+    # Every M-block is 32 rows wide (``_block_m_for`` clamps at 32), so the
+    # padding bound does not depend on top_k.
+    return _gemv_cost(routes, N, K) < _dot_cost(routes, num_experts, N, K, 32)
+
+
+def _block_m_for(top_k):
+    return max(32, min(_BLOCK_M, triton.next_power_of_2(top_k)))
+
+
 def fused_moe_gemm(
     A: torch.Tensor,
     B: torch.Tensor,
@@ -228,25 +332,24 @@ def fused_moe_gemm(
 ) -> torch.Tensor:
     """Grouped expert GEMM: out[t, s, n] = A[t, :] @ B[e, n, :] * w[t, s]."""
     T, K = A.shape
-    _, N, K_b = B.shape
+    num_experts, N, K_b = B.shape
     assert K == K_b
 
+    routes = T * top_k
     topk_weights_work = topk_weights.contiguous().reshape(-1)
     topk_ids_work = topk_ids.to(torch.int32).contiguous().reshape(-1)
 
-    if T * top_k <= _GEMV_MAX_ROUTES:
+    if _use_gemv(routes, num_experts, N, K):
         output = torch.empty((T, top_k, N), dtype=A.dtype, device=A.device)
-        block_n = 64
-        block_k = 32
-        num_tasks = T * top_k * triton.cdiv(N, block_n)
-        num_programs = min(32, num_tasks)
+        num_tasks = routes * triton.cdiv(N, _GEMV_BLOCK_N)
+        num_programs = min(_VECTOR_CORES, num_tasks)
         _gemv_kernel[(num_programs, 1, 1)](
             A,
             B,
             output,
             topk_weights_work,
             topk_ids_work,
-            T * top_k,
+            routes,
             K,
             A.stride(0),
             A.stride(1),
@@ -258,40 +361,35 @@ def fused_moe_gemm(
             output.stride(2),
             top_k=top_k,
             N=N,
-            BLOCK_N=block_n,
-            BLOCK_K=block_k,
-            num_warps=4,
+            BLOCK_N=_GEMV_BLOCK_N,
+            BLOCK_K=_GEMV_BLOCK_K,
+            num_warps=8,
             num_stages=2,
         )
         return output
 
-    bm = max(32, min(_BLOCK_M, triton.next_power_of_2(top_k)))
+    bm = _block_m_for(top_k)
     sorted_ids, expert_ids, npad, maxpad = _moe_align(
-        topk_ids_work, bm, int(B.shape[0])
+        topk_ids_work, bm, num_experts, num_rows=routes
     )
-
-    # C is the padded row layout; callers index [t * top_k + s] through the
-    # rank of that slot, which equals its padded row because rows inside an
-    # expert group keep the stable-argsort order of the original slots.
-    output = torch.empty(
-        (maxpad, N),
-        dtype=A.dtype,
-        device=A.device,
-    )
+    # C is the padded row layout; padded rows hold slots in stable-argsort
+    # order, so the final permutation back to slot order is one contiguous
+    # gather (see the store comment in ``_moe_gemm_kernel``).
+    padded_out = torch.empty((maxpad, N), dtype=A.dtype, device=A.device)
 
     num_pid_m = triton.cdiv(maxpad, bm)
     num_pid_n = triton.cdiv(N, _BLOCK_N)
     _moe_gemm_kernel[(num_pid_m * num_pid_n,)](
         A,
         B,
-        output,
+        padded_out,
         topk_weights_work,
         sorted_ids,
         expert_ids,
         npad,
         K,
         N,
-        T * top_k,
+        routes,
         top_k,
         BLOCK_M=bm,
         BLOCK_N=_BLOCK_N,
@@ -299,14 +397,10 @@ def fused_moe_gemm(
         num_warps=8,
         num_stages=2,
     )
-    # Scatter padded rows back to slot order: row r holds slot
-    # sorted_ids[r], and the contract is out[t, s] = slot t * top_k + s.
-    n_real = T * top_k
-    out = torch.empty(
-        (n_real, N),
-        dtype=A.dtype,
-        device=A.device,
-    )
-    live = sorted_ids < n_real
-    out[sorted_ids[live].long()] = output[:maxpad][live]
+    # Row r holds slot sorted_ids[r]; the contract is out[t, s] = slot
+    # t * top_k + s.  Every live slot appears exactly once, so the gather
+    # reads each padded row exactly once.
+    out = torch.empty((routes, N), dtype=A.dtype, device=A.device)
+    live = sorted_ids < routes
+    out[sorted_ids[live].long()] = padded_out[:maxpad][live]
     return out.view(T, top_k, N)

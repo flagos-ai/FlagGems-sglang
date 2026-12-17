@@ -68,24 +68,36 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    x = torch.randn(
-        m, n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    weight = torch.randn(
-        n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    bias = torch.randn(
-        n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
+    x = torch.randn(m, n, generator=g, device=src, dtype=torch.float32).to(
+        dtype
+    )
+    weight = torch.randn(n, generator=g, device=src, dtype=torch.float32).to(
+        dtype
+    )
+    bias = torch.randn(n, generator=g, device=src, dtype=torch.float32).to(
+        dtype
+    )
     z = None
     if has_z:
         z = torch.randn(
             m,
             n,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame sampling rejects CPU generators; draw on CPU then move.
+        x = x.to(flaggems_sglang.device)
+        weight = weight.to(flaggems_sglang.device)
+        bias = bias.to(flaggems_sglang.device)
+        if z is not None:
+            z = z.to(flaggems_sglang.device)
     return dict(
         x=x,
         weight=weight,

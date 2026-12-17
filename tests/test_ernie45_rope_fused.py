@@ -74,7 +74,11 @@ def _case(
     max_pos=4096,
     seed=0,
 ):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator in this torch_gcu build.
+        g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
     dtype = torch.bfloat16
 
     q = torch.randn(

@@ -70,13 +70,19 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame create_generator yields a CPU generator, which device RNG rejects.
+    draw_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     s = sum(seg_lens)
 
     x = torch.randn(
         s,
         2 * r,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     gate_up_lora_b = torch.randn(
@@ -84,16 +90,20 @@ def _case(
         2 * output_dim,
         r,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     base_output = torch.randn(
         s,
         2 * output_dim,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        x = x.to(flaggems_sglang.device)
+        gate_up_lora_b = gate_up_lora_b.to(flaggems_sglang.device)
+        base_output = base_output.to(flaggems_sglang.device)
     weight_indices = [i % num_lora for i in range(len(seg_lens))]
     scalings = [0.5 + 0.25 * i for i in range(num_lora)]
     batch_info = make_batch_info(

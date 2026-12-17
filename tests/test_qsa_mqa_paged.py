@@ -7,6 +7,7 @@ import math
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang import qsa_mqa_paged as qwen4_qsa_mqa_paged_dot
 
 from . import conftest as cfg
@@ -37,7 +38,21 @@ def _qsa_mqa_reference(
     logical_page = col // cache.shape[1]
     offset = col % cache.shape[1]
     safe_logical = logical_page.clamp(0, table.shape[1] - 1)
-    physical = table[safe_req[:, None], safe_logical[None, :]].to(torch.int64)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU aten multi-index advanced indexing aborts; use flat index_select.
+        flat_idx = (
+            safe_req[:, None] * table.shape[1] + safe_logical[None, :]
+        ).reshape(-1)
+        physical = (
+            table.reshape(-1)
+            .index_select(0, flat_idx)
+            .view(safe_req.shape[0], columns)
+            .to(torch.int64)
+        )
+    else:
+        physical = table[safe_req[:, None], safe_logical[None, :]].to(
+            torch.int64
+        )
     valid = (
         valid_req[:, None]
         & (col[None, :] < visible[:, None])
@@ -45,7 +60,21 @@ def _qsa_mqa_reference(
         & (physical < cache.shape[0])
     )
     safe_physical = physical.clamp(0, cache.shape[0] - 1)
-    keys = cache[safe_physical, offset[None, :], 0].float()
+    if flaggems_sglang.vendor_name == "enflame":
+        head_dim = cache.shape[3]
+        cache_rows = cache.contiguous().reshape(
+            cache.shape[0] * cache.shape[1], head_dim
+        )
+        row_idx = (safe_physical * cache.shape[1] + offset[None, :]).reshape(
+            -1
+        )
+        keys = (
+            cache_rows.index_select(0, row_idx)
+            .view(safe_physical.shape[0], columns, head_dim)
+            .float()
+        )
+    else:
+        keys = cache[safe_physical, offset[None, :], 0].float()
     dots = torch.matmul(q.float(), keys.transpose(1, 2))
     logits = torch.relu(dots).sum(1) / math.sqrt(q.shape[-1])
     logits = logits.masked_fill(~valid, -float("inf"))

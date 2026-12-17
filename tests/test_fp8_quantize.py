@@ -24,8 +24,12 @@ from flaggems_sglang.utils.rng_utils import create_generator
 from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
-# on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn, torch.float8_e5m2)
+# on-device (backend CHECK failure); the enflame reference rounds on CPU.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn, torch.float8_e5m2)
+)
 
 
 _TOLERANCES = {
@@ -57,15 +61,22 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _x(shape, dtype=torch.bfloat16, seed=0, scale=1.0):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    return (
+    # torch_gcu rejects a CPU generator paired with a device randn.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
+    x = (
         scale
         * torch.randn(
             *shape,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
     ).to(dtype)
+    return x if src == flaggems_sglang.device else x.to(flaggems_sglang.device)
 
 
 def _sliced(rows, keep, drop, dtype=torch.bfloat16, seed=1):

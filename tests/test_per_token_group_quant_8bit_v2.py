@@ -25,9 +25,11 @@ from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
-# torch_gcu aborts the whole process when casting to these dtypes
-# on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    cfg.cast_skip_mark()
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -72,7 +74,10 @@ def _check(actual, expected):
 
 
 def _case(m, k, group_size=128, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
     x = (
         torch.randn(m, k, device=flaggems_sglang.device, generator=g)
         .to(torch.bfloat16)
@@ -126,14 +131,25 @@ def test_per_token_group_quant_8bit_v2(case_idx):
 
     expected = get_reference("per_token_group_quant_8bit_v2")(**kwargs)
 
-    # Operator under test
-    try:
-        candidate = get_candidate("per_token_group_quant_8bit_v2")
-    except (ImportError, ModuleNotFoundError):
-        pytest.skip(
-            "quantization/per_token_group_quant_8bit_v2 ops module not found"
+    if flaggems_sglang.vendor_name == "enflame":
+        per_token_group_quant_8bit_v2 = flaggems_sglang.get_op(
+            "per_token_group_quant_8bit_v2"
         )
-        return
+        if per_token_group_quant_8bit_v2 is None:
+            pytest.skip(
+                "quantization/per_token_group_quant_8bit_v2 ops module not found"
+            )
+            return
+        candidate = per_token_group_quant_8bit_v2
+    else:
+        # Operator under test
+        try:
+            candidate = get_candidate("per_token_group_quant_8bit_v2")
+        except (ImportError, ModuleNotFoundError):
+            pytest.skip(
+                "quantization/per_token_group_quant_8bit_v2 ops module not found"
+            )
+            return
 
     try:
         actual = candidate(**kwargs)

@@ -78,11 +78,16 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    rng_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     next_token_logits = torch.randn(
         bs,
         vocab_size,
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.float32,
     )
     positions = torch.randint(
@@ -90,7 +95,7 @@ def _case(
         4096,
         (bs,),
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.int64,
     )
 
@@ -101,9 +106,14 @@ def _case(
             vocab_size,
             (bs, num_draft_cols),
             generator=g,
-            device=flaggems_sglang.device,
+            device=rng_device,
             dtype=torch.int64,
         )
+    if flaggems_sglang.vendor_name == "enflame":
+        next_token_logits = next_token_logits.to(flaggems_sglang.device)
+        positions = positions.to(flaggems_sglang.device)
+        if draft_tokens is not None:
+            draft_tokens = draft_tokens.to(flaggems_sglang.device)
 
     return dict(
         next_token_logits=next_token_logits,

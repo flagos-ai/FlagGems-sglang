@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -67,17 +68,32 @@ def _check(actual, expected):
 
 def _case(size, accept_frac=0.5, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    accept_index = torch.arange(size, dtype=torch.int64, device=cfg.device)
-    reject = torch.rand(size, device=cfg.device, generator=g) > accept_frac
-    accept_index[reject] = -1
-    out_cache_loc = torch.randint(
-        1,
-        1 << 20,
-        (size,),
-        dtype=torch.int64,
-        device=cfg.device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects the CPU generator; draw on CPU then move.
+        accept_index = torch.arange(size, dtype=torch.int64)
+        reject = torch.rand(size, generator=g) > accept_frac
+        accept_index[reject] = -1
+        out_cache_loc = torch.randint(
+            1,
+            1 << 20,
+            (size,),
+            dtype=torch.int64,
+            generator=g,
+        )
+        accept_index = accept_index.to(cfg.device)
+        out_cache_loc = out_cache_loc.to(cfg.device)
+    else:
+        accept_index = torch.arange(size, dtype=torch.int64, device=cfg.device)
+        reject = torch.rand(size, device=cfg.device, generator=g) > accept_frac
+        accept_index[reject] = -1
+        out_cache_loc = torch.randint(
+            1,
+            1 << 20,
+            (size,),
+            dtype=torch.int64,
+            device=cfg.device,
+            generator=g,
+        )
     return dict(
         accept_index=accept_index,
         out_cache_loc=out_cache_loc,

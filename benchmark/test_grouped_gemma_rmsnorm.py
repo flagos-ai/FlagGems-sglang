@@ -38,6 +38,23 @@ def _input_fn(shape, cur_dtype, device):
     hidden = dims[-1]
     g = create_generator(device, seed=0)
     # The generator is bound to device, so every draw must name it too.
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame uses a CPU generator with a device generator rejected.
+        x = (
+            torch.randn(*dims, generator=g, device="cpu")
+            .to(cur_dtype)
+            .to(device)
+        )
+        weight = (
+            (
+                torch.randn(hidden, generator=g, device="cpu").to(cur_dtype)
+                * 0.2
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        yield dict(x=x, weight=weight, group_size=group_size, eps=1e-6)
+        return
     x = torch.randn(*dims, generator=g, device=device).to(cur_dtype)
     weight = (
         torch.randn(hidden, generator=g, device=device).to(cur_dtype) * 0.2

@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -65,20 +66,22 @@ _EPS = 1e-6
 def _case(
     m, nq, nkv, head_dim, rotary_dim, neox=True, dtype=torch.bfloat16, seed=0
 ):
-    g = create_generator(cfg.device, seed=seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device randn rejects the CPU generator from create_generator.
+    src = "cpu" if enflame else cfg.device
+    g = create_generator(src, seed=seed)
 
     def _t(*shape):
         return torch.randn(
-            *shape, dtype=torch.float32, device=cfg.device, generator=g
+            *shape, dtype=torch.float32, device=src, generator=g
         ).to(dtype)
 
     max_seq = 4096
     angle = (
-        torch.rand(max_seq, rotary_dim // 2, device=cfg.device, generator=g)
-        * 6.28
+        torch.rand(max_seq, rotary_dim // 2, device=src, generator=g) * 6.28
     )
     cos_sin_cache = torch.cat([angle.cos(), angle.sin()], dim=-1).to(dtype)
-    return dict(
+    case = dict(
         q=_t(m, nq * head_dim).contiguous(),
         k=_t(m, nkv * head_dim).contiguous(),
         q_weight=(0.5 * _t(head_dim).float()).to(dtype),
@@ -87,7 +90,7 @@ def _case(
             0,
             max_seq,
             (m,),
-            device=cfg.device,
+            device=src,
             generator=g,
             dtype=torch.int32,
         ),
@@ -98,6 +101,17 @@ def _case(
         is_neox_style=neox,
         check=_check,
     )
+    if enflame:
+        for key in (
+            "q",
+            "k",
+            "q_weight",
+            "k_weight",
+            "positions",
+            "cos_sin_cache",
+        ):
+            case[key] = case[key].to(cfg.device)
+    return case
 
 
 def _check(actual, expected):

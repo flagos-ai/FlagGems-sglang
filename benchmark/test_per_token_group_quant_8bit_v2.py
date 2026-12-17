@@ -30,7 +30,10 @@ _GROUP = 128
 
 def _input_fn(shape, cur_dtype, device):
     m, k = shape
-    g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        g = torch.Generator(device=device).manual_seed(0)
+    else:
+        g = create_generator(device, seed=0)
     x = (
         torch.randn(m, k, device=device, generator=g)
         .to(cur_dtype)

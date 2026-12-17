@@ -30,10 +30,19 @@ MORE_SHAPES = [(1, 128), (37, 512), (83, 1024)]
 
 def _input_fn(shape, cur_dtype, device):
     m, n = shape
-    g = create_generator(device, seed=0)
-    x = torch.randn(m, n, generator=g, device=device, dtype=torch.float32).to(
-        cur_dtype
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects CPU generators; draw on CPU.
+        g = create_generator("cpu", seed=0)
+        x = (
+            torch.randn(m, n, generator=g, device="cpu", dtype=torch.float32)
+            .to(device)
+            .to(cur_dtype)
+        )
+    else:
+        g = create_generator(device, seed=0)
+        x = torch.randn(
+            m, n, generator=g, device=device, dtype=torch.float32
+        ).to(cur_dtype)
     yield dict(x=x, block_size=128, scale_fmt=None)
 
 

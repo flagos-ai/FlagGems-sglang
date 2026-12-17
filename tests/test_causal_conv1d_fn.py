@@ -58,7 +58,11 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(seq_lens, dim, width=4, dtype=torch.bfloat16, seed=0):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # create_generator returns a CPU generator on enflame, which device RNG rejects.
+        g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
     total = sum(seq_lens)
     x = torch.randn(
         dim,

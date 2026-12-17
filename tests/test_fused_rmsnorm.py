@@ -62,16 +62,34 @@ _EPS = 1e-6
 
 def _case(bs, hidden, dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    x = torch.randn(
-        bs,
-        hidden,
-        dtype=torch.float32,
-        device=flaggems_sglang.device,
-        generator=g,
-    ).to(dtype)
-    weight = torch.randn(
-        hidden, dtype=torch.float32, device=flaggems_sglang.device, generator=g
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device draws reject the CPU generator from create_generator.
+        x = (
+            torch.randn(
+                bs, hidden, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+        weight = (
+            torch.randn(hidden, dtype=torch.float32, device="cpu", generator=g)
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+    else:
+        x = torch.randn(
+            bs,
+            hidden,
+            dtype=torch.float32,
+            device=flaggems_sglang.device,
+            generator=g,
+        ).to(dtype)
+        weight = torch.randn(
+            hidden,
+            dtype=torch.float32,
+            device=flaggems_sglang.device,
+            generator=g,
+        ).to(dtype)
     return dict(x=x, weight=weight, eps=_EPS, check=_check)
 
 

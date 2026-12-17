@@ -548,11 +548,12 @@
     ]
   },
   "seqlens_expand": {
-    "dtype": "torch.bfloat16",
+    "dtype": "torch.int32",
     "timing_protocol": "triton-do-bench-no-graph-25ms-warmup-100ms-median",
     "shapes": [
-      [1], [8], [64],
-      [512], [4096]
+      [1], [8], [64], [512], [4096],
+      [8, 8192], [64, 1024], [64, 128], [512, 64],
+      [8192], [3072], [769]
     ]
   },
   "apply_token_bitmask": {

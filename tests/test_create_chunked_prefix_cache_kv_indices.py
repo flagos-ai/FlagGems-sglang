@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -61,12 +62,13 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(bs, chunk=1024, max_batch=256, max_context=16384, seed=0):
     g = create_generator(cfg.device, seed=seed)
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
     req_to_token = torch.randint(
         0,
         1 << 20,
         (max_batch, max_context),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
     # torch_gcu randperm hangs on-device; generate on CPU then move.
@@ -79,16 +81,20 @@ def _case(bs, chunk=1024, max_batch=256, max_context=16384, seed=0):
         .to(cfg.device)
     )
     seq_lens = torch.randint(
-        1, chunk + 1, (bs,), dtype=torch.int32, device=cfg.device, generator=g
+        1, chunk + 1, (bs,), dtype=torch.int32, device=src, generator=g
     )
     start_idx = torch.randint(
         0,
         max_context - chunk - 1,
         (bs,),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
+    if src != cfg.device:
+        req_to_token = req_to_token.to(cfg.device)
+        seq_lens = seq_lens.to(cfg.device)
+        start_idx = start_idx.to(cfg.device)
     cu = torch.zeros(bs + 1, dtype=torch.int32, device=cfg.device)
     cu[1:] = torch.cumsum(seq_lens, dim=0)
     return dict(

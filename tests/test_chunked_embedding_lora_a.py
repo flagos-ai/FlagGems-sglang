@@ -70,22 +70,45 @@ def _case(
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
     s = sum(seg_lens)
-    input_ids = torch.randint(
-        0,
-        vocab_size,
-        (s,),
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.int64,
-    )
-    weights = torch.randn(
-        num_lora,
-        r,
-        vocab_size,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame create_generator returns a CPU generator; draw on CPU then move.
+        input_ids = torch.randint(
+            0,
+            vocab_size,
+            (s,),
+            generator=g,
+            device=g.device,
+            dtype=torch.int64,
+        ).to(flaggems_sglang.device)
+        weights = (
+            torch.randn(
+                num_lora,
+                r,
+                vocab_size,
+                generator=g,
+                device=g.device,
+                dtype=torch.float32,
+            )
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+    else:
+        input_ids = torch.randint(
+            0,
+            vocab_size,
+            (s,),
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.int64,
+        )
+        weights = torch.randn(
+            num_lora,
+            r,
+            vocab_size,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
     weight_indices = [i % num_lora for i in range(len(seg_lens))]
     batch_info = make_batch_info(
         seg_lens,

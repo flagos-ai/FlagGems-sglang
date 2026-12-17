@@ -15,6 +15,7 @@
 """Benchmark for fla/fused_gdn_gating."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import fused_gdn_gating as workload
@@ -28,6 +29,26 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU then move.
+        batch, num_heads = shape
+        g = torch.Generator(device="cpu").manual_seed(0)
+        a_log = (
+            torch.randn(
+                num_heads, generator=g, device="cpu", dtype=torch.float32
+            )
+            * 0.5
+        ).to(device)
+        a = torch.randn(
+            batch, num_heads, generator=g, device="cpu", dtype=torch.float32
+        ).to(device)
+        b = torch.randn(
+            batch, num_heads, generator=g, device="cpu", dtype=torch.float32
+        ).to(device)
+        dt_bias = torch.randn(
+            num_heads, generator=g, device="cpu", dtype=torch.float32
+        ).to(device)
+        return a_log, a, b, dt_bias
     return workload.build_case(shape, cur_dtype, device)
 
 

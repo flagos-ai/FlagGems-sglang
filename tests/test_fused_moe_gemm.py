@@ -59,32 +59,71 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(T, E, N, K, top_k, dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    A = torch.randn(
-        T, K, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    B = torch.randn(
-        E,
-        N,
-        K,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
-    topk_ids = torch.randint(
-        0,
-        E,
-        (T, top_k),
-        dtype=torch.int32,
-        device=flaggems_sglang.device,
-        generator=g,
-    )
-    topk_weights = torch.rand(
-        T,
-        top_k,
-        device=flaggems_sglang.device,
-        generator=g,
-        dtype=torch.float32,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects a CPU generator; draw on CPU then move.
+        A = (
+            torch.randn(T, K, generator=g, device="cpu", dtype=torch.float32)
+            .to(flaggems_sglang.device)
+            .to(dtype)
+        )
+        B = (
+            torch.randn(
+                E,
+                N,
+                K,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(flaggems_sglang.device)
+            .to(dtype)
+        )
+        topk_ids = torch.randint(
+            0,
+            E,
+            (T, top_k),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(flaggems_sglang.device)
+        topk_weights = torch.rand(
+            T,
+            top_k,
+            device="cpu",
+            generator=g,
+            dtype=torch.float32,
+        ).to(flaggems_sglang.device)
+    else:
+        A = torch.randn(
+            T,
+            K,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
+        B = torch.randn(
+            E,
+            N,
+            K,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
+        topk_ids = torch.randint(
+            0,
+            E,
+            (T, top_k),
+            dtype=torch.int32,
+            device=flaggems_sglang.device,
+            generator=g,
+        )
+        topk_weights = torch.rand(
+            T,
+            top_k,
+            device=flaggems_sglang.device,
+            generator=g,
+            dtype=torch.float32,
+        )
 
     return dict(
         A=A,

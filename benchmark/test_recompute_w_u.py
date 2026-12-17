@@ -26,19 +26,19 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     b, t, h, hg, k_dim, v_dim, bt = plan.builder_args[0]
-    return workload.build_inputs(
-        {
-            "b": b,
-            "t": t,
-            "h": h,
-            "hg": hg,
-            "k_dim": k_dim,
-            "v_dim": v_dim,
-            "bt": bt,
-        },
-        cur_dtype,
-        device,
-    )[0]
+    binding = {
+        "b": b,
+        "t": t,
+        "h": h,
+        "hg": hg,
+        "k_dim": k_dim,
+        "v_dim": v_dim,
+        "bt": bt,
+    }
+    if flaggems_sglang.vendor_name == "enflame":
+        inputs = workload.build_inputs(binding, cur_dtype, "cpu")[0]
+        return tuple(x.to(device) if x is not None else None for x in inputs)
+    return workload.build_inputs(binding, cur_dtype, device)[0]
 
 
 def _case_fn(shape, cur_dtype):

@@ -17,6 +17,7 @@
 from functools import partial
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import chunk_local_cumsum_scalar as workload
@@ -26,6 +27,29 @@ from .cases import BenchmarkCasePlan, single_input_builder
 from .op_benchmark import OpBenchmark
 
 # Shapes match kernel-comp-baseline/problems/fla/chunk_local_cumsum_scalar.
+
+
+def _input_cases(shape, cur_dtype, device, reverse, scale=None):
+    if flaggems_sglang.vendor_name != "enflame":
+        yield from workload.input_cases(
+            shape, cur_dtype, device, reverse, scale=scale
+        )
+        return
+    batch, nchunks, chunk_size, nheads = shape
+    g = torch.Generator(device="cpu").manual_seed(0)
+    x = (
+        torch.randn(
+            batch,
+            nchunks * chunk_size,
+            nheads,
+            generator=g,
+            device="cpu",
+            dtype=torch.float32,
+        )
+        .to(cur_dtype)
+        .to(device)
+    )
+    yield x, chunk_size, reverse, scale
 
 
 def _case_fn(shape, cur_dtype, reverse, scale=None):
@@ -57,7 +81,7 @@ def test_perf_chunk_local_cumsum_scalar(reverse):
         torch_op=get_reference("chunk_local_cumsum_scalar"),
         case_fn=partial(_case_fn, reverse=reverse),
         build_inputs_fn=single_input_builder(
-            partial(workload.input_cases, reverse=reverse)
+            partial(_input_cases, reverse=reverse)
         ),
         dtypes=workload.DTYPES,
         shapes=workload.SHAPES,

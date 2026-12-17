@@ -32,12 +32,33 @@ MORE_SHAPES = [(7, 8), (1024, 128), (64, 1024)]
 def _input_fn(shape, cur_dtype, device):
     t, e = shape
     g = create_generator(device, seed=0)
-    gating = torch.randn(
-        t, e, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
-    scale = (
-        0.5 + torch.rand(e, dtype=torch.float32, device=device, generator=g)
-    ).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator; draw on CPU then move.
+        gating = (
+            torch.randn(
+                t, e, dtype=torch.float32, device=g.device, generator=g
+            )
+            .to(device)
+            .to(cur_dtype)
+        )
+        scale = (
+            (
+                0.5
+                + torch.rand(
+                    e, dtype=torch.float32, device=g.device, generator=g
+                )
+            )
+            .to(device)
+            .to(cur_dtype)
+        )
+    else:
+        gating = torch.randn(
+            t, e, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
+        scale = (
+            0.5
+            + torch.rand(e, dtype=torch.float32, device=device, generator=g)
+        ).to(cur_dtype)
     yield dict(gating_output=gating, per_expert_scale=scale, topk=_TOPK)
 
 

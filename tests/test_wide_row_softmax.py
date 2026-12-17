@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -64,27 +65,28 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(bs, vocab, out_stride=None, temps=False, seed=0):
-    g = create_generator(cfg.device, seed=seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame returns a CPU generator, which GCU rejects for device draws.
+    src = "cpu" if enflame else cfg.device
+    g = create_generator(src, seed=seed)
     logits = (
-        torch.randn(
-            bs, vocab, dtype=torch.float32, device=cfg.device, generator=g
-        )
+        torch.randn(bs, vocab, dtype=torch.float32, device=src, generator=g)
         * 4
     )
+    if enflame:
+        logits = logits.to(cfg.device)
     out_stride = out_stride or vocab
     out = torch.full(
         (bs, out_stride), -1.0, dtype=torch.float32, device=cfg.device
     )
-    temperatures = (
-        (
-            0.5
-            + torch.rand(
-                bs, dtype=torch.float32, device=cfg.device, generator=g
-            )
+    if temps:
+        temperatures = 0.5 + torch.rand(
+            bs, dtype=torch.float32, device=src, generator=g
         )
-        if temps
-        else None
-    )
+        if enflame:
+            temperatures = temperatures.to(cfg.device)
+    else:
+        temperatures = None
     return dict(
         logits=logits.contiguous(),
         temperatures=temperatures,

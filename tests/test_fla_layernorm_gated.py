@@ -67,20 +67,56 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
-    x = torch.randn(
-        t, d, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    gate = torch.randn(
-        t, d, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    weight = torch.randn(
-        d, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    bias = None
-    if has_bias:
-        bias = torch.randn(
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator; draw on CPU then move.
+        x = (
+            torch.randn(t, d, generator=g, device="cpu", dtype=torch.float32)
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+        gate = (
+            torch.randn(t, d, generator=g, device="cpu", dtype=torch.float32)
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+        weight = (
+            torch.randn(d, generator=g, device="cpu", dtype=torch.float32)
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+        bias = None
+        if has_bias:
+            bias = (
+                torch.randn(d, generator=g, device="cpu", dtype=torch.float32)
+                .to(dtype)
+                .to(flaggems_sglang.device)
+            )
+    else:
+        x = torch.randn(
+            t,
+            d,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
+        gate = torch.randn(
+            t,
+            d,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
+        weight = torch.randn(
             d, generator=g, device=flaggems_sglang.device, dtype=torch.float32
         ).to(dtype)
+        bias = None
+        if has_bias:
+            bias = torch.randn(
+                d,
+                generator=g,
+                device=flaggems_sglang.device,
+                dtype=torch.float32,
+            ).to(dtype)
     return dict(
         x=x,
         g=gate,

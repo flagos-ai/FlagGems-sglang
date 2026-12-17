@@ -15,6 +15,7 @@
 """Benchmark for lora/sgemm_lora_b."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import sgemm_lora_b as workload
@@ -29,6 +30,29 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; build inputs on CPU then move.
+        x, weights, extra = workload.build_case(shape, cur_dtype, "cpu")
+        batch_info = extra["batch_info"]
+        for name in (
+            "seg_indptr",
+            "weight_indices",
+            "lora_ranks",
+            "scalings",
+            "seg_lens",
+            "permutation",
+        ):
+            value = getattr(batch_info, name)
+            if isinstance(value, torch.Tensor):
+                setattr(batch_info, name, value.to(device))
+        return (
+            x.to(device),
+            weights.to(device),
+            {
+                "batch_info": batch_info,
+                "base_output": extra["base_output"].to(device),
+            },
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 
