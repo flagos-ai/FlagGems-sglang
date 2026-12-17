@@ -282,3 +282,82 @@ def test_sparse_strided_request_mapping_matches_reference(dtype, splits):
     _run(ops, case, out, workspace=workspace)
     _assert_reference_output(case, out)
     assert torch.count_nonzero(out[1]) == 0
+
+
+@pytest.mark.parametrize("group_size", [3, 12])
+@pytest.mark.parametrize("use_gate", [False, True])
+def test_qsa_sparse_paged_prefill_union_matches_reference(
+    group_size, use_gate
+):
+    device = torch.device(cfg.device)
+    torch.manual_seed(17)
+    num_kv_heads = 2
+    num_q_heads = num_kv_heads * group_size
+    head_dim = 128
+    page_size = 64
+    compress_ratio = 4
+    seq_len = 512
+    q_pos_start = 256
+    num_rows = 256
+    topk = 128  # 32 blocks of 4 tokens
+    num_pages = seq_len // page_size
+
+    q = torch.randn(
+        (num_rows, num_q_heads, head_dim), dtype=torch.bfloat16, device=device
+    )
+    k_cache = torch.randn(
+        (num_pages + 2, page_size, num_kv_heads, head_dim),
+        dtype=torch.bfloat16,
+        device=device,
+    )
+    v_cache = torch.randn(
+        (num_pages + 2, page_size, num_kv_heads, head_dim),
+        dtype=torch.bfloat16,
+        device=device,
+    )
+    table = torch.arange(seq_len, dtype=torch.int32, device=device).unsqueeze(
+        0
+    )
+    # Build valid causal block-aligned indices (each row selects 32 distinct blocks <= q_pos // 4).
+    num_blocks = topk // compress_ratio
+    indices = torch.full(
+        (num_rows, topk), -1, dtype=torch.int32, device=device
+    )
+    for r in range(num_rows):
+        q_pos = q_pos_start + r
+        max_blk = (q_pos // compress_ratio) + 1
+        blks = torch.randperm(max_blk)[:num_blocks]
+        toks = (
+            blks.unsqueeze(1) * compress_ratio + torch.arange(compress_ratio)
+        ).reshape(-1)
+        toks = torch.where(toks <= q_pos, toks, torch.full_like(toks, -1))
+        indices[r] = toks.to(device=device, dtype=torch.int32)
+
+    gate = (
+        torch.randn(
+            (num_rows, num_q_heads, head_dim),
+            dtype=torch.bfloat16,
+            device=device,
+        )
+        if use_gate
+        else None
+    )
+    actual = ops.qsa_sparse_paged_prefill_union(
+        q,
+        k_cache,
+        v_cache,
+        indices,
+        table,
+        req_id=0,
+        q_pos_start=q_pos_start,
+        seq_len=seq_len,
+        gate=gate,
+        compress_ratio=compress_ratio,
+    )
+    token_to_req = torch.zeros(num_rows, dtype=torch.int32, device=device)
+    ref = qsa_sparse_paged_attention_reference(
+        q, k_cache, v_cache, indices, table, token_to_req
+    )
+    if gate is not None:
+        ref = ref * torch.sigmoid(gate.float()).to(ref.dtype)
+    torch.testing.assert_close(actual, ref, atol=3e-2, rtol=3e-2)

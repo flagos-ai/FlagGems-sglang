@@ -132,3 +132,19 @@ def test_moe_sum_reduce(case_idx):
     # Restore check for reuse
     if check is not None:
         case["check"] = check
+
+
+@pytest.mark.moe_sum_reduce
+@pytest.mark.parametrize("rows", [0, 1023, 1024, 1025])
+def test_preallocated_expert_sum(rows):
+    op = flaggems_sglang.get_op("moe_sum_reduce")
+    x = torch.randn(
+        (rows, 8, 257), device=flaggems_sglang.device, dtype=torch.bfloat16
+    )
+    dest = x.new_empty((rows, 257))
+    assert op(x, 0.5, output=dest) is dest
+    torch.testing.assert_close(
+        dest.cpu(), (x.cpu().float().sum(1) * 0.5).bfloat16()
+    )
+    with pytest.raises(ValueError):
+        op(x, 0.5, output=dest[:, :128])
