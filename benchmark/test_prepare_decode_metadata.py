@@ -149,10 +149,73 @@ def _case_fn(shape, cur_dtype, version):
 @pytest.mark.parametrize("version", ("v0", "v1", "v2"))
 def test_perf_prepare_decode_metadata(version, monkeypatch):
     monkeypatch.setenv("GET_FLAGGEMS_VERSION", version)
+    torch_op = triton_baseline
+    if flaggems_sglang.vendor_name == "enflame":
+        import triton
+
+        from flaggems_sglang.ops.prepare_decode_metadata import (
+            _prepare_decode_metadata_kernel,
+        )
+
+        def gcu_baseline(
+            req_to_token,
+            req_indices,
+            seq_lens,
+            *,
+            cache_lens,
+            cu_lens,
+            nsa_lens,
+            nsa_cu_lens,
+            expanded_lens,
+            page_table,
+            real_page_table,
+            nsa_topk,
+            kpool,
+            page_size,
+        ):
+            batch_size = req_indices.numel()
+            if batch_size == 0:
+                return
+            width = page_table.shape[1]
+            real = page_table if real_page_table is None else real_page_table
+            real_cols = (
+                real_page_table.shape[1] if real_page_table is not None else 0
+            )
+            block_size = 1024
+            _prepare_decode_metadata_kernel[
+                (batch_size, triton.cdiv(max(width, real_cols), block_size))
+            ](
+                req_to_token,
+                req_indices,
+                seq_lens,
+                cache_lens,
+                cu_lens,
+                nsa_lens,
+                nsa_cu_lens,
+                expanded_lens,
+                page_table,
+                real,
+                req_to_token.stride(0),
+                page_table.stride(0),
+                real.stride(0),
+                batch_size,
+                width,
+                real_cols,
+                NSA_TOPK=nsa_topk,
+                KPOOL=kpool,
+                PAGE_SIZE=page_size,
+                HAS_REAL_TABLE=real_page_table is not None,
+                LENS_BLOCK=triton.next_power_of_2(batch_size),
+                BLOCK=block_size,
+                num_warps=8,
+            )
+
+        torch_op = gcu_baseline
+
     bench = OpBenchmark(
         op_name="prepare_decode_metadata",
         # Keep the initial Triton implementation as the performance baseline.
-        torch_op=triton_baseline,
+        torch_op=torch_op,
         case_fn=partial(_case_fn, version=version),
         build_inputs_fn=single_input_builder(_input_fn),
         dtypes=[torch.int32],
