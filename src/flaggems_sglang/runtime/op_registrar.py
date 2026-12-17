@@ -110,6 +110,10 @@ class OpRegistrar:
         for mod_info in pkgutil.iter_modules(pkg_path):
             if mod_info.ispkg or mod_info.name.startswith("_"):
                 continue
+            # The GLM-5.2 profile imports FlagTree-only helpers explicitly.
+            # Default discovery must work without triton.experimental.tle.
+            if not self._module_allowlist and mod_info.name.startswith("glm52_"):
+                continue
             if self._module_allowlist and mod_info.name not in self._module_allowlist:
                 continue
             mod = importlib.import_module(f"{pkg_name}.{mod_info.name}")
