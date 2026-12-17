@@ -16,7 +16,6 @@ import pytest
 import torch
 
 import flaggems_sglang
-from flaggems_sglang.reference.glm53_kda_verify import step
 
 from .attri_util import KDA_SHORT_VERIFY_SHAPES
 from .op_benchmark import OpBenchmark
@@ -50,6 +49,19 @@ def _input_fn(shape, cur_dtype, device):
     )
 
 
+def _packed_step(alog, bias, q, k, v, a, beta, state, lower_bound):
+    q, k, v, a, beta = (x.float() for x in (q, k, v, a, beta))
+    q = q * (q.square().sum(-1, keepdim=True) + 1e-6).rsqrt() * (128**-0.5)
+    k = k * (k.square().sum(-1, keepdim=True) + 1e-6).rsqrt()
+    decay = (lower_bound * (alog.exp()[:, None] * (a + bias)).sigmoid()).exp()
+    state = state * decay.unsqueeze(-2)
+    correction = (
+        v - (state * k.unsqueeze(-2)).sum(-1)
+    ) * beta.sigmoid().unsqueeze(-1)
+    state = state + correction.unsqueeze(-1) * k.unsqueeze(-2)
+    return (state * q.unsqueeze(-2)).sum(-1).bfloat16(), state
+
+
 def _packed_reference(
     alog,
     bias,
@@ -72,7 +84,7 @@ def _packed_reference(
     out = torch.empty_like(q).reshape(rows, 4, heads, 128)
     state = source
     for slot in range(4):
-        out[:, slot], state = step(
+        out[:, slot], state = _packed_step(
             alog,
             bias,
             *(x[:, slot] for x in args),
