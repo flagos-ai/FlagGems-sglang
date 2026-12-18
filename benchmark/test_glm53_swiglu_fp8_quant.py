@@ -35,7 +35,7 @@ def _input_fn(shape, cur_dtype, device):
 
 @pytest.mark.glm53_swiglu_fp8_quant
 def test_perf_glm53_swiglu_fp8_quant():
-    if flaggems_sglang.vendor_name != "hygon":
+    if flaggems_sglang.vendor_name not in ("hygon", "enflame"):
         pytest.skip("hygon operator")
     bench = OpBenchmark(
         op_name=OP,
