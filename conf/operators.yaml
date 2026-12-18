@@ -3158,3 +3158,18 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+
+  - id: write_cache_indices
+    description: |
+      Writes cached prefix indices and concatenated extension indices into request-token rows.
+      Preserves unselected rows and the trailing capacity of every selected row.
+    for:
+      - write_cache_indices
+    labels:
+      - memory
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
