@@ -130,3 +130,17 @@ def test_tiny_n_gemm(case_idx):
     # Restore check for reuse
     if check is not None:
         case["check"] = check
+
+
+@pytest.mark.tiny_n_gemm
+@pytest.mark.parametrize("m,k", [(17, 256), (32, 256), (33, 273)])
+def test_tiny_n_gemm_hygon_m_tiles(m, k):
+    if flaggems_sglang.vendor_name != "hygon":
+        pytest.skip("Hygon split-K M-tile regression")
+    rows = torch.arange(1, m + 1, dtype=torch.float32, device=cfg.device)
+    x = rows[:, None].expand(m, k).to(torch.bfloat16).contiguous()
+    w = torch.ones((19, k), device=cfg.device, dtype=torch.bfloat16)
+    actual = flaggems_sglang.tiny_n_gemm(x, w, torch.float32)
+    torch.testing.assert_close(
+        actual, (rows[:, None] * k).expand_as(actual), atol=0, rtol=0
+    )
