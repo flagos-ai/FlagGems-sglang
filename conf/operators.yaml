@@ -2289,6 +2289,22 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: quantize_k_cache_direct_store
+    description: |
+      Quantizes each 512-element BF16 NoPE key to FP8 E4M3FN in four 128-element groups.
+      Writes the 512 FP8 bytes and four FP32 scales in place to the cache slot indexed by loc.
+      Supports the NSA cache layout with an empty RoPE key.
+    for:
+      - quantize_k_cache_direct_store
+    labels:
+      - fused
+      - sglang
+      - quantization
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: recompute_w_u
     description: |
       The w and u recomputation step of the chunked Gated DeltaNet forward pass.
