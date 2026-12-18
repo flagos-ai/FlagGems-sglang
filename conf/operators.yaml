@@ -3014,6 +3014,20 @@ ops:
       - Reduction
     stages:
       - stable: '1.0'
+  - id: triton_add_rmsnorm_
+    description: |
+      Adds the input and residual in FP32, then applies row-wise RMS normalization and a learned weight.
+      Stores the residual sum and normalized input in place.
+    for:
+      - triton_add_rmsnorm_
+    labels:
+      - fused
+      - sglang
+      - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: triton_scaled_mm
     description: |
       Scaled GEMM for int8 or fp8 operands with per-row/per-col float scales.
