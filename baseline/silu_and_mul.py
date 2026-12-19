@@ -22,6 +22,7 @@ IS_INPLACE = False
 
 SHAPES = [(bs, 4096) for bs in (1, 8, 64, 512, 4096)]
 MORE_SHAPES = [(bs, d) for bs in (1, 8, 64, 512, 4096) for d in (1024, 8192)]
+MORE_SHAPES += [(2049, 256), (4096, 256), (8192, 256)]
 
 
 def native():

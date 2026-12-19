@@ -54,7 +54,7 @@ def listing_project(pytester):
     return directory
 
 
-@pytest.mark.parametrize("level,count", [("core", 5), ("comprehensive", 15)])
+@pytest.mark.parametrize("level,count", [("core", 5), ("comprehensive", 18)])
 def test_actual_silu_lists_all_cases_without_building(
     pytester, listing_project, level, count
 ):
