@@ -71,6 +71,8 @@ Triton runtime, not hand-rolled globals.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import torch
 import triton
 import triton.language as tl
@@ -212,6 +214,70 @@ def _silu_and_mul_masked_kernel(
     tl.store(out_ptr + out_off, val.to(out_ptr.dtype.element_ty), mask=mask)
 
 
+_C588_TILES = {
+    4: (16, 256, 4),
+    8: (16, 256, 4),
+    32: (1, 2048, 2),
+}
+
+
+@lru_cache(maxsize=None)
+def _is_c588(device_index):
+    return "C588" in torch.cuda.get_device_name(device_index)
+
+
+@triton.jit
+def _silu_masked_skip_padded(
+    input_ptr,
+    out_ptr,
+    masked_m_ptr,
+    tokens: tl.constexpr,
+    half: tl.constexpr,
+    BLOCK_T: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+):
+    expert = tl.program_id(0)
+    start = tl.program_id(1) * BLOCK_T
+    count = tl.minimum(tl.load(masked_m_ptr + expert), tokens)
+    # Each program covers one row tile for this expert.
+    if start < count:
+        row = start + tl.arange(0, BLOCK_T)
+        col = tl.program_id(2) * BLOCK_H + tl.arange(0, BLOCK_H)
+        mask = (row[:, None] < count) & (col[None, :] < half)
+        row_offset = expert * tokens + row[:, None]
+        src = row_offset * (2 * half) + col[None, :]
+        dst = row_offset * half + col[None, :]
+        gate = tl.load(
+            input_ptr + src, mask, other=0.0, eviction_policy="evict_first"
+        ).to(tl.float32)
+        up = tl.load(
+            input_ptr + src + half,
+            mask,
+            other=0.0,
+            eviction_policy="evict_first",
+        )
+        tl.store(out_ptr + dst, gate * tl.sigmoid(gate) * up, mask)
+
+
+def _launch_c588(input, masked_m, out, tile):
+    experts, tokens, hidden = input.shape
+    half = hidden // 2
+    block_t, block_h, warps = tile
+    _silu_masked_skip_padded[
+        (experts, triton.cdiv(tokens, block_t), triton.cdiv(half, block_h))
+    ](
+        input,
+        out,
+        masked_m,
+        tokens,
+        half,
+        block_t,
+        block_h,
+        num_warps=warps,
+        num_stages=1,
+    )
+
+
 def silu_and_mul_masked(input, masked_m):
     E, T, H = input.shape
     half = H // 2
@@ -219,6 +285,22 @@ def silu_and_mul_masked(input, masked_m):
     # checked, so there is no need to zero-initialise the output (saves a
     # full-tensor memset that dominated small-expert latency).
     out = torch.empty(E, T, half, dtype=input.dtype, device=input.device)
+
+    if (
+        T == 256
+        and H == 4096
+        and E in _C588_TILES
+        and input.is_cuda
+        and input.dtype == torch.bfloat16
+        and input.is_contiguous()
+        and masked_m.shape == (E,)
+        and masked_m.dtype == torch.int32
+        and masked_m.device == input.device
+        and masked_m.is_contiguous()
+        and _is_c588(input.device.index)
+    ):
+        _launch_c588(input, masked_m, out, _C588_TILES[E])
+        return out
 
     in_e_stride, in_t_stride, _ = input.stride()
     out_e_stride, out_t_stride, _ = out.stride()

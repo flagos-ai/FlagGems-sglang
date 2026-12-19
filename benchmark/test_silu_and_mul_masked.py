@@ -15,6 +15,7 @@
 """Benchmark for moe/silu_and_mul_masked."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import silu_and_mul_masked as workload
@@ -62,6 +63,15 @@ def _case_fn(shape, cur_dtype):
 
 @pytest.mark.silu_and_mul_masked
 def test_perf_silu_and_mul_masked():
+    shapes = list(workload.SHAPES)
+    if (
+        flaggems_sglang.vendor_name == "metax"
+        and "C588" in torch.cuda.get_device_name()
+    ):
+        shapes.extend(
+            (experts, 256, 4096, (128, 32, 32, 0) * (experts // 4))
+            for experts in (4, 8, 32)
+        )
     bench = OpBenchmark(
         op_name="silu_and_mul_masked",
         torch_op=get_reference("silu_and_mul_masked"),
@@ -69,7 +79,7 @@ def test_perf_silu_and_mul_masked():
         build_inputs_fn=_build_inputs,
         dtypes=workload.DTYPES,
         timing_reset_args=(),
-        shapes=workload.SHAPES,
+        shapes=shapes,
         more_shapes=workload.MORE_SHAPES,
         shape_desc="expert_num, token_num_padded, hidden_dim, masked_m",
     )
