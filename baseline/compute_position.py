@@ -17,7 +17,7 @@
 import torch
 
 OP_NAME = "compute_position"
-DTYPES = [torch.bfloat16]
+DTYPES = [torch.int32]
 IS_INPLACE = False
 
 SHAPES = [(bs, 512) for bs in (1, 8, 64, 256)]

@@ -33,24 +33,24 @@ def _position(
     row = tl.program_id(0)
     lane = tl.arange(0, R)
     if N <= 1024:
-        values = tl.load(S + lane * SS, lane < row, other=0)
+        values = tl.load(S + lane * SS, lane < row, other=0).to(tl.int32)
         start = tl.sum(values, 0)
     else:
         acc = tl.full((R,), 0, tl.int32)
         for base in range(0, row, R):
             idx = base + lane
-            value = tl.load(S + idx * SS, idx < row, other=0)
+            value = tl.load(S + idx * SS, idx < row, other=0).to(tl.int32)
             acc += value
         start = tl.sum(acc, 0)
     tl.store(A + row, start)
-    length = tl.load(S + row * SS)
-    prefix = tl.full((), 0, tl.int32)
+    length = tl.load(S + row * SS).to(tl.int32)
+    prefix = tl.full((), 0, tl.int64)
     if HAS:
-        prefix = tl.load(P + row * PS)
+        prefix = tl.load(P + row * PS).to(tl.int64)
     offsets = tl.arange(0, B)
     for base in range(0, length, B):
         idx = base + offsets
-        tl.store(O + start + idx, prefix.to(tl.int64) + idx, idx < length)
+        tl.store(O + start + idx, prefix + idx.to(tl.int64), idx < length)
 
 
 @triton.jit
@@ -72,21 +72,21 @@ def _grouped(
     acc = tl.full((R,), 0, tl.int32)
     for base in range(0, first, R):
         idx = base + lane
-        acc += tl.load(S + idx * SS, idx < first, other=0)
+        acc += tl.load(S + idx * SS, idx < first, other=0).to(tl.int32)
     running = tl.sum(acc, 0)
     offsets = tl.arange(0, B)
     for step in tl.static_range(G):
         row = first + step
         if row < N:
-            length = tl.load(S + row * SS)
+            length = tl.load(S + row * SS).to(tl.int32)
             tl.store(A + row, running)
-            prefix = tl.full((), 0, tl.int32)
+            prefix = tl.full((), 0, tl.int64)
             if HAS:
-                prefix = tl.load(P + row * PS)
+                prefix = tl.load(P + row * PS).to(tl.int64)
             for base in range(0, length, B):
                 idx = base + offsets
                 tl.store(
-                    O + running + idx, prefix.to(tl.int64) + idx, idx < length
+                    O + running + idx, prefix + idx.to(tl.int64), idx < length
                 )
             running += length
 
