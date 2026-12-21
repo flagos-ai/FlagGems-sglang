@@ -32,6 +32,47 @@ def cases(device):
             512,
             True,
         )
+    # GDN KKT solve (BT=64, H=24, Hg=8, K=128)
+    t_gdn = 4096
+    cu = torch.tensor([0, t_gdn], device=device, dtype=torch.int32)
+    ci = torch.stack(
+        [
+            torch.zeros(t_gdn // 64, device=device, dtype=torch.int32),
+            torch.arange(t_gdn // 64, device=device, dtype=torch.int32),
+        ],
+        dim=1,
+    )
+    yield "qwen4_gdn_kkt_solve", (
+        rand(1, t_gdn, 8, 128),
+        torch.zeros((1, t_gdn, 24), device=device, dtype=torch.float32),
+        torch.full((1, t_gdn, 24), 0.5, device=device, dtype=torch.bfloat16),
+        torch.empty((1, t_gdn, 24, 64), device=device, dtype=torch.bfloat16),
+        cu,
+        ci,
+        t_gdn,
+        24,
+        8,
+        128,
+    )
+    # Zero-padding packed Prefill MoE gate/up + SiLU and unpermute-sum
+    m_moe, e_moe, k_moe = 4096, 512, 10
+    topk_ids = torch.randint(
+        0, e_moe, (m_moe, k_moe), device=device, dtype=torch.int32
+    )
+    yield "qwen4_moe_prefill_g1_silu_packed", (
+        rand(m_moe, 2560),
+        rand(e_moe, 160, 2560),
+        topk_ids,
+    )
+    inv_perm = torch.arange(m_moe * k_moe, device=device, dtype=torch.int32)
+    topk_w = torch.full(
+        (m_moe, k_moe), 0.1, device=device, dtype=torch.float32
+    )
+    yield "qwen4_moe_unperm_sum", (
+        rand(m_moe * k_moe, 2560),
+        inv_perm,
+        topk_w,
+    )
 
 
 def main():

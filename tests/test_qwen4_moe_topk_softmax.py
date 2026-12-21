@@ -21,7 +21,7 @@ def test_qwen4_moe_topk_softmax_basic(
 ):
     reference = get_reference("qwen4_moe_topk_softmax")
     gen = torch.Generator(device="cpu").manual_seed(42)
-    # Use distinct values scaled to avoid borderline BF16 ties on random inputs.
+    # Use distinct scaled values to avoid borderline BF16 ties.
     logits = (
         torch.randn(
             (num_tokens, num_experts), generator=gen, dtype=torch.float32
@@ -45,7 +45,7 @@ def test_qwen4_moe_topk_softmax_bias_and_softcap(
 ):
     reference = get_reference("qwen4_moe_topk_softmax")
     gen = torch.Generator(device="cpu").manual_seed(7)
-    # Padded outer slice exercises non-contiguous row stride on both 1-D and 2-D kernels.
+    # Padded slice exercises non-contiguous row stride on 1-D and 2-D kernels.
     logits_full = (
         torch.randn((80, 260), generator=gen, dtype=torch.float32) * 5.0
     ).to(dtype=torch.bfloat16, device=cfg.device)
@@ -92,6 +92,37 @@ def test_qwen4_moe_topk_softmax_tie_breaking():
     ref_w, ref_ids = reference(logits.cpu(), 4, renormalize=True)
     torch.testing.assert_close(actual_ids.cpu(), ref_ids, atol=0, rtol=0)
     torch.testing.assert_close(actual_w.cpu(), ref_w, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.qwen4_moe_topk_softmax
+def test_qwen4_moe_topk_softmax_packed_bf16_edge_cases():
+    reference = get_reference("qwen4_moe_topk_softmax")
+    # Exercise the packed uint32 BF16 path (512 experts, topk=10) with ties,
+    # signed zeros (-0.0 vs +0.0), and NaN values.
+    logits = torch.full(
+        (4, 512), -1.0, dtype=torch.bfloat16, device=cfg.device
+    )
+    logits[0, [100, 10, 250, 3]] = 1.5
+    logits[1, [20, 5]] = torch.tensor(
+        [-0.0, 0.0], dtype=torch.bfloat16, device=cfg.device
+    )
+    logits[2, 7] = float("nan")
+    logits[2, [1, 2, 3]] = 4.0
+    logits[3, :] = torch.linspace(
+        -2.0, 2.0, 512, dtype=torch.bfloat16, device=cfg.device
+    )
+    actual_w, actual_ids = qwen4_moe_topk_softmax(logits, 10, renormalize=True)
+    ref_w, ref_ids = reference(logits.cpu(), 10, renormalize=True)
+    # Row 0, 1, 3 must match tie-breaking and weights exactly.
+    for row in (0, 1, 3):
+        torch.testing.assert_close(
+            actual_ids[row].cpu(), ref_ids[row], atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            actual_w[row].cpu(), ref_w[row], atol=1e-4, rtol=1e-4
+        )
+    # Row 2: NaN at expert 7 must be selected first (matches torch.topk).
+    assert int(actual_ids[2, 0].item()) == 7
 
 
 @pytest.mark.qwen4_moe_topk_softmax
