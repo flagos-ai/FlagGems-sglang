@@ -446,6 +446,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: compute_position_triton
+    description: |
+      Packs token positions for SGLang extend (chunked-prefill) batches.
+      Returns int64 positions by adding each request's prefix length to its local token offsets.
+      Returns int32 request starts as the exclusive prefix sum of the extend lengths.
+    for:
+      - compute_position_triton
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: compute_src2dst
     description: |
       Inverts the Mixture-of-Experts routing permutation.
