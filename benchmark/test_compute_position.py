@@ -14,8 +14,6 @@
 
 """Benchmark for attention/compute_position."""
 
-from functools import partial
-
 import pytest
 
 import flaggems_sglang
@@ -33,13 +31,12 @@ def _build_inputs(plan, cur_dtype, device):
     return workload.build_case(shape, cur_dtype, device)
 
 
-def _case_fn(shape, cur_dtype, version):
+def _case_fn(shape, cur_dtype):
     bs, max_len = shape
     yield BenchmarkCasePlan(
         shape={"prefix": (bs,), "seq_lens": (bs,)},
         params={
             "configuration": shape,
-            "version": version,
             "seed": 7,
             "bs": bs,
             "max_len": max_len,
@@ -49,13 +46,11 @@ def _case_fn(shape, cur_dtype, version):
 
 
 @pytest.mark.compute_position
-@pytest.mark.parametrize("version", ("v0", "v1", "v2"))
-def test_perf_compute_position(version, monkeypatch):
-    monkeypatch.setenv("GET_FLAGGEMS_VERSION", version)
+def test_perf_compute_position():
     bench = OpBenchmark(
         op_name="compute_position",
         torch_op=get_reference("compute_position"),
-        case_fn=partial(_case_fn, version=version),
+        case_fn=_case_fn,
         build_inputs_fn=_build_inputs,
         dtypes=workload.DTYPES,
         shapes=workload.SHAPES,
