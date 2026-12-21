@@ -8,7 +8,80 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._mthreads.lowering import (
+    musa_lowering_options,
+)
+
 __all__ = ["qwen4_moe_topk_softmax"]
+
+
+@triton.jit(
+    do_not_specialize=[
+        "num_tokens",
+        "stride_logits_row",
+        "stride_w_row",
+        "stride_ids_row",
+    ]
+)
+def _qwen4_moe_topk_softmax_bf16_packed_kernel(
+    logits_ptr,
+    topk_weights_ptr,
+    topk_ids_ptr,
+    num_tokens,
+    num_experts,
+    stride_logits_row,
+    stride_w_row,
+    stride_ids_row,
+    BLOCK_E: tl.constexpr,
+    TOPK: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    """Exact BF16 top-K + renormalized softmax via packed uint32 tl.max."""
+    row = tl.program_id(0).to(tl.int64)
+    offs = tl.arange(0, BLOCK_E)
+    e_mask = offs < num_experts
+    x_bf16 = tl.load(
+        logits_ptr + row * stride_logits_row + offs,
+        mask=e_mask,
+        other=-float("inf"),
+    ).to(tl.bfloat16)
+    x_f32 = x_bf16.to(tl.float32)
+    is_nan = x_f32 != x_f32
+    # Canonicalize -0.0 -> +0.0 so ties break toward the lower expert ID.
+    x_f32 = tl.where(x_f32 == 0.0, 0.0, x_f32)
+    x_f32 = tl.where(
+        e_mask, tl.where(is_nan, float("inf"), x_f32), -float("inf")
+    )
+    bits = (x_f32.to(tl.uint32, bitcast=True) >> 16) & 0xFFFF
+    sign_neg = (bits & 0x8000) != 0
+    u16 = tl.where(sign_neg, (~bits) & 0xFFFF, bits ^ 0x8000)
+    keys = (u16 << 10) | ((1023 - offs).to(tl.uint32))
+    keys = tl.where(e_mask, keys, tl.full((BLOCK_E,), 0, dtype=tl.uint32))
+
+    k_offs = tl.arange(0, BLOCK_K)
+    v_vec = tl.full((BLOCK_K,), -float("inf"), dtype=tl.float32)
+    i_vec = tl.zeros((BLOCK_K,), dtype=tl.int32)
+    for k_i in tl.static_range(0, TOPK):
+        best_key = tl.max(keys, axis=0)
+        best_idx = (1023 - (best_key & 0x3FF)).to(tl.int32)
+        best_u16 = (best_key >> 10) & 0xFFFF
+        pos = (best_u16 & 0x8000) != 0
+        raw16 = tl.where(pos, best_u16 ^ 0x8000, (~best_u16) & 0xFFFF)
+        best_val = (raw16 << 16).to(tl.float32, bitcast=True)
+        keys = tl.where(
+            offs == best_idx, tl.full((BLOCK_E,), 0, dtype=tl.uint32), keys
+        )
+        v_vec = tl.where(k_offs == k_i, best_val, v_vec)
+        i_vec = tl.where(k_offs == k_i, best_idx, i_vec)
+
+    vmax = tl.max(v_vec, axis=0)
+    exps = tl.where(k_offs < TOPK, tl.exp(v_vec - vmax), 0.0)
+    w_vec = exps / tl.maximum(tl.sum(exps, axis=0), 1e-20)
+    k_mask = (row < num_tokens) & (k_offs < TOPK)
+    tl.store(
+        topk_weights_ptr + row * stride_w_row + k_offs, w_vec, mask=k_mask
+    )
+    tl.store(topk_ids_ptr + row * stride_ids_row + k_offs, i_vec, mask=k_mask)
 
 
 @triton.jit
@@ -106,7 +179,7 @@ def _qwen4_moe_topk_softmax_kernel(
         sel_scores = tl.where(
             sel_scores == sel_scores, sel_scores, float("inf")
         )
-        # Sentinel indices keep removed and padded lanes behind valid -inf scores.
+        # Sentinel indices keep removed/padded lanes behind valid -inf scores.
         sel_indices = tl.where(e_mask, offs, BLOCK_E)
         sel_scores = tl.where(e_mask, sel_scores, -float("inf"))
 
@@ -283,6 +356,34 @@ def qwen4_moe_topk_softmax(
     softcap = float(moe_softcapping)
     block_e = max(16, triton.next_power_of_2(num_experts))
     block_k = triton.next_power_of_2(topk)
+    if (
+        router_logits.dtype == torch.bfloat16
+        and renormalize
+        and correction_bias is None
+        and softcap == 0.0
+        and num_experts <= 1024
+        and router_logits.stride(1) == 1
+        and topk_weights.stride(1) == 1
+        and topk_ids.stride(1) == 1
+    ):
+        extra = musa_lowering_options(device, local_max_vector_width=4)
+        _qwen4_moe_topk_softmax_bf16_packed_kernel[(num_tokens,)](
+            router_logits,
+            topk_weights,
+            topk_ids,
+            num_tokens,
+            num_experts,
+            router_logits.stride(0),
+            topk_weights.stride(0),
+            topk_ids.stride(0),
+            BLOCK_E=block_e,
+            TOPK=topk,
+            BLOCK_K=block_k,
+            num_warps=2,
+            num_stages=1,
+            **extra,
+        )
+        return topk_weights, topk_ids
     if (
         renormalize
         and correction_bias is None

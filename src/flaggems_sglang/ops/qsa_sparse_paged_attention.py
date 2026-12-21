@@ -13,6 +13,9 @@ import triton
 import triton.language as tl
 
 from flaggems_sglang.runtime import device as runtime_device
+from flaggems_sglang.runtime.backend._mthreads.lowering import (
+    musa_lowering_options,
+)
 
 _QSA_SPLIT_ALLOWED = (1, 2, 4, 8, 16, 32)
 
@@ -532,7 +535,7 @@ def _qsa_sparse_paged_attention_split(
     min_block_m: int = 8,
     launch_config: tuple[int, int, int] | None = None,
 ) -> torch.Tensor:
-    """Run graph-safe split-TopK sparse attention with caller-owned partials."""
+    """Run graph-safe split-TopK sparse attention with caller partials."""
 
     if num_splits not in _QSA_SPLIT_ALLOWED[1:]:
         raise ValueError(
@@ -576,6 +579,14 @@ def _qsa_sparse_paged_attention_split(
         launch_config or qsa_sparse_triton_launch_config(q.device)
     )
     split_topk = triton.cdiv(logical_indices.shape[1], num_splits)
+    musa_opts = musa_lowering_options(
+        q.device,
+        exp2_vector_width=4,
+        exp2_native=True,
+        local_max_vector_width=4,
+        fp32_vector_width=4,
+        lower_dead_tied_register_fences=True,
+    )
     _qsa_sparse_paged_gqa_split_kernel[
         (q.shape[0], k_cache.shape[2], num_splits)
     ](
@@ -631,6 +642,7 @@ def _qsa_sparse_paged_attention_split(
         BLOCK_D=block_d,
         num_warps=num_warps,
         num_stages=num_stages,
+        **musa_opts,
     )
     _qsa_sparse_paged_gqa_split_reduce_kernel[(q.shape[0], q.shape[1])](
         partial_output,
@@ -688,7 +700,7 @@ def _qsa_sparse_paged_attention(
 
     ``split_workspace`` is optional so existing callers keep the ABI.  A
     caller-provided workspace enables the split path; otherwise the single
-    kernel runs without temporary allocations. Graph ownership stays with the caller.
+    kernel runs without temporary allocations. Graph ownership stays external.
     Request mappings and each workspace tensor use their own strides.
     """
 
@@ -849,7 +861,7 @@ def _qsa_build_union_mask_kernel(
     NUM_STRIDED: tl.constexpr,
     STRIDED_BLOCK: tl.constexpr,
 ) -> None:
-    """Build per-group G-bit block selection mask from expanded logical_indices."""
+    """Build per-group G-bit block mask from expanded logical_indices."""
     grp = tl.program_id(0)
     c = tl.arange(0, STRIDED_BLOCK)
     col = c * COMPRESS_RATIO
@@ -896,7 +908,7 @@ def _qsa_compact_union_list_kernel(
     MAX_UNION,
     BLOCK: tl.constexpr,
 ) -> None:
-    """Compact non-zero entries of each group's block bitmask into a dense list."""
+    """Compact non-zero entries of each group's mask into a dense list."""
     grp = tl.program_id(0)
     write_pos = tl.full((), 0, dtype=tl.int32)
     pos = 0
@@ -986,7 +998,7 @@ def _qsa_union_qpacked_paged_attn_kernel(
     BLOCK_D: tl.constexpr,
     APPLY_GATE: tl.constexpr,
 ) -> None:
-    """Exact Q-packed paged sparse attention over each G-query group's union blocks."""
+    """Exact Q-packed paged sparse attention over each group's union blocks."""
     grp = tl.program_id(0)
     pid1 = tl.program_id(1)
     kv_head = pid1 // HEAD_SPLITS
@@ -1150,7 +1162,7 @@ def qsa_sparse_paged_prefill_union(
     gate: torch.Tensor | None = None,
     compress_ratio: int = 4,
 ) -> torch.Tensor:
-    """Exact Q-packed union-block paged sparse attention for single-sequence Prefill."""
+    """Exact Q-packed union-block paged sparse attention for prefill."""
     num_rows = q.shape[0]
     if out is None:
         out = torch.empty_like(q)
@@ -1189,6 +1201,65 @@ def qsa_sparse_paged_prefill_union(
     num_strided = (topk + compress_ratio - 1) // compress_ratio
     strided_block = triton.next_power_of_2(num_strided)
     max_union = min(max_blocks, g_queries * num_strided)
+
+    musa_opts = musa_lowering_options(
+        q.device,
+        exp2_vector_width=4,
+        exp2_native=True,
+        local_max_vector_width=4,
+        fp32_vector_width=4,
+        lower_dead_tied_register_fences=True,
+    )
+
+    # On long low-overlap prompts (random-ids at 16K/64K), probe 128 groups
+    # sample of G=5 union size first (~0.03 ms). When mean union exceeds 1000
+    # blocks, jump directly to G=2 with head_splits=1, BLOCK_B=16, num_warps=8
+    # (skipping the redundant full G=5 union build while keeping 2 CTA/SM
+    # latency hiding over non-contiguous paged KV caches).
+    block_b = (
+        8  # 8 * 4 = 32 KV tokens per tile; keeps SMEM <= 48KB for 2 CTA/SM
+    )
+    attn_num_warps = 4
+    if (
+        q.device.type == "musa"
+        and head_splits == 2
+        and group_size == 12
+        and g_queries == 5
+        and num_rows >= 4096
+        and max_blocks >= 4096
+    ):
+        sample_groups = min(num_groups, 128)
+        sample_rows = min(num_rows, sample_groups * g_queries)
+        sample_start = max(0, (num_rows - sample_rows) // 2)
+        sample_idx = logical_indices[sample_start : sample_start + sample_rows]
+        sample_mask = torch.zeros(
+            (sample_groups, max_blocks), dtype=torch.int32, device=q.device
+        )
+        _qsa_build_union_mask_kernel[(sample_groups,)](
+            sample_idx,
+            sample_mask,
+            sample_idx.stride(0),
+            sample_idx.stride(1),
+            sample_mask.stride(0),
+            sample_rows,
+            max_blocks,
+            TOPK=topk,
+            G=g_queries,
+            COMPRESS_RATIO=compress_ratio,
+            NUM_STRIDED=num_strided,
+            STRIDED_BLOCK=strided_block,
+            num_warps=4,
+        )
+        mean_union = float((sample_mask != 0).sum(dim=1).float().mean().item())
+        del sample_mask
+        if mean_union > 1000.0:
+            head_splits = 1
+            sub_group_size = group_size
+            g_queries = 2
+            num_groups = triton.cdiv(num_rows, g_queries)
+            max_union = min(max_blocks, g_queries * num_strided)
+            block_b = 16
+            attn_num_warps = 8
 
     union_mask = torch.zeros(
         (num_groups, max_blocks), dtype=torch.int32, device=q.device
@@ -1229,9 +1300,6 @@ def qsa_sparse_paged_prefill_union(
         num_warps=4,
     )
 
-    block_b = (
-        8  # 8 * 4 = 32 KV tokens per tile; keeps SMEM <= 48KB for 2 CTA/SM
-    )
     _qsa_union_qpacked_paged_attn_kernel[
         (num_groups, num_kv_heads * head_splits)
     ](
@@ -1282,8 +1350,9 @@ def qsa_sparse_paged_prefill_union(
         HEAD_DIM=head_dim,
         BLOCK_D=block_d,
         APPLY_GATE=gate is not None,
-        num_warps=4,
+        num_warps=attn_num_warps,
         num_stages=1,
+        **musa_opts,
     )
     return out
 

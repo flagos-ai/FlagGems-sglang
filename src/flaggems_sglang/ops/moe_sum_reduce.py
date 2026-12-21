@@ -16,6 +16,10 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._mthreads.lowering import (
+    musa_lowering_options,
+)
+
 
 @triton.jit
 def _moe_sum_reduce_kernel(
@@ -101,7 +105,7 @@ def moe_sum_reduce(
     routed_scaling_factor: float,
     output: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Sum the expert axis in FP32 and optionally fill a caller-owned output."""
+    """Sum expert axis in FP32 and optionally fill a caller-owned output."""
     num_tokens, top_k, hidden_dim = input.shape
     if output is not None and (
         output.shape != (num_tokens, hidden_dim)
@@ -118,7 +122,14 @@ def moe_sum_reduce(
     if num_tokens == 0 or hidden_dim == 0:
         return output
     if num_tokens >= 1024 and input.stride(2) == 1 and output.stride(1) == 1:
-        block_n = min(1024, triton.next_power_of_2(hidden_dim))
+        if input.device.type == "musa":
+            block_n = min(256, triton.next_power_of_2(hidden_dim))
+            num_warps = 2
+            extra = musa_lowering_options(input.device, fp32_vector_width=4)
+        else:
+            block_n = min(1024, triton.next_power_of_2(hidden_dim))
+            num_warps = 4
+            extra = {}
         _moe_sum_reduce_large_kernel[
             (num_tokens, triton.cdiv(hidden_dim, block_n))
         ](
@@ -133,8 +144,9 @@ def moe_sum_reduce(
             TOP_K=top_k,
             HIDDEN_DIM=hidden_dim,
             BLOCK_N=block_n,
-            num_warps=4,
+            num_warps=num_warps,
             num_stages=1,
+            **extra,
         )
         return output
     if num_tokens <= 64:
