@@ -107,7 +107,8 @@ jobs:
               if vendors_filter and backend.get('vendor', '').lower() not in vendors_filter:
                   continue
               backend['test_env'] = json.dumps(backend.get('test_env') or {})
-              container_include.append(backend)
+              if backend.get('use_container', True):
+                  container_include.append(backend)
 
           # ops: empty input -> "all" operator stages; otherwise the given ops.
           ops = os.environ.get('OPS_INPUT', '').strip() or 'all'
