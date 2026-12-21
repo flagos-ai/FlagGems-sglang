@@ -17,6 +17,8 @@ server:
 
 backends:
   H800:
+    enabled: false
+  A100:
     enabled: true
   910B:
     enabled: true
@@ -29,7 +31,7 @@ backends:
   BI-V150:
     enabled: true
   PPU-ZW810E:
-    enabled: true
+    enabled: false
   MLU590-M9DE:
     enabled: false
   P800:
