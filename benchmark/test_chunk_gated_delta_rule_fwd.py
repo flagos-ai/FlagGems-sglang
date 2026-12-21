@@ -15,10 +15,12 @@
 """Benchmark for linear-attn/chunk_gated_delta_rule_fwd."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import chunk_gated_delta_rule_fwd as workload
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .cases import BenchmarkCasePlan
 from .op_benchmark import OpBenchmark
@@ -28,6 +30,41 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn/rand reject a CPU generator on device tensors; draw on CPU.
+        B, T, H, K, V = shape
+        g = create_generator("cpu", seed=9)
+        q = (
+            torch.randn(B, T, H, K, dtype=torch.float32, generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        k = (
+            torch.randn(B, T, H, K, dtype=torch.float32, generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        v = (
+            torch.randn(B, T, H, V, dtype=torch.float32, generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        u = torch.rand(B, T, H, dtype=torch.float32, generator=g).to(device)
+        gate = torch.nn.functional.logsigmoid(u)
+        beta = torch.rand(B, T, H, dtype=torch.float32, generator=g).to(device)
+        scale = K**-0.5
+        return (
+            q,
+            k,
+            v,
+            gate,
+            beta,
+            scale,
+            None,
+            False,
+            None,
+            {"use_qk_l2norm_in_kernel": True},
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

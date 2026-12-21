@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -66,9 +67,19 @@ def _check(actual, expected):
 
 def _case(n_loc, num_slots=65536, nope_dim=512, rope_dim=64, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    kv_buffer = torch.randn(
-        num_slots, nope_dim + rope_dim, device=cfg.device, generator=g
-    ).to(torch.bfloat16)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects CPU generators; draw on CPU and move.
+        kv_buffer = (
+            torch.randn(
+                num_slots, nope_dim + rope_dim, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+    else:
+        kv_buffer = torch.randn(
+            num_slots, nope_dim + rope_dim, device=cfg.device, generator=g
+        ).to(torch.bfloat16)
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     loc = (
         torch.randperm(

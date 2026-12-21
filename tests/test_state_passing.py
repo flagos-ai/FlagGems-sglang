@@ -79,34 +79,51 @@ def _case(
 ):
     device = flaggems_sglang.device
     g = create_generator(device, seed=seed)
+    rng_device = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     states = torch.randn(
         batch,
         nchunks,
         nheads,
         dim,
         generator=g,
-        device=device,
+        device=rng_device,
         dtype=torch.float32,
-    ).to(dtype)
+    )
+    if flaggems_sglang.vendor_name == "enflame":
+        states = states.to(device)
+    states = states.to(dtype)
     raw_dt = torch.rand(
         batch,
         nchunks * chunk_size,
         nheads,
         generator=g,
-        device=device,
+        device=rng_device,
         dtype=torch.float32,
     )
     a = (
-        -torch.rand(nheads, generator=g, device=device, dtype=torch.float32)
+        -torch.rand(
+            nheads, generator=g, device=rng_device, dtype=torch.float32
+        )
         - 0.1
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        raw_dt = raw_dt.to(device)
+        a = a.to(device)
     # dA_cumsum comes from the chunk_cumsum stage that precedes this op.
     _, dA_cumsum = chunk_cumsum_reference(raw_dt, a, chunk_size)
     initial_states = None
     if has_init:
         initial_states = torch.randn(
-            batch, nheads, dim, generator=g, device=device, dtype=torch.float32
-        ).to(dtype)
+            batch,
+            nheads,
+            dim,
+            generator=g,
+            device=rng_device,
+            dtype=torch.float32,
+        )
+        if flaggems_sglang.vendor_name == "enflame":
+            initial_states = initial_states.to(device)
+        initial_states = initial_states.to(dtype)
     return dict(
         states=states,
         dA_cumsum=dA_cumsum,

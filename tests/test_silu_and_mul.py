@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -60,10 +61,16 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _x(bs, d, dtype=torch.bfloat16, seed=0):
     device = cfg.device
-    g = create_generator(device, seed=seed)
-    return torch.randn(
-        bs, 2 * d, dtype=torch.float32, device=device, generator=g
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device randn rejects the CPU generator returned by create_generator.
+    src = "cpu" if enflame else device
+    g = create_generator(src, seed=seed)
+    x = torch.randn(
+        bs, 2 * d, dtype=torch.float32, device=src, generator=g
     ).to(dtype)
+    if enflame:
+        x = x.to(device)
+    return x
 
 
 def _check(actual, expected):

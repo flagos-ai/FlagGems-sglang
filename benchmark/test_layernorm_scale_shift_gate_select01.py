@@ -15,6 +15,7 @@
 """Benchmark for diffusion/layernorm_scale_shift_gate_select01."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import layernorm_scale_shift_gate_select01 as workload
@@ -26,6 +27,34 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU then move.
+        batch, length, hidden = shape
+        g = torch.Generator(device="cpu").manual_seed(9)
+
+        def _t(*s):
+            return (
+                torch.randn(*s, dtype=torch.float32, device="cpu", generator=g)
+                .to(cur_dtype)
+                .to(device)
+            )
+
+        index = torch.randint(
+            0, 2, (batch, length), device="cpu", generator=g, dtype=torch.int32
+        ).to(device)
+        return (
+            _t(batch, length, hidden),
+            None,
+            None,
+            _t(batch, hidden),
+            _t(batch, hidden),
+            _t(batch, hidden),
+            _t(batch, hidden),
+            _t(batch, hidden),
+            _t(batch, hidden),
+            index,
+            workload._EPS,
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

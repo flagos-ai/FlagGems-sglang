@@ -59,12 +59,18 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(n_tokens, num_heads, head_size, dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame create_generator yields a CPU generator, which device RNG rejects.
+    draw_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     prefix_output = torch.randn(
         n_tokens,
         num_heads,
         head_size,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     suffix_output = torch.randn(
@@ -72,21 +78,20 @@ def _case(n_tokens, num_heads, head_size, dtype=torch.bfloat16, seed=0):
         num_heads,
         head_size,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     prefix_lse = (
-        torch.randn(
-            n_tokens, num_heads, generator=g, device=flaggems_sglang.device
-        )
-        * 3
+        torch.randn(n_tokens, num_heads, generator=g, device=draw_device) * 3
     )
     suffix_lse = (
-        torch.randn(
-            n_tokens, num_heads, generator=g, device=flaggems_sglang.device
-        )
-        * 3
+        torch.randn(n_tokens, num_heads, generator=g, device=draw_device) * 3
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        prefix_output = prefix_output.to(flaggems_sglang.device)
+        suffix_output = suffix_output.to(flaggems_sglang.device)
+        prefix_lse = prefix_lse.to(flaggems_sglang.device)
+        suffix_lse = suffix_lse.to(flaggems_sglang.device)
     return dict(
         prefix_output=prefix_output,
         prefix_lse=prefix_lse,

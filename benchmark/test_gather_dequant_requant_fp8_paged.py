@@ -36,6 +36,73 @@ MORE_SHAPES = [(7,), (333,), (2048,)]
 def _input_fn(shape, cur_dtype, device):
     (num_tokens,) = shape
     g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame draws tensors and fp8 casts on CPU, then moves raw bytes.
+        cache_u8 = torch.empty(
+            (_TOTAL_CACHED, 1, _DIM),
+            dtype=torch.uint8,
+            device="cpu",
+        )
+        flat = cache_u8.view(_TOTAL_CACHED, _DIM)
+        flat[:, :512] = (
+            torch.randn(
+                _TOTAL_CACHED,
+                512,
+                dtype=torch.float32,
+                device="cpu",
+                generator=g,
+            )
+            .to(torch.float8_e4m3fn)
+            .view(torch.uint8)
+        )
+        scales = 0.05 * (
+            1.0
+            + torch.rand(
+                _TOTAL_CACHED,
+                4,
+                dtype=torch.float32,
+                device="cpu",
+                generator=g,
+            )
+        )
+        flat[:, 512:528] = scales.view(torch.uint8)
+        rope = torch.randn(
+            _TOTAL_CACHED,
+            64,
+            dtype=torch.float32,
+            device="cpu",
+            generator=g,
+        ).to(torch.bfloat16)
+        flat[:, 528:] = rope.view(torch.uint8)
+        cache = cache_u8.to(device).view(torch.float8_e4m3fn)
+        page_table = torch.randint(
+            0,
+            _TOTAL_CACHED,
+            (num_tokens,),
+            device="cpu",
+            generator=g,
+            dtype=torch.int32,
+        ).to(device)
+        out = (
+            torch.full(
+                (num_tokens + _EXTRA_ROWS, 1, 576),
+                3.0,
+                dtype=torch.float32,
+                device="cpu",
+            )
+            .to(torch.float8_e4m3fn)
+            .view(torch.uint8)
+            .to(device)
+            .view(torch.float8_e4m3fn)
+        )
+        yield dict(
+            quant_k_cache=cache,
+            page_table_1_flattened=page_table,
+            group_size=_GROUP,
+            extra_rows=_EXTRA_ROWS,
+            out=out,
+        )
+        return
     # Packed 656-byte rows: fp8 nope, fp32 group scales, bf16 rope.
     cache_u8 = torch.empty(
         (_TOTAL_CACHED, 1, _DIM),

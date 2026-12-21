@@ -35,13 +35,16 @@ def _input_fn(shape, cur_dtype, device):
     expert_num, k = shape
     g = create_generator(device, seed=0)
     num_groups = k // _K_SCALE_BLOCK_SIZE
+    gen_device = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     x = 2 * torch.randn(
         expert_num,
         _TOKENS_PADDED,
         k,
         generator=g,
-        device=device,
+        device=gen_device,
     )
+    if gen_device != device:
+        x = x.to(device)
     x = narrow_cast(x, cur_dtype)
     x_scale = (
         torch.rand(
@@ -49,12 +52,14 @@ def _input_fn(shape, cur_dtype, device):
             _TOKENS_PADDED,
             num_groups,
             generator=g,
-            device=device,
+            device=gen_device,
             dtype=torch.float32,
         )
         * 0.1
         + 0.01
     )
+    if gen_device != device:
+        x_scale = x_scale.to(device)
     masked_m = torch.full(
         (expert_num,), _TOKENS_PADDED, dtype=torch.int32, device=device
     )

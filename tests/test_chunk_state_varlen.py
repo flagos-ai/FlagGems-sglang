@@ -74,7 +74,10 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = create_generator(flaggems_sglang.device, seed=seed)
+    device = flaggems_sglang.device
+    g = create_generator(device, seed=seed)
+    # enflame rejects device generators; draw on CPU and move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
 
     # Tight-packed cu_seqlens, with `seq_lens` chosen (by the caller) so that
     # every running cumulative sum which ends a chunk lands exactly on a
@@ -96,7 +99,7 @@ def _case(
         nheads,
         headdim,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
     b = torch.randn(
@@ -104,7 +107,7 @@ def _case(
         ngroups,
         dstate,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
     raw_dt = torch.rand(
@@ -112,14 +115,14 @@ def _case(
         total_seqlen,
         nheads,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     )
     a = (
         -torch.rand(
             nheads,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
         - 0.1
@@ -134,9 +137,15 @@ def _case(
         headdim,
         dstate,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
+    if src != device:
+        x = x.to(device)
+        b = b.to(device)
+        dt_out = dt_out.to(device)
+        dA_cumsum = dA_cumsum.to(device)
+        chunk_states = chunk_states.to(device)
 
     return dict(
         B=b,

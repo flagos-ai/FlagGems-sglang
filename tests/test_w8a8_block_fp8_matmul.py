@@ -25,8 +25,12 @@ from flaggems_sglang.utils.rng_utils import create_generator
 from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
-# on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+# on-device (backend CHECK failure); enflame stages the cast on CPU.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 _TOLERANCES = {
@@ -64,6 +68,62 @@ def _case(m, n, k, dtype=torch.bfloat16, seed=0, *, scale_range=(0.0, 1e-2)):
     g = create_generator(flaggems_sglang.device, seed=seed)
     block_n, block_k = _BLOCK
     fp8_max = torch.finfo(_FP8_DTYPE).max
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame draws RNG and narrow casts on CPU, then moves raw bytes.
+        def _to_fp8_cpu(t):
+            out = t.cpu().clamp(-fp8_max, fp8_max).to(_FP8_DTYPE)
+            return (
+                out.view(torch.uint8)
+                .to(flaggems_sglang.device)
+                .view(_FP8_DTYPE)
+            )
+
+        A = _to_fp8_cpu(
+            torch.randn(m, k, dtype=torch.float32, device="cpu", generator=g)
+        )
+        B = _to_fp8_cpu(
+            torch.randn(n, k, dtype=torch.float32, device="cpu", generator=g)
+        )
+        scale_min, scale_max = scale_range
+        As = (
+            (
+                scale_min
+                + (scale_max - scale_min)
+                * torch.rand(
+                    m,
+                    k // block_k,
+                    dtype=torch.float32,
+                    device="cpu",
+                    generator=g,
+                )
+            )
+            .to(flaggems_sglang.device)
+            .contiguous()
+        )
+        Bs = (
+            (
+                scale_min
+                + (scale_max - scale_min)
+                * torch.rand(
+                    n // block_n,
+                    k // block_k,
+                    dtype=torch.float32,
+                    device="cpu",
+                    generator=g,
+                )
+            )
+            .to(flaggems_sglang.device)
+            .contiguous()
+        )
+        return dict(
+            A=A,
+            B=B,
+            As=As,
+            Bs=Bs,
+            block_size=_BLOCK,
+            output_dtype=dtype,
+            check=_check,
+        )
 
     def _to_fp8(t):
         # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final

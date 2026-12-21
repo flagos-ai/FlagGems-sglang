@@ -33,15 +33,37 @@ def _input_fn(shape, cur_dtype, device):
     (t,) = shape
     nheads = 8
     g = create_generator(device, seed=0)
-    sf_in = torch.randint(
-        0, 256, (t, nheads, 4), dtype=torch.uint8, device=device, generator=g
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rejects a CPU generator on device tensors; build on CPU then move.
+        sf_in = torch.randint(
+            0, 256, (t, nheads, 4), dtype=torch.uint8, generator=g
+        ).to(device)
+    else:
+        sf_in = torch.randint(
+            0,
+            256,
+            (t, nheads, 4),
+            dtype=torch.uint8,
+            device=device,
+            generator=g,
+        )
     sf_out = torch.zeros(
         _PAGES, nheads, 32, 4, 4, dtype=torch.uint8, device=device
     )
-    loc = torch.randperm(_PAGES * _PAGE, device=device, generator=g)[:t].to(
-        torch.int64
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU has no on-device randperm kernel; build on CPU then move.
+        loc = (
+            torch.randperm(
+                _PAGES * _PAGE,
+                generator=torch.Generator(device="cpu").manual_seed(0),
+            )[:t]
+            .to(torch.int64)
+            .to(device)
+        )
+    else:
+        loc = torch.randperm(_PAGES * _PAGE, device=device, generator=g)[
+            :t
+        ].to(torch.int64)
     yield dict(sf_in=sf_in, sf_out=sf_out, loc=loc, page_size=_PAGE)
 
 

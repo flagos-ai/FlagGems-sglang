@@ -35,14 +35,29 @@ MORE_SHAPES = [(4, 128), (8, 256), (16, 1024)]
 def _input_fn(shape, cur_dtype, device):
     expert_num, hidden = shape
     g = create_generator(device, seed=0)
-    inp = torch.randn(
-        expert_num,
-        _TOKENS_PADDED,
-        hidden * 2,
-        generator=g,
-        device=device,
-        dtype=torch.float32,
-    ).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU then move.
+        inp = (
+            torch.randn(
+                expert_num,
+                _TOKENS_PADDED,
+                hidden * 2,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+    else:
+        inp = torch.randn(
+            expert_num,
+            _TOKENS_PADDED,
+            hidden * 2,
+            generator=g,
+            device=device,
+            dtype=torch.float32,
+        ).to(cur_dtype)
     masked_m = torch.full(
         (expert_num,), _TOKENS_PADDED, dtype=torch.int32, device=device
     )

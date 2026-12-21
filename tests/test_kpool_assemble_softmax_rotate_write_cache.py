@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import (
     get_candidate,
@@ -35,12 +36,26 @@ def _case(
 ):
     device = cfg.device
     tail_size = size if tail_size is None else tail_size
-    generator = torch.Generator(device=device).manual_seed(9)
+    if flaggems_sglang.vendor_name == "enflame":
+        generator = torch.Generator(device="cpu").manual_seed(9)
+    else:
+        generator = torch.Generator(device=device).manual_seed(9)
 
     def rand(shape, dtype):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame device randn rejects gcu generators; draw on CPU.
+            return (
+                torch.randn(shape, device="cpu", generator=generator)
+                .to(dtype)
+                .to(device)
+            )
         return torch.randn(shape, device=device, generator=generator).to(dtype)
 
-    row = torch.arange(rows, device=device)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame topsatenFlip has no Long support; row indices fit in int32.
+        row = torch.arange(rows, device=device, dtype=torch.int32)
+    else:
+        row = torch.arange(rows, device=device)
     requests = max(1, min(rows, 8))
     # All-tail inputs deliberately provide only one dummy chunk row.
     chunk_rows = 1 if source == "tail" else max(1, rows * size)

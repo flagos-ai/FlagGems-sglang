@@ -36,14 +36,31 @@ def _input_fn(shape, cur_dtype, device):
     g = create_generator(device, seed=0)
 
     def _t(*dims):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame rejects a CPU generator on device draws;
+            # draw on CPU then move.
+            return (
+                torch.randn(*dims, dtype=torch.float32, generator=g)
+                .to(cur_dtype)
+                .to(device)
+            )
         return torch.randn(
             *dims, dtype=torch.float32, device=device, generator=g
         ).to(cur_dtype)
 
     total_slots = blocks * _BLOCK_SIZE
-    slots = torch.randperm(total_slots, generator=g, device=device)[
-        :tokens
-    ].to(torch.int64)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame topsatenRandperm has no Long output support.
+        cpu_g = torch.Generator(device="cpu").manual_seed(0)
+        slots = (
+            torch.randperm(total_slots, generator=cpu_g)[:tokens]
+            .to(torch.int64)
+            .to(device)
+        )
+    else:
+        slots = torch.randperm(total_slots, generator=g, device=device)[
+            :tokens
+        ].to(torch.int64)
     yield dict(
         key=_t(tokens, _HEADS, head_size).contiguous(),
         value=_t(tokens, _HEADS, head_size).contiguous(),

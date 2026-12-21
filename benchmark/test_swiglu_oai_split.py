@@ -30,16 +30,19 @@ MORE_SHAPES = [(4096, n) for n in (1024, 4096, 12288)]
 def _input_fn(shape, cur_dtype, device):
     m, n_inter = shape
     g = create_generator(device, seed=9)
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     gate_up = (
         2.0
         * torch.randn(
             m,
             2 * n_inter,
             dtype=torch.float32,
-            device=device,
+            device=src,
             generator=g,
         )
     ).to(cur_dtype)
+    if src != device:
+        gate_up = gate_up.to(device)
     # limit and out_dtype stay None; the test covers both.
     yield gate_up, 1.702, 1.0, None, None
 

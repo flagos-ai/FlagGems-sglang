@@ -28,6 +28,17 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a CPU generator in device randn; build on CPU then move.
+        topk_weights, topk_ids, gating, kwargs = workload.build_case(
+            shape, cur_dtype, "cpu"
+        )
+        return (
+            topk_weights.to(device),
+            topk_ids.to(device),
+            gating.to(device),
+            kwargs,
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

@@ -31,7 +31,11 @@ MORE_SHAPES = [(7, 64), (577, 72), (256, 64)]
 
 def _input_fn(shape, cur_dtype, device):
     tokens, head_dim = shape
-    g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # create_generator returns a CPU generator on enflame, which device RNG rejects.
+        g = torch.Generator(device=device).manual_seed(0)
+    else:
+        g = create_generator(device, seed=0)
 
     def _t():
         return torch.randn(

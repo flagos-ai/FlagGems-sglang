@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -64,11 +65,28 @@ _EPS = 1e-6
 
 def _case(b, length, c, seed=0, dtype=torch.bfloat16, affine=False):
     g = create_generator(cfg.device, seed=seed)
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
 
     def _t(*shape):
-        return torch.randn(
-            *shape, dtype=torch.float32, device=cfg.device, generator=g
+        x = torch.randn(
+            *shape, dtype=torch.float32, device=src, generator=g
         ).to(dtype)
+        if src != cfg.device:
+            x = x.to(cfg.device)
+        return x
+
+    def _index():
+        idx = torch.randint(
+            0,
+            2,
+            (b, length),
+            device=src,
+            generator=g,
+            dtype=torch.int32,
+        )
+        if src != cfg.device:
+            idx = idx.to(cfg.device)
+        return idx
 
     return dict(
         x=_t(b, length, c).contiguous(),
@@ -80,14 +98,7 @@ def _case(b, length, c, seed=0, dtype=torch.bfloat16, affine=False):
         scale1=_t(b, c).contiguous(),
         shift1=_t(b, c).contiguous(),
         gate1=_t(b, c).contiguous(),
-        index=torch.randint(
-            0,
-            2,
-            (b, length),
-            device=cfg.device,
-            generator=g,
-            dtype=torch.int32,
-        ),
+        index=_index(),
         eps=_EPS,
         check=_check,
     )

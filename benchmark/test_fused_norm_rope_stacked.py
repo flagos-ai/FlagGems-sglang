@@ -15,6 +15,7 @@
 """Benchmark for speculative/fused_norm_rope_stacked."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import fused_norm_rope_stacked as workload
@@ -28,6 +29,22 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     t, n_layers, num_kv_heads, head_dim, rotary_dim = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU and move.
+        args = workload.build_inputs(
+            {
+                "t": t,
+                "n_layers": n_layers,
+                "num_kv_heads": num_kv_heads,
+                "head_dim": head_dim,
+                "rotary_dim": rotary_dim,
+            },
+            cur_dtype,
+            "cpu",
+        )[0]
+        return tuple(
+            x.to(device) if isinstance(x, torch.Tensor) else x for x in args
+        )
     return workload.build_inputs(
         {
             "t": t,

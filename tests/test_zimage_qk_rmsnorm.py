@@ -54,6 +54,11 @@ _HEAD_DIM = 128
 
 def _case(b, s, heads, seed=0, from_qkv=False):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     if from_qkv:
         qkv = torch.randn(
             b,
@@ -61,9 +66,11 @@ def _case(b, s, heads, seed=0, from_qkv=False):
             3 * heads,
             _HEAD_DIM,
             dtype=torch.float32,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         ).to(torch.bfloat16)
+        if src != flaggems_sglang.device:
+            qkv = qkv.to(flaggems_sglang.device)
         x = qkv[:, :, :heads]
     else:
         x = torch.randn(
@@ -72,15 +79,19 @@ def _case(b, s, heads, seed=0, from_qkv=False):
             heads,
             _HEAD_DIM,
             dtype=torch.float32,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         ).to(torch.bfloat16)
+        if src != flaggems_sglang.device:
+            x = x.to(flaggems_sglang.device)
     weight = torch.randn(
         _HEAD_DIM,
         dtype=torch.float32,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     ).to(torch.bfloat16)
+    if src != flaggems_sglang.device:
+        weight = weight.to(flaggems_sglang.device)
     return dict(x=x, weight=weight.contiguous(), eps=_EPS, check=assert_close)
 
 
@@ -109,7 +120,10 @@ def test_zimage_qk_rmsnorm(case_idx):
 
     # The vendor backend shadows the generic module; importing
     # flaggems_sglang.ops.* directly would bypass that dispatch.
-    zimage_qk_rmsnorm = flaggems_sglang.get_op("zimage_qk_rmsnorm")
+    if flaggems_sglang.vendor_name == "enflame":
+        zimage_qk_rmsnorm = flaggems_sglang.get_op("zimage_qk_rmsnorm")
+    else:
+        zimage_qk_rmsnorm = flaggems_sglang.get_op("zimage_qk_rmsnorm")
     if zimage_qk_rmsnorm is None:
         pytest.skip("diffusion/zimage_qk_rmsnorm ops module not found")
         return

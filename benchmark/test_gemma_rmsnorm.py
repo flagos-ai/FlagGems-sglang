@@ -32,6 +32,25 @@ _EPS = 1e-6
 def _input_fn(shape, cur_dtype, device):
     m, n = shape
     g = create_generator(device, seed=9)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame create_generator returns a CPU generator, so draws run on CPU.
+        x = (
+            torch.randn(m, n, dtype=torch.float32, device="cpu", generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        weight = (
+            (
+                0.5
+                * torch.randn(
+                    n, dtype=torch.float32, device="cpu", generator=g
+                )
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        yield x, weight, _EPS
+        return
     x = torch.randn(m, n, dtype=torch.float32, device=device, generator=g).to(
         cur_dtype
     )

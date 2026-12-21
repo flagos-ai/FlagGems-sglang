@@ -29,8 +29,17 @@ MORE_SHAPES = [(1, 1024), (37, 4096), (512, 2048)]
 
 def _input_fn(shape, cur_dtype, device):
     m, k = shape
-    g = create_generator(device, seed=0)
-    x = torch.randn(m, k, device=device, generator=g).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator on device tensors.
+        g = create_generator("cpu", seed=0)
+        x = (
+            torch.randn(m, k, device="cpu", generator=g)
+            .to(device)
+            .to(cur_dtype)
+        )
+    else:
+        g = create_generator(device, seed=0)
+        x = torch.randn(m, k, device=device, generator=g).to(cur_dtype)
     yield dict(
         input=x,
         # aclnnInplaceZero has no fp8e4m3fn kernel on Ascend; the op writes

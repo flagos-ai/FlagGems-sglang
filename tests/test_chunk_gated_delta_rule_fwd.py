@@ -83,6 +83,49 @@ def _case(
     seed=0,
 ):
     g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn/rand reject a CPU generator on device tensors; draw on CPU.
+        q = (
+            torch.randn(
+                B, T, H, K, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        k = (
+            torch.randn(
+                B, T, H, K, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        v = (
+            torch.randn(
+                B, T, H, V, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        u = torch.rand(
+            B, T, H, dtype=torch.float32, device="cpu", generator=g
+        ).to(cfg.device)
+        gate = torch.nn.functional.logsigmoid(u)
+        beta = torch.rand(
+            B, T, H, dtype=torch.float32, device="cpu", generator=g
+        ).to(cfg.device)
+        return dict(
+            q=q,
+            k=k,
+            v=v,
+            g=gate,
+            beta=beta,
+            scale=K**-0.5,
+            initial_state=None,
+            output_final_state=output_final_state,
+            cu_seqlens=None,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+            check=_check,
+        )
     q = torch.randn(B, T, H, K, device=cfg.device, generator=g).to(
         torch.bfloat16
     )

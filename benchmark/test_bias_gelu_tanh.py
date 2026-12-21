@@ -30,6 +30,22 @@ MORE_SHAPES = [(33, 1024), (512, 8192), (2048, 2048)]
 
 def _input_fn(shape, cur_dtype, device):
     g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; build on CPU then move.
+        x = (
+            torch.randn(*shape, dtype=torch.float32, device="cpu", generator=g)
+            .to(cur_dtype)
+            .to(device)
+        )
+        bias = (
+            torch.randn(
+                shape[-1], dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        yield dict(x=x, bias=bias)
+        return
     x = torch.randn(
         *shape, dtype=torch.float32, device=device, generator=g
     ).to(cur_dtype)

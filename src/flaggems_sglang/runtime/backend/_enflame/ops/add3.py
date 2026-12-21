@@ -39,6 +39,7 @@ Rewritten for the 2026-11-07 triton-gcu toolchain (job j20261108111139_b877c34f)
   the two-step rounding required by the task. Other dtypes keep the explicit
   cast chain, matching the generic implementation.
 """
+
 import functools
 
 import torch
@@ -133,6 +134,8 @@ def _num_programs():
 
 def add3(a, b, c):
     """FlagOS evaluator entry point for the add3 operator."""
+    if a.dtype != b.dtype or a.dtype != c.dtype:
+        raise ValueError("add3 requires a, b and c to have the same dtype")
     out = torch.empty_like(a)
     n_elements = a.numel()
     if n_elements == 0:

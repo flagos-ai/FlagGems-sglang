@@ -53,6 +53,42 @@ def _check(actual, expected):
 
 
 def _case(m, k, n, group_size, split_k, seed=0):
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rand/randint reject a CPU generator on device tensors.
+        g = create_generator("cpu", seed=seed)
+        gs = k if group_size == -1 else group_size
+        x = torch.rand(m, k, dtype=torch.float32, device="cpu", generator=g)
+        qweight = torch.randint(
+            0,
+            torch.iinfo(torch.int32).max,
+            (k, n // 8),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        )
+        qzeros = torch.randint(
+            0,
+            torch.iinfo(torch.int32).max,
+            (k // gs, n // 8),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        )
+        scales = torch.rand(
+            k // gs,
+            n,
+            dtype=torch.float32,
+            device="cpu",
+            generator=g,
+        )
+        return dict(
+            input=x.to(flaggems_sglang.device),
+            qweight=qweight.to(flaggems_sglang.device),
+            scales=scales.to(flaggems_sglang.device),
+            qzeros=qzeros.to(flaggems_sglang.device),
+            split_k_iters=split_k,
+            check=_check,
+        )
     g = create_generator(flaggems_sglang.device, seed=seed)
     gs = k if group_size == -1 else group_size
     x = torch.rand(

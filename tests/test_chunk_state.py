@@ -83,6 +83,11 @@ def _case(
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
     seqlen = nchunks * chunk_size
+    src = (
+        torch.device("cpu")
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
 
     x = torch.randn(
         batch,
@@ -90,7 +95,7 @@ def _case(
         nheads,
         headdim,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
     b = torch.randn(
@@ -99,7 +104,7 @@ def _case(
         ngroups,
         dstate,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
     raw_dt = torch.rand(
@@ -107,18 +112,23 @@ def _case(
         seqlen,
         nheads,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     )
     a = (
         -torch.rand(
             nheads,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
         - 0.1
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        x = x.to(flaggems_sglang.device)
+        b = b.to(flaggems_sglang.device)
+        raw_dt = raw_dt.to(flaggems_sglang.device)
+        a = a.to(flaggems_sglang.device)
     dt_out, dA_cumsum = chunk_cumsum_reference(raw_dt, a, chunk_size)
 
     return dict(B=b, x=x, dt=dt_out, dA_cumsum=dA_cumsum, check=_check)

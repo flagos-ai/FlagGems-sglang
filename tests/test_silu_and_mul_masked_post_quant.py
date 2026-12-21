@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.testing.device_utils import widen_fp8
@@ -26,7 +27,11 @@ from . import conftest as cfg
 
 # torch_gcu aborts the whole process when casting to these dtypes
 # on-device (backend CHECK failure); skip every test in this module.
-pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
 
 
 # ---------------------------------------------------------------------------
@@ -105,14 +110,29 @@ def _case(
     seed=0,
 ):
     g = create_generator(cfg.device, seed=seed)
-    inp = torch.randn(
-        expert_num,
-        token_num_padded,
-        hidden_dim * 2,
-        generator=g,
-        device=cfg.device,
-        dtype=torch.float32,
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU then move.
+        inp = (
+            torch.randn(
+                expert_num,
+                token_num_padded,
+                hidden_dim * 2,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(dtype)
+            .to(cfg.device)
+        )
+    else:
+        inp = torch.randn(
+            expert_num,
+            token_num_padded,
+            hidden_dim * 2,
+            generator=g,
+            device=cfg.device,
+            dtype=torch.float32,
+        ).to(dtype)
     masked_m = torch.tensor(counts, dtype=torch.int32, device=cfg.device)
     return dict(
         input=inp,

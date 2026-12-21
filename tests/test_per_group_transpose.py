@@ -59,6 +59,13 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _a(m, k, dtype=torch.bfloat16, seed=0):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        return (
+            torch.randn(m, k, generator=g, device=g.device, dtype=dtype)
+            .to(flaggems_sglang.device)
+            .contiguous()
+        )
     return torch.randn(
         m, k, generator=g, device=flaggems_sglang.device, dtype=dtype
     ).contiguous()

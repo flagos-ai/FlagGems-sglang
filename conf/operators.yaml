@@ -1253,6 +1253,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: gather_index_k_scale_prefix_into
+    description: |
+      Gathers a logical prefix from a paged Index K pool into contiguous key and scale outputs.
+      Each page stores slots_per_page rows of 128 key bytes followed by FP32 scale values.
+      Copies exactly seq_len rows in place and preserves the remaining output capacity.
+    for:
+      - gather_index_k_scale_prefix_into
+    labels:
+      - memory
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: gather_spec_extras
     description: |
       Gathers four speculative-decoding side buffers with a shared row index in one fused launch.
@@ -1420,6 +1435,28 @@ ops:
       - fused
       - sglang
       - Speculative
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: glm53_mhc_pre_epilogue_norm
+    description: Fuse mHC pre gates, Sinkhorn, residual mixing and RMS normalization from projected inputs.
+    for:
+      - glm53_mhc_pre_epilogue_norm
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: glm53_swiglu_fp8_quant
+    description: Fuse flat-route clamped BF16 SwiGLU and row-major FP8 group quantization.
+    for:
+      - glm53_swiglu_fp8_quant
+    labels:
+      - fused
+      - sglang
     kind:
       - NeuralNetwork
     stages:
@@ -1600,6 +1637,21 @@ ops:
       - fused
       - sglang
       - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: layer_norm_gated_fwd
+    description: |
+      SGLang fused gated LayerNorm/RMSNorm forward with optional residual.
+      Returns output, mean, reciprocal standard deviation, and residual output.
+    for:
+      - layer_norm_gated_fwd
+    labels:
+      - fused
+      - normalization
+      - sglang
+      - FLA
     kind:
       - NeuralNetwork
     stages:
@@ -2134,6 +2186,20 @@ ops:
       - fused
       - sglang
       - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: prepare_decode_metadata
+    description: |
+      Builds NSA decode lengths, prefix offsets and token-slot page tables in preallocated buffers.
+      Samples physical page IDs and clears invalid tails when persistent request buffers are reused.
+    for:
+      - prepare_decode_metadata
+    labels:
+      - fused
+      - sglang
+      - Attention
     kind:
       - NeuralNetwork
     stages:

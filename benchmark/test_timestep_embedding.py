@@ -31,10 +31,18 @@ MORE_SHAPES = [(16, 320), (256, 2048), (2048, 512)]
 def _input_fn(shape, cur_dtype, device):
     batch, dim = shape
     g = create_generator(device, seed=0)
-    t = (
-        torch.rand(batch, dtype=torch.float32, device=device, generator=g)
-        * 1000
-    ).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        t = (
+            torch.rand(
+                batch, dtype=torch.float32, device=g.device, generator=g
+            ).to(device)
+            * 1000
+        ).to(cur_dtype)
+    else:
+        t = (
+            torch.rand(batch, dtype=torch.float32, device=device, generator=g)
+            * 1000
+        ).to(cur_dtype)
     yield dict(
         t=t,
         dim=dim,

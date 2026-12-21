@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -59,9 +60,12 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(num_tokens, topk=8, hidden=4096, num_local_experts=32, seed=0):
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device randn/randint reject the CPU generator from create_generator.
+    src = "cpu" if enflame else cfg.device
     g = create_generator(cfg.device, seed=seed)
     n = num_tokens * topk
-    x = torch.randn(num_tokens, hidden, device=cfg.device, generator=g).to(
+    x = torch.randn(num_tokens, hidden, device=src, generator=g).to(
         torch.bfloat16
     )
     # Expert id == num_local_experts marks a slot routed off this rank.
@@ -70,9 +74,12 @@ def _case(num_tokens, topk=8, hidden=4096, num_local_experts=32, seed=0):
         num_local_experts + 1,
         (num_tokens, topk),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
+    if enflame:
+        x = x.to(cfg.device)
+        ids = ids.to(cfg.device)
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     dst = (
         torch.randperm(n, generator=create_generator("cpu", seed=seed))

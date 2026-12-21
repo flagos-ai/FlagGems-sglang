@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -61,22 +62,41 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(batch, width=8, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    tokens = torch.randint(
-        0,
-        128000,
-        (batch, width),
-        dtype=torch.int64,
-        device=cfg.device,
-        generator=g,
-    )
-    lens = torch.randint(
-        1,
-        width + 1,
-        (batch,),
-        dtype=torch.int64,
-        device=cfg.device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        tokens = torch.randint(
+            0,
+            128000,
+            (batch, width),
+            dtype=torch.int64,
+            device=g.device,
+            generator=g,
+        ).to(cfg.device)
+        lens = torch.randint(
+            1,
+            width + 1,
+            (batch,),
+            dtype=torch.int64,
+            device=g.device,
+            generator=g,
+        ).to(cfg.device)
+    else:
+        tokens = torch.randint(
+            0,
+            128000,
+            (batch, width),
+            dtype=torch.int64,
+            device=cfg.device,
+            generator=g,
+        )
+        lens = torch.randint(
+            1,
+            width + 1,
+            (batch,),
+            dtype=torch.int64,
+            device=cfg.device,
+            generator=g,
+        )
     return dict(
         accept_tokens=tokens,
         accept_lens=lens,

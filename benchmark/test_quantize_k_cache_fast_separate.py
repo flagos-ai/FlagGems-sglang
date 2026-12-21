@@ -32,12 +32,17 @@ MORE_SHAPES = [(37,), (256,), (4096,)]
 def _input_fn(shape, cur_dtype, device):
     (num_tokens,) = shape
     g = create_generator(device, seed=0)
+    # torch_gcu rejects a CPU generator paired with a device randn.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     k_nope = (
-        2 * torch.randn(num_tokens, _DIM_NOPE, generator=g, device=device)
+        2 * torch.randn(num_tokens, _DIM_NOPE, generator=g, device=src)
     ).to(cur_dtype)
-    k_rope = torch.randn(num_tokens, _DIM_ROPE, generator=g, device=device).to(
+    k_rope = torch.randn(num_tokens, _DIM_ROPE, generator=g, device=src).to(
         cur_dtype
     )
+    if src != device:
+        k_nope = k_nope.to(device)
+        k_rope = k_rope.to(device)
     yield dict(k_nope=k_nope, k_rope=k_rope, group_size=128)
 
 

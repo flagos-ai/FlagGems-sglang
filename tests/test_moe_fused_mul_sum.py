@@ -69,19 +69,25 @@ def _case(
     seed=0,
 ):
     g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame rejects device generators; draw on CPU then move to device.
+    rng_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     inputs = torch.randn(
         num_tokens,
         top_k,
         size,
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.float32,
     ).to(dtype)
     topk_weights = torch.rand(
         num_tokens,
         top_k,
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.float32,
     ).to(dtype)
 
@@ -93,7 +99,7 @@ def _case(
             num_experts,
             (num_tokens, top_k),
             generator=g,
-            device=flaggems_sglang.device,
+            device=rng_device,
             dtype=torch.int32,
         )
         if is_ep and not use_expert_map:
@@ -104,7 +110,7 @@ def _case(
                     num_tokens,
                     top_k,
                     generator=g,
-                    device=flaggems_sglang.device,
+                    device=rng_device,
                 )
                 < 0.3
             )
@@ -119,6 +125,12 @@ def _case(
             num_experts, device=flaggems_sglang.device, dtype=torch.int32
         )
         expert_map[num_experts // 2 :] = -1
+
+    if flaggems_sglang.vendor_name == "enflame":
+        inputs = inputs.to(flaggems_sglang.device)
+        topk_weights = topk_weights.to(flaggems_sglang.device)
+        if topk_ids is not None:
+            topk_ids = topk_ids.to(flaggems_sglang.device)
 
     return dict(
         inputs=inputs,

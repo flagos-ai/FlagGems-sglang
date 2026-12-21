@@ -614,7 +614,7 @@ def post_reorder_deepgemm(
 
     # 64-bit offsets are only needed when a linear index can exceed int32.
     max_elem = down_output.numel() + num_tokens * hidden_size
-    wide = max_elem > 2**31 - 1
+    wide = max_elem >= 2**31
     topk_pad = max(triton.next_power_of_2(topk), 1)
     scaling = float(routed_scaling_factor)
     strides = (

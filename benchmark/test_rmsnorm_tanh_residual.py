@@ -15,6 +15,7 @@
 """Benchmark for diffusion/rmsnorm_tanh_residual."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import rmsnorm_tanh_residual as workload
@@ -26,6 +27,12 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     rows, dim = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators: build on CPU then move.
+        inputs = workload.build_inputs(
+            {"rows": rows, "dim": dim}, cur_dtype, "cpu"
+        )[0]
+        return tuple(t.to(device) if torch.is_tensor(t) else t for t in inputs)
     return workload.build_inputs(
         {"rows": rows, "dim": dim}, cur_dtype, device
     )[0]

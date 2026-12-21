@@ -17,6 +17,7 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
 from flaggems_sglang.utils.rng_utils import create_generator
@@ -61,14 +62,21 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 def _case(m, k_div_block, seed=0):
     g = create_generator(cfg.device, seed=seed)
+    # enflame device RNG rejects the CPU generator returned by create_generator.
+    rng_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
+    input_scale = torch.rand(
+        m,
+        k_div_block,
+        dtype=torch.float32,
+        device=rng_device,
+        generator=g,
+    )
+    if flaggems_sglang.vendor_name == "enflame":
+        input_scale = input_scale.to(cfg.device)
     return dict(
-        input_scale=torch.rand(
-            m,
-            k_div_block,
-            dtype=torch.float32,
-            device=cfg.device,
-            generator=g,
-        ),
+        input_scale=input_scale,
         check=assert_close,
     )
 
