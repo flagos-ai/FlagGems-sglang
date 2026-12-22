@@ -969,6 +969,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: fused_mamba_state_scatter_with_mask
+    description: |
+      Commits accepted Mamba draft states to the destination cache in place across all layers.
+      Skips out-of-range requests, draft steps and cache slots.
+    for:
+      - fused_mamba_state_scatter_with_mask
+    labels:
+      - fused
+      - sglang
+      - Mamba
+      - Speculative
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: fused_moe
     description: |
       Fused MoE experts (unquantized path), SGLang fused_experts semantics.
