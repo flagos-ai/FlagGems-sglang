@@ -28,7 +28,12 @@ use_container: true
 container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-hygon-dtk26.04:2.1.2-0.1.dev1_g440208beb
 
 # Container volumes to mount for this backends
-container_volumes: []
+container_volumes:
+  - /opt/hyhal:/opt/hyhal
+  - /etc/localtime:/etc/localtime:ro
+  - /data:/data
+  - /home:/home
+  - /tmp:/tmp
 
 # Container options for this backends
 container_options: >-

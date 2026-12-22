@@ -28,7 +28,15 @@ use_container: true
 container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-ascend-cann9.0.0:2.1.2-0.1.dev1_g2e568482e
 
 # Container volumes to mount for this backends
-container_volumes: []
+container_volumes:
+  - /usr/local/Ascend/driver:/usr/local/Ascend/driver
+  - /usr/local/Ascend/add-ons/:/usr/local/Ascend/add-ons/
+  - /usr/local/sbin/:/usr/local/sbin/
+  - /etc/ascend_install.info:/etc/ascend_install.info
+  - /etc/localtime:/etc/localtime:ro
+  - /data:/data
+  - /home:/home
+  - /tmp:/tmp
 
 # Container options for this backends
 container_options: >-

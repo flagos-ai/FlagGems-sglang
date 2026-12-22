@@ -28,7 +28,13 @@ use_container: true
 container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-iluvatar-corex4.5.0:2.2.0-0.1.dev1_g201484665
 
 # Container volumes to mount for this backends
-container_volumes: []
+container_volumes:
+  - /data:/data
+  - /lib/modules:/lib/modules
+  - /dev:/dev
+  - /etc/localtime:/etc/localtime:ro
+  - /home:/home
+  - /tmp:/tmp
 
 # Container options for this backends
 container_options: >-

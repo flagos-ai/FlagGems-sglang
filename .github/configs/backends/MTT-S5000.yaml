@@ -28,7 +28,11 @@ use_container: true
 container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-mthreads-musa5.2.0:2.2.0-0.1.dev1_g607b9672c
 
 # Container volumes to mount for this backends
-container_volumes: []
+container_volumes:
+  - /etc/localtime:/etc/localtime:ro
+  - /data:/data
+  - /home:/home
+  - /tmp:/tmp
 
 # Container options for this backends
 container_options: >-
