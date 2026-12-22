@@ -1,0 +1,136 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Daily build backend configuration.
+#
+# Self-contained list of backends used by .github/workflows/daily.yaml,
+# kept separate from .github/configs/backends/ (ops-test) so the two
+# workflows can evolve independently. Generated from the per-backend
+# configs with container_volumes emptied: the k8s-novolume runners used
+# by the daily build cannot mount host paths (/data missing on the node,
+# /etc/localtime conflicting with an existing file).
+backends:
+- name: A100
+  vendor: Nvidia
+  runner_labels: a100-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.11-generic-c13.0:2.2.0-0.2.0
+  container_options: --uts=host --ipc=host --user 0 --security-opt=seccomp=unconfined
+    --privileged --ulimit=stack=67108864 --ulimit=memlock=-1 --shm-size=32G --gpus
+    all
+  test_gpus: 0,1,2,3,4,5,6,7
+  test_env:
+    PIP_CACHE_DIR: /root/.cache/pip
+  gpu_check_script: tools/gpu_check_nvidia.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []
+- name: 910B
+  vendor: Ascend
+  runner_labels: 910b-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-ascend-cann9.0.0:2.1.2-0.1.dev1_g2e568482e
+  container_options: --pid=host --ipc=host --privileged --device=/dev/davinci0 --device=/dev/davinci1
+    --device=/dev/davinci2 --device=/dev/davinci3 --device=/dev/davinci4 --device=/dev/davinci5
+    --device=/dev/davinci6 --device=/dev/davinci7 --device=/dev/davinci_manager --device=/dev/devmm_svm
+    --device=/dev/hisi_hdc --workdir=/root
+  test_gpus: 0,1,2,3,4,5,6,7
+  test_env:
+    PIP_CACHE_DIR: /root/.cache/pip
+  gpu_check_script: tools/gpu_check_ascend.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []
+- name: C550
+  vendor: Metax
+  runner_labels: c550-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-metax-maca3.8.1.3:2.1.2-0.1.dev1_g0900c244b
+  container_options: --uts=host --ipc=host --privileged --group-add video --shm-size=100g
+    --ulimit=memlock=-1 --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+    --device=/dev/dri --device=/dev/mxcd --workdir=/root
+  test_gpus: 0,1,2,3,4,5,6,7
+  test_env:
+    PIP_CACHE_DIR: /root/.cache/pip
+    MACA_DIRECT_DISPATCH: 1
+    FLAGTREE_BACKEND: metax
+  gpu_check_script: tools/gpu_check_metax.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []
+- name: BW1000
+  vendor: Hygon
+  runner_labels: bw1000-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-hygon-dtk26.04:2.1.2-0.1.dev1_g440208beb
+  container_options: --ipc=host --privileged --group-add video --cap-add=SYS_PTRACE
+    --security-opt seccomp=unconfined --device=/dev/kfd --device=/dev/mkfd --device=/dev/dri
+  test_gpus: 0,1,2,3,4,5,6,7
+  test_env:
+    GEMS_VENDOR: hygon
+    PIP_CACHE_DIR: /root/.cache/pip
+  gpu_check_script: tools/gpu_check_hygon.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []
+- name: MTT-S5000
+  vendor: MThreads
+  runner_labels: s5000-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-mthreads-musa5.2.0:2.2.0-0.1.dev1_g607b9672c
+  container_options: --pid=host --privileged --cap-add=SYS_PTRACE --shm-size=16g --security-opt
+    seccomp=unconfined --env MTHREADS_VISIBLE_DEVICES=all --env MTHREADS_DRIVER_CAPABILITIES=all
+    --workdir=/root
+  test_gpus: 0,1,2,3,4,5,6,7
+  test_env:
+    PIP_CACHE_DIR: /root/.cache/pip
+    FLAGTREE_BACKEND: mthreads
+  gpu_check_script: tools/gpu_check_mthreads.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []
+- name: BI-V150
+  vendor: Iluvatar
+  runner_labels: v150-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-iluvatar-corex4.5.0:2.2.0-0.1.dev1_g201484665
+  container_options: --ipc=host --privileged --shm-size=256g --security-opt seccomp=unconfined
+    --device /dev/itrctl --device /dev/iluvatar0 --device /dev/iluvatar1 --device
+    /dev/iluvatar2 --device /dev/iluvatar3 --device /dev/iluvatar4 --device /dev/iluvatar5
+    --device /dev/iluvatar6 --device /dev/iluvatar7 --device /dev/iluvatar8 --device
+    /dev/iluvatar9 --device /dev/iluvatar10 --device /dev/iluvatar11 --device /dev/iluvatar12
+    --device /dev/iluvatar13 --device /dev/iluvatar14 --device /dev/iluvatar15 --workdir=/root
+  test_gpus: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+  test_env:
+    PIP_CACHE_DIR: /root/.cache/pip
+  gpu_check_script: tools/gpu_check_iluvatar.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []
+- name: P800
+  vendor: KunLunXin
+  runner_labels: p800-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-kunlunxin-xre5.37.1:2.1.2-0.1.dev1_g7fb22a0c2
+  container_options: --privileged --ulimit=stack=67108864 --ulimit=memlock=-1 --ulimit=nofile=120000
+    --shm-size=256g --group-add video --cap-add=SYS_PTRACE --cap-add=SYS_ADMIN --security-opt
+    seccomp=unconfined --device=/dev/xpu0:/dev/xpu0 --device=/dev/xpu1:/dev/xpu1 --device=/dev/xpu2:/dev/xpu2
+    --device=/dev/xpu3:/dev/xpu3 --device=/dev/xpu4:/dev/xpu4 --device=/dev/xpu5:/dev/xpu5
+    --device=/dev/xpu6:/dev/xpu6 --device=/dev/xpu7:/dev/xpu7 --device=/dev/xpuctrl:/dev/xpuctrl
+    --device=/dev/fuse --workdir=/root
+  test_gpus: 0,1,2,3,4,5,6,7
+  test_env:
+    XPU_EVENT_KL3_ENABLE: 1
+    PIP_CACHE_DIR: /root/.cache/pip
+  gpu_check_script: tools/gpu_check_kunlunxin.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []
+- name: S60
+  vendor: Enflame
+  runner_labels: s60-flaggems-weekly
+  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-enflame-tops1.10.6:2.2.0-0.1.dev1_g65dff2733
+  container_options: --privileged --workdir=/root
+  test_gpus: 0,1,2,3,4,5,6,7
+  test_env:
+    PIP_CACHE_DIR: /root/.cache/pip
+  gpu_check_script: tools/gpu_check_enflame.sh
+  output_base_dir: /data/github-outputs
+  container_volumes: []

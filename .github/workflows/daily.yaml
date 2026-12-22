@@ -88,8 +88,12 @@ jobs:
           import yaml
 
           checkout_ref = os.environ.get('BRANCH_INPUT', '').strip() or 'master'
-          with open('.github/configs/backends/config.yaml') as f:
-              main = yaml.safe_load(f)
+
+          # Daily builds read from daily-backends.yaml, which is a self-contained
+          # list independent of .github/configs/backends/ (ops-test). It has
+          # container_volumes emptied for k8s-novolume runners.
+          with open('.github/configs/daily-backends.yaml') as f:
+              daily = yaml.safe_load(f)
 
           # Parse optional vendor filter (case-insensitive). Empty -> all.
           vendors_filter = {
@@ -99,16 +103,11 @@ jobs:
           }
 
           container_include = []
-          for name, cfg in main['backends'].items():
-              if not cfg.get('enabled'):
-                  continue
-              with open(f'.github/configs/backends/{name}.yaml') as f:
-                  backend = yaml.safe_load(f)
+          for backend in daily['backends']:
               if vendors_filter and backend.get('vendor', '').lower() not in vendors_filter:
                   continue
               backend['test_env'] = json.dumps(backend.get('test_env') or {})
-              if backend.get('use_container', True):
-                  container_include.append(backend)
+              container_include.append(backend)
 
           # ops: empty input -> "all" operator stages; otherwise the given ops.
           ops = os.environ.get('OPS_INPUT', '').strip() or 'all'
