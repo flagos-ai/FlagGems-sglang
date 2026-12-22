@@ -124,13 +124,36 @@ def _case_fn(shape, cur_dtype, version):
     )
 
 
+def _call_prefix_impl(
+    impl, pool, buf, page_indices, seq_len, k_out, scale_out
+):
+    # GCU caps grid.x at 65535; split long prefixes on page boundaries.
+    if flaggems_sglang.vendor_name == "enflame" and seq_len > 65535:
+        slots_per_page = pool.slots_per_page
+        chunk = (65535 // slots_per_page) * slots_per_page
+        for start in range(0, seq_len, chunk):
+            end = min(start + chunk, seq_len)
+            impl(
+                pool,
+                buf,
+                page_indices[start // slots_per_page :],
+                end - start,
+                k_out[start:end],
+                scale_out[start:end],
+            )
+        return None
+    return call_golden(
+        impl, pool, buf, page_indices, seq_len, k_out, scale_out
+    )
+
+
 @pytest.mark.gather_index_k_scale_prefix_into
 @pytest.mark.parametrize("version", ("golden", "v0", "v1", "v2"))
 def test_perf_gather_index_k_scale_prefix_into(version, monkeypatch):
     monkeypatch.setenv(
         "GET_FLAGGEMS_VERSION", "v0" if version == "golden" else version
     )
-    golden = partial(call_golden, golden_impl)
+    golden = partial(_call_prefix_impl, golden_impl)
     bench = GatherBenchmark(
         op_name=OP_NAME,
         torch_op=golden,

@@ -39,14 +39,14 @@ def _position(
         acc = tl.full((R,), 0, tl.int32)
         for base in range(0, first, R):
             index = base + lane
-            acc += tl.load(S + index * SS, index < first, other=0)
+            acc += tl.load(S + index * SS, index < first, other=0).to(tl.int32)
         start = tl.sum(acc, 0)
     if C == 1:
-        length = tl.load(S + first * SS)
+        length = tl.load(S + first * SS).to(tl.int32)
         if HAS:
-            prefix = tl.load(P + first * PS)
+            prefix = tl.load(P + first * PS).to(tl.int64)
         else:
-            prefix = tl.full((), 0, tl.int32)
+            prefix = tl.full((), 0, tl.int64)
         tl.store(A + first, start)
         for base in range(0, length, B):
             index = base + tl.arange(0, B)
@@ -57,11 +57,11 @@ def _position(
         gl = tl.arange(0, CP)
         rows = first + gl
         valid = (gl < C) & (rows < N)
-        lens = tl.load(S + rows * SS, valid, other=0)
+        lens = tl.load(S + rows * SS, valid, other=0).to(tl.int32)
         if HAS:
-            prefs = tl.load(P + rows * PS, valid, other=0)
+            prefs = tl.load(P + rows * PS, valid, other=0).to(tl.int64)
         else:
-            prefs = tl.zeros((CP,), tl.int32)
+            prefs = tl.zeros((CP,), tl.int64)
         excl = tl.cumsum(lens, 0) - lens + start
         tl.store(A + rows, excl, valid)
         maxlen = tl.max(lens, 0)

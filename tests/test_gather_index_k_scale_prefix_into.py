@@ -33,6 +33,29 @@ from flaggems_sglang.reference import get_reference
 OP_NAME = "gather_index_k_scale_prefix_into"
 
 
+def _call_prefix_impl(
+    impl, pool, buf, page_indices, seq_len, k_out, scale_out
+):
+    # GCU caps grid.x at 65535; split long prefixes on page boundaries.
+    if flaggems_sglang.vendor_name == "enflame" and seq_len > 65535:
+        slots_per_page = pool.slots_per_page
+        chunk = (65535 // slots_per_page) * slots_per_page
+        for start in range(0, seq_len, chunk):
+            end = min(start + chunk, seq_len)
+            impl(
+                pool,
+                buf,
+                page_indices[start // slots_per_page :],
+                end - start,
+                k_out[start:end],
+                scale_out[start:end],
+            )
+        return None
+    return call_golden(
+        impl, pool, buf, page_indices, seq_len, k_out, scale_out
+    )
+
+
 @pytest.mark.gather_index_k_scale_prefix_into
 @pytest.mark.parametrize("shape", SHAPES, ids=[case[0] for case in SHAPES])
 @pytest.mark.parametrize("version", ("golden", "v0", "v1", "v2"))
@@ -41,7 +64,7 @@ def test_accuracy_gather_index_k_scale_prefix_into(
 ):
     args, expected = make_inputs(shape, flaggems_sglang.device)
     if version == "golden":
-        op = partial(call_golden, golden_impl)
+        op = partial(_call_prefix_impl, golden_impl)
     else:
         monkeypatch.setenv("GET_FLAGGEMS_VERSION", version)
         op = flaggems_sglang.get_op(OP_NAME)
