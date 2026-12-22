@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Correctness test for mrope_fused using a pure-torch reference.
+"""Correctness test for triton_mrope_fused using a pure-torch reference.
 
 The reference implementation is self-contained (no SGLang dependency) and
 follows the spec from kernel-comp-baseline/problems/rope/mrope_fused.
@@ -32,7 +32,7 @@ from . import conftest as cfg
 def mrope_fused_ref(*args, **kwargs):
     # Resolved per call: get_reference() touches the runtime device, which
     # must not happen at import/collection time.
-    return get_reference("mrope_fused")(*args, **kwargs)
+    return get_reference("triton_mrope_fused")(*args, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -61,8 +61,8 @@ CASE_IDS = [f"T{c[0]}_qh{c[1]}_kh{c[2]}_hd{c[3]}_rd{c[4]}" for c in ALL_CASES]
 
 
 @pytest.mark.parametrize("case", ALL_CASES, ids=CASE_IDS)
-@pytest.mark.mrope_fused
-def test_mrope_fused(case):
+@pytest.mark.triton_mrope_fused
+def test_triton_mrope_fused(case):
     num_tokens, n_qh, n_kh, head_size, rotary_dim, mrope_section, max_pos = (
         case
     )
@@ -108,7 +108,7 @@ def test_mrope_fused(case):
     )
 
     # Operator under test
-    candidate = get_candidate("mrope_fused", reference=mrope_fused_ref)
+    candidate = get_candidate("triton_mrope_fused", reference=mrope_fused_ref)
     q_out, k_out = candidate(
         q,
         k,

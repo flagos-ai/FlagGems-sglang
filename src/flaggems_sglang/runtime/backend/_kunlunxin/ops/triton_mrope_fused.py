@@ -148,7 +148,7 @@ def _apply_mrope(
     return output
 
 
-def mrope_fused(
+def triton_mrope_fused(
     q,
     k,
     cos_sin_cache,
@@ -176,4 +176,4 @@ def mrope_fused(
     return q_out, k_out
 
 
-__all__ = ["mrope_fused"]
+__all__ = ["triton_mrope_fused"]

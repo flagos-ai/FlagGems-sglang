@@ -17,7 +17,7 @@ OPERATORS = sorted(p.stem[5:] for p in (ROOT / "tests").glob("test_*.py"))
 DICT_OPERATORS = [
     op
     for op in OPERATORS
-    if op not in {"mrope_fused", "softcap_inplace_logits"}
+    if op not in {"triton_mrope_fused", "softcap_inplace_logits"}
 ]
 
 
@@ -162,7 +162,7 @@ def test_inplace_test_retains_its_one_explicit_input_copy(
 def test_mrope_keeps_positional_inputs_and_both_output_checks(
     enabled, monkeypatch
 ):
-    module = importlib.import_module("tests.test_mrope_fused")
+    module = importlib.import_module("tests.test_triton_mrope_fused")
     monkeypatch.setattr(module.cfg, "device", "cpu")
     original_reference = module.mrope_fused_ref
     calls, received = [], []
@@ -178,9 +178,9 @@ def test_mrope_keeps_positional_inputs_and_both_output_checks(
         return original_reference(*inputs)
 
     monkeypatch.setattr(module, "mrope_fused_ref", reference)
-    monkeypatch.setattr(flaggems_sglang, "mrope_fused", candidate)
+    monkeypatch.setattr(flaggems_sglang, "triton_mrope_fused", candidate)
     with reference_test_mode(enabled) as state:
-        module.test_mrope_fused(module.CORRECTNESS_CASES[0])
+        module.test_triton_mrope_fused(module.CORRECTNESS_CASES[0])
     assert calls == ["reference", "reference" if enabled else "candidate"]
     assert all(a is b for a, b in zip(received[0], received[1]))
     assert state.candidate_calls == int(enabled)
@@ -189,6 +189,6 @@ def test_mrope_keeps_positional_inputs_and_both_output_checks(
         q, k = original_reference(*inputs)
         return q, k + 100
 
-    monkeypatch.setattr(flaggems_sglang, "mrope_fused", incorrect)
+    monkeypatch.setattr(flaggems_sglang, "triton_mrope_fused", incorrect)
     with pytest.raises(AssertionError):
-        module.test_mrope_fused(module.CORRECTNESS_CASES[0])
+        module.test_triton_mrope_fused(module.CORRECTNESS_CASES[0])

@@ -2,7 +2,7 @@
 
 ## 任务描述
 
-Ernie4.5 多模态融合 RoPE 算子：h/w 交替通道布局的就地旋转位置编码。与 `mrope_fused` 的连续 t/h/w 块不同，本算子在 `section_h + section_w` 范围内按通道奇偶交替使用 h 或 w 位置，其余通道使用 t 位置。本题仅覆盖 `is_neox_style=True`（neox 风格 rotate-half）。
+Ernie4.5 多模态融合 RoPE 算子：h/w 交替通道布局的就地旋转位置编码。与 `triton_mrope_fused` 的连续 t/h/w 块不同，本算子在 `section_h + section_w` 范围内按通道奇偶交替使用 h 或 w 位置，其余通道使用 t 位置。本题仅覆盖 `is_neox_style=True`（neox 风格 rotate-half）。
 
 ## 接口签名
 

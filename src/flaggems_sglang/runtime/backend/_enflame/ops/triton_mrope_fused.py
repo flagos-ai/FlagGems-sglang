@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Triton implementation of rope/mrope_fused (GCU-adapted).
+"""Triton implementation of rope/triton_mrope_fused (GCU-adapted).
 
 Semantics (mirrors the reference): for each pair index ``i < rotary_dim // 2``
 the rotation angle row of ``cos_sin_cache`` is selected by ``mrope_section``
@@ -253,7 +253,7 @@ def _flat_launch_config(num_tokens):
     return tpp, 2
 
 
-def mrope_fused(
+def triton_mrope_fused(
     q,
     k,
     cos_sin_cache,
@@ -370,4 +370,4 @@ def mrope_fused(
     return q_out, k_out
 
 
-__all__ = ["mrope_fused"]
+__all__ = ["triton_mrope_fused"]
