@@ -2486,6 +2486,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: seqlens_expand_triton
+    description: |
+      Expands per-request query and KV lengths into per-query-token KV lengths.
+      Clamps negative values to zero.
+    for:
+      - seqlens_expand_triton
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: set_mla_kv_buffer
     description: |
       Scatter-write into the paged MLA KV cache.
