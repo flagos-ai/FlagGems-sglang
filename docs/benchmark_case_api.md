@@ -70,7 +70,7 @@ These IDs are not content hashes. Preserve the source revision, invocation,
 and actual outer parameter values with a catalog before using it as an
 acceptance artifact; changing source or case order can change its meaning.
 Exact replay selects the workload configuration. It does not reseed global
-RNGs or save input values. `mrope_fused` retains its original global Torch
+RNGs or save input values. `triton_mrope_fused` retains its original global Torch
 RNG, and shuffled LoRA permutations also retain their original global RNG.
 
 Listing rejects empty providers and duplicate IDs within a provider or across

@@ -1,18 +1,45 @@
-# Copyright 2026 FlagOS Contributors
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# triton_mrope_fused (rope/triton_mrope_fused)
 
-"""Pure-torch reference implementation of mrope_fused.
+## 任务描述
+
+Fused multimodal-RoPE: applies rotary embeddings to Q and K in place, using
+a per-token 3-way (temporal/height/width) position to select which section
+of a shared cos/sin cache rotates each half of the rotary dimension.
+
+## 接口签名
+
+```python
+def reference(q, k, cos_sin_cache, positions, mrope_section, head_size, rotary_dim):
+```
+
+> 选手实现的函数签名需与上述 `reference(...)` 完全一致。
+
+## 计算定义
+
+- `cos_sin_cache[p, :rd//2]` is cos, `cos_sin_cache[p, rd//2:rd]` is sin, for
+  position id `p`.
+- Per token `i`, build one `(rd//2,)` cos/sin pair by slicing
+  `cos_sin_cache[positions[0, i]]` for indices `< mrope_section[0]`,
+  `cos_sin_cache[positions[1, i]]` for `mrope_section[0] <= idx < mrope_section[0]+mrope_section[1]`,
+  and `cos_sin_cache[positions[2, i]]` for the rest (up to `rd//2`).
+- For each head (independently for Q and K), split the head's first
+  `rotary_dim` channels into halves `x1, x2`; rotate as
+  `out1 = x1*cos - x2*sin`, `out2 = x2*cos + x1*sin`; channels beyond
+  `rotary_dim` (partial rotary) pass through unchanged.
+- Scope: non-interleaved, neox-style (rotate-half), no axis map only.
+
+## 正确性判别标准
+
+Per-dtype tolerance:
+- float32: `atol=1e-4, rtol=1e-4`
+- bfloat16: `atol=1.5e-2, rtol=1.5e-2`
+- float16: `atol=1e-2, rtol=1e-2`
+
+
+## 参考实现
+
+```python
+"""Pure-torch reference implementation of triton_mrope_fused.
 
 Used as correctness ground truth and benchmark baseline.
 Source: kernel-comp-baseline/problems/rope/mrope_fused/reference_torch.py
@@ -41,10 +68,8 @@ def _apply_rope(x, n_h, head_size, rotary_dim, cos, sin):
     return out.view(num_tokens, n_h * head_size)
 
 
-def reference(
-    q, k, cos_sin_cache, positions, mrope_section, head_size, rotary_dim
-):
-    """Pure-torch mrope_fused: non-interleaved, neox-style, no axis map.
+def reference(q, k, cos_sin_cache, positions, mrope_section, head_size, rotary_dim):
+    """Pure-torch triton_mrope_fused: non-interleaved, neox-style, no axis map.
 
     Args:
         q: Tensor[T, n_qh * head_size]
@@ -91,3 +116,4 @@ def reference(
     q_out = _apply_rope(q, n_qh, head_size, rotary_dim, cos, sin)
     k_out = _apply_rope(k, n_kh, head_size, rotary_dim, cos, sin)
     return q_out, k_out
+```

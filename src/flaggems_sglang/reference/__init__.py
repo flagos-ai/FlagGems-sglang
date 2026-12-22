@@ -22,7 +22,7 @@ Mechanism (mirrors runtime/backend dispatch for ops):
 
 Usage in tests:
     from flaggems_sglang.reference import get_reference
-    reference = get_reference("mrope_fused")
+    reference = get_reference("triton_mrope_fused")
     expected = reference(q, k, ...)
 """
 
@@ -45,7 +45,7 @@ def get_reference(op_name: str):
     Looks up vendor-specific reference first, falls back to default.
 
     Args:
-        op_name: operator name (e.g. "mrope_fused", "silu_and_mul")
+        op_name: operator name (e.g. "triton_mrope_fused", "silu_and_mul")
 
     Returns:
         The ``reference(...)`` callable for correctness checking.

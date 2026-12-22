@@ -12,18 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Benchmark for rope/mrope_fused."""
+"""Benchmark for rope/triton_mrope_fused."""
 
 import pytest
 
 import flaggems_sglang
-from baseline import mrope_fused as workload
+from baseline import triton_mrope_fused as workload
 from flaggems_sglang.reference import get_reference
 
 from .cases import BenchmarkCasePlan
 from .op_benchmark import OpBenchmark
 
-# Shapes match kernel-comp-baseline/problems/rope/mrope_fused.
+# Shapes match kernel-comp-baseline/problems/rope/triton_mrope_fused.
 
 
 def _build_inputs(plan, cur_dtype, device):
@@ -64,11 +64,11 @@ def _case_fn(shape, cur_dtype):
     )
 
 
-@pytest.mark.mrope_fused
+@pytest.mark.triton_mrope_fused
 def test_perf_mrope_fused():
     bench = OpBenchmark(
-        op_name="mrope_fused",
-        torch_op=get_reference("mrope_fused"),
+        op_name="triton_mrope_fused",
+        torch_op=get_reference("triton_mrope_fused"),
         case_fn=_case_fn,
         build_inputs_fn=_build_inputs,
         dtypes=workload.DTYPES,

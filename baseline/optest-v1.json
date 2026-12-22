@@ -860,7 +860,7 @@
       "t512_tk8_E256_blk128", "t4096_tk8_E256_blk128", "t16384_tk8_E256_blk128"
     ]
   },
-  "mrope_fused": {
+  "triton_mrope_fused": {
     "dtype": "torch.bfloat16",
     "timing_protocol": "no-graph-device-event-reset-outside-5warmup-25sample-median",
     "shapes": [

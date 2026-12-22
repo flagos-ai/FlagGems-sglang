@@ -135,7 +135,7 @@ def _mrope_qk_kernel(
         tl.store(k_out_ptr + k_tail_offsets, k_tail, mask=k_tail_mask)
 
 
-def mrope_fused(
+def triton_mrope_fused(
     q,
     k,
     cos_sin_cache,
@@ -178,4 +178,4 @@ def mrope_fused(
     return q_out, k_out
 
 
-__all__ = ["mrope_fused"]
+__all__ = ["triton_mrope_fused"]

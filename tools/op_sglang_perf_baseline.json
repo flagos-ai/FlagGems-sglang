@@ -96,7 +96,7 @@
         "moe_fused_gate",
         "moe_fused_mul_sum",
         "moe_sum_reduce",
-        "mrope_fused",
+        "triton_mrope_fused",
         "per_group_transpose",
         "per_token_group_quant_int8",
         "per_token_quant_int8",
@@ -19368,8 +19368,8 @@
       }
     }
   },
-  "mrope_fused": {
-    "native_api": "ops.mrope_fused",
+  "triton_mrope_fused": {
+    "native_api": "ops.triton_mrope_fused",
     "shapes": {
       "nt1_qh8_kh2_hs128_rd128": {
         "torch.bfloat16": {

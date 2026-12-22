@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Native SGLang collection workload for mrope_fused."""
+"""Native SGLang collection workload for triton_mrope_fused."""
 
 import torch
 
-OP_NAME = "mrope_fused"
+OP_NAME = "triton_mrope_fused"
 DTYPES = [torch.bfloat16]
 IS_INPLACE = True
 
