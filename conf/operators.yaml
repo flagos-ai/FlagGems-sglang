@@ -531,6 +531,19 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: copy_q_and_pad_indices
+    description: |
+      Make query tensors contiguous and right-pad each index row with -1.
+    for:
+      - copy_q_and_pad_indices
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: create_chunked_prefix_cache_kv_indices
     description: |
       Chunked-prefill variant of create_flashinfer_kv_indices.
