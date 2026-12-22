@@ -12,7 +12,7 @@
 # express or implied. See the License for the specific language governing
 # permissions and limitations under the License.
 
-"""mrope_fused — multimodal rotary position embedding for Q and K.
+"""triton_mrope_fused — multimodal rotary position embedding for Q and K.
 
 Rotates the first ``rotary_dim`` channels of every head of q and k with the
 neox-style (non-interleaved) M-RoPE scheme: each half-rotary pair selects its
@@ -173,7 +173,7 @@ def _mrope_fused_kernel(
         tl.store(k_out_ptr + tail_off, tail_k, mask=mask_t[:, None, None])
 
 
-def mrope_fused(
+def triton_mrope_fused(
     q,
     k,
     cos_sin_cache,
@@ -222,4 +222,4 @@ def mrope_fused(
     return q_out, k_out
 
 
-__all__ = ["mrope_fused"]
+__all__ = ["triton_mrope_fused"]

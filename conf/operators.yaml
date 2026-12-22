@@ -1911,12 +1911,12 @@ ops:
       - Reduction
     stages:
       - stable: '1.0'
-  - id: mrope_fused
+  - id: triton_mrope_fused
     description: |
       Multi-dimensional Rotary Positional Embedding (mRoPE) for query and key tensors.
       Applies position-dependent rotation across temporal, height, and width dimensions.
     for:
-      - mrope_fused
+      - triton_mrope_fused
     labels:
       - fused
       - sglang
