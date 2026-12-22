@@ -51,13 +51,15 @@ def _prepare_decode_metadata_kernel(
     HAS_REAL_TABLE: tl.constexpr,
     LENS_BLOCK: tl.constexpr,
     BLOCK: tl.constexpr,
+    REAL_BLOCK: tl.constexpr,
+    GRID: tl.constexpr,
+    INLINE_REAL: tl.constexpr,
 ):
-    row_index = tl.program_id(0)
-    block_index = tl.program_id(1)
+    pid = tl.program_id(0)
 
     # This block owns all small metadata.  It reads only the input sequence
     # lengths, so it has no dependency on any other block in this launch.
-    if (row_index == 0) & (block_index == 0):
+    if pid == 0:
         request_offsets = tl.arange(0, LENS_BLOCK)
         sequence_lengths = tl.load(
             SeqLens + request_offsets, request_offsets < num_reqs, other=0
@@ -95,34 +97,82 @@ def _prepare_decode_metadata_kernel(
             request_offsets < num_reqs,
         )
 
-    request_index = tl.load(ReqIndices + row_index).to(tl.int64)
-    seq_len = tl.load(SeqLens + row_index)
-    column_offsets = block_index * BLOCK + tl.arange(0, BLOCK)
-    page_mask = column_offsets < page_cols
-    token_slots = tl.load(
-        ReqToToken + request_index * req_stride + column_offsets,
-        page_mask & (column_offsets < seq_len),
-        other=0,
-    )
-    tl.store(
-        PageTable + row_index * page_stride + column_offsets,
-        token_slots,
-        page_mask,
-    )
+    if pid > 0:
+        worker_pid = pid - 1
+        worker_count = GRID - 1
+        page_tiles_per_row = (page_cols + BLOCK - 1) // BLOCK
+        total_page_tiles = num_reqs * page_tiles_per_row
+        tiles_per_prog = (total_page_tiles + worker_count - 1) // worker_count
+        tile = worker_pid * tiles_per_prog
+        tile_end = tl.minimum(tile + tiles_per_prog, total_page_tiles)
+        row = tl.minimum(tile // page_tiles_per_row, num_reqs - 1)
+        col_tile = tile - row * page_tiles_per_row
+        request_index = tl.load(ReqIndices + row).to(tl.int64)
+        seq_len = tl.load(SeqLens + row)
+        while tile < tile_end:
+            cols = col_tile * BLOCK + tl.arange(0, BLOCK)
+            mask = cols < page_cols
+            src_row = ReqToToken + request_index * req_stride
+            dst_row = PageTable + row.to(tl.int64) * page_stride
+            token_slots = tl.load(
+                src_row + cols, mask & (cols < seq_len), other=0
+            )
+            tl.store(dst_row + cols, token_slots, mask)
+            if INLINE_REAL:
+                real_cols_vec = col_tile * REAL_BLOCK + tl.arange(
+                    0, REAL_BLOCK
+                )
+                real_mask = real_cols_vec < real_cols
+                source_cols = real_cols_vec * PAGE_SIZE
+                sampled = tl.load(
+                    src_row + source_cols,
+                    real_mask
+                    & (source_cols < page_cols)
+                    & (source_cols < seq_len),
+                    other=0,
+                )
+                real_dst_row = RealPageTable + row.to(tl.int64) * real_stride
+                tl.store(
+                    real_dst_row + real_cols_vec,
+                    sampled // PAGE_SIZE,
+                    real_mask,
+                )
+            tile += 1
+            col_tile += 1
+            if col_tile == page_tiles_per_row:
+                col_tile = 0
+                row += 1
+                if tile < tile_end:
+                    request_index = tl.load(ReqIndices + row).to(tl.int64)
+                    seq_len = tl.load(SeqLens + row)
 
-    if HAS_REAL_TABLE:
-        source_cols = column_offsets * PAGE_SIZE
-        real_mask = column_offsets < real_cols
-        sampled_token_slots = tl.load(
-            ReqToToken + request_index * req_stride + source_cols,
-            real_mask & (source_cols < page_cols) & (source_cols < seq_len),
-            other=0,
-        )
-        tl.store(
-            RealPageTable + row_index * real_stride + column_offsets,
-            sampled_token_slots // PAGE_SIZE,
-            real_mask,
-        )
+        if HAS_REAL_TABLE and not INLINE_REAL:
+            real_tiles_per_row = (real_cols + REAL_BLOCK - 1) // REAL_BLOCK
+            total_real_tiles = num_reqs * real_tiles_per_row
+            real_per_prog = (
+                total_real_tiles + worker_count - 1
+            ) // worker_count
+            rtile = worker_pid * real_per_prog
+            rtile_end = tl.minimum(rtile + real_per_prog, total_real_tiles)
+            while rtile < rtile_end:
+                rrow = rtile // real_tiles_per_row
+                rcol_tile = rtile - rrow * real_tiles_per_row
+                request_index = tl.load(ReqIndices + rrow).to(tl.int64)
+                seq_len = tl.load(SeqLens + rrow)
+                cols = rcol_tile * REAL_BLOCK + tl.arange(0, REAL_BLOCK)
+                real_mask = cols < real_cols
+                source_cols = cols * PAGE_SIZE
+                src_row = ReqToToken + request_index * req_stride
+                sampled = tl.load(
+                    src_row + source_cols,
+                    real_mask
+                    & (source_cols < page_cols)
+                    & (source_cols < seq_len),
+                    other=0,
+                )
+                dst_row = RealPageTable + rrow.to(tl.int64) * real_stride
+                tl.store(dst_row + cols, sampled // PAGE_SIZE, real_mask)
+                rtile += 1
 
 
 def prepare_decode_metadata(
@@ -220,10 +270,28 @@ def prepare_decode_metadata(
         raise ValueError("real_page_table is too narrow")
     real = page_table if real_page_table is None else real_page_table
     real_cols = real.shape[1] if real_page_table is not None else 0
-    block_size = 1024
-    _prepare_decode_metadata_kernel[
-        (batch_size, triton.cdiv(max(width, real_cols), block_size))
-    ](
+    block_size = min(max(triton.next_power_of_2(width), 1024), 32768)
+    page_tiles_per_row = triton.cdiv(width, block_size)
+    inline_real = (
+        real_page_table is not None
+        and (page_size & (page_size - 1)) == 0
+        and block_size % page_size == 0
+        and real_cols <= page_tiles_per_row * (block_size // page_size)
+    )
+    real_block_size = (
+        block_size // page_size
+        if inline_real
+        else min(max(triton.next_power_of_2(real_cols), 256), 2048)
+    )
+    grid_size = 48
+    page_tiles = batch_size * page_tiles_per_row
+    real_tiles = (
+        batch_size * triton.cdiv(real_cols, real_block_size)
+        if real_page_table is not None and not inline_real
+        else 0
+    )
+    launch_grid = min(grid_size, max(page_tiles, real_tiles, 1) + 1)
+    _prepare_decode_metadata_kernel[(launch_grid,)](
         req_to_token,
         req_indices,
         seq_lens,
@@ -246,7 +314,10 @@ def prepare_decode_metadata(
         HAS_REAL_TABLE=real_page_table is not None,
         LENS_BLOCK=triton.next_power_of_2(batch_size),
         BLOCK=block_size,
-        num_warps=8,
+        REAL_BLOCK=real_block_size,
+        GRID=launch_grid,
+        INLINE_REAL=inline_real,
+        num_warps=2 if batch_size * width >= 32 * 1024 * 1024 else 1,
     )
 
 

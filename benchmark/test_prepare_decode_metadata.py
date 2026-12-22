@@ -148,6 +148,11 @@ def _case_fn(shape, cur_dtype, version):
 @pytest.mark.prepare_decode_metadata
 @pytest.mark.parametrize("version", ("v0", "v1", "v2"))
 def test_perf_prepare_decode_metadata(version, monkeypatch):
+    if flaggems_sglang.vendor_name == "enflame":
+        pytest.skip(
+            "shared Triton baseline rejects GCU metadata tensors, "
+            "so the baseline leg cannot be timed on this backend"
+        )
     monkeypatch.setenv("GET_FLAGGEMS_VERSION", version)
     bench = OpBenchmark(
         op_name="prepare_decode_metadata",
