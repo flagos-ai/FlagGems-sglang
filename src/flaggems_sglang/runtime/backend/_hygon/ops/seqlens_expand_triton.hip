@@ -23,7 +23,7 @@ __device__ __forceinline__ Offset scan16(Offset x) {
 extern "C" __device__ void expand_tile(
     const int* qo, const int* kv, int* out, int row0, int n,
     long long tile_start, long long tile_len, long long capacity) {
-    static_assert(warpSize == 64, "seqlens_expand_v1 requires wave64");
+    static_assert(warpSize == 64, "seqlens_expand_triton_v1 requires wave64");
     __shared__ Offset s_ends[256], s_qwarp[4], s_cwarp[4];
     __shared__ int s_endkv[256];
 

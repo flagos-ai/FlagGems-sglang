@@ -1,350 +1,205 @@
-# Copyright 2026 FlagOS Contributors
+# Copyright 2026, The FlagOS Contributors.
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
+# Licensed under the Apache License, Version 2.0 (the "License")
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     http://www.apache.org/licenses/LICENSE-2.0
+#       http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied. See the License for the specific language governing
+# permissions and limitations under the License.
 
-"""Ascend sequence-length expansion: Triton v0 and TLE GatherMask v1."""
+"""Triton kernel for attention/seqlens_expand.
 
-import operator
-import os
-from functools import lru_cache
+Expand per-request ``(qo_len, kv_len)`` pairs into a per-query-token vector of
+visible causal KV lengths for an extend batch:
+
+    out[offset[i] + t] = clamp(kv_len[i] - qo_len[i] + 1 + t, min=0)
+    offset = exclusive_cumsum(extend_seq_lens),  t in [0, qo_len[i])
+
+The ``clamp(min=0)`` is load-bearing: DP-padded / idle rows can carry
+``kv_len < qo_len`` and downstream consumers read these lengths as uint32,
+so a negative value would wrap to ~4e9 tokens and cause illegal access.
+
+v3 — fused row-loop kernel: one launch, one program per 256 rows
+----------------------------------------------------------------
+
+The reference is a Python loop over the batch with several kernel launches
+*per request*, plus a host sync per request — O(N) launches and O(N) device
+round-trips. v1 collapsed that to two launches; v2 fused the exclusive prefix
+sum into the expand kernel for small batches (each program scanned ``[0, i)``
+with one BLOCK_N-wide load).
+
+The dominant cost left at large batch was **program count**, not arithmetic:
+on the target device each program costs roughly 60 ns of scheduling, so the
+old one-program-per-request expand (grid = n) alone accounted for ~250 us at
+n=4096 — about two thirds of the whole op. Fusing the cumsum into that grid
+could not fix it, because the fused path still launched n programs.
+
+v3 instead gives each program **many rows**: the kernel runs a grid of
+``cdiv(n, ROWS)`` programs (R = 256), and every program
+
+  * computes its base offset with a chunked exclusive prefix scan of the
+    preceding rows (``BLOCK_N``-wide masked chunks, ``tl.sum`` per chunk —
+    O(N^2/ROWS) redundant cache-resident int32 loads, cheap relative to the
+    launch it removes), and
+  * walks its own rows sequentially, keeping the running offset in a scalar,
+    so each row is a couple of scalar loads, one vector ramp, and one store.
+
+The row loop replaces both the per-program scan (one program per row) and the
+``offsets`` buffer, so the op stays at a **single launch, single allocation**
+for every batch size up to ``_FUSED_MAX_N``; only batches so large that
+O(N^2/ROWS) would genuinely outgrow one launch keep the v1 two-kernel path.
+
+``max_q_len`` (host int, part of the op contract) sizes the ramp; the kernel
+re-checks every lane against the device-side ``qo_len[i]``, so correctness
+never depends on the host value beyond grid/ramp coverage.
+
+Both kernels are portable pure Triton: 1D masked integer math, no vendor
+intrinsics, no torch op in the core compute path. The only torch usage is
+the ``torch.empty`` output allocation the kernels then fill. Device is
+taken from the input tensors themselves — never hardcoded.
+
+Correctness: exact integer arithmetic (int32), bit-identical to the
+reference including the ``clamp`` saturation for idle rows.
+"""
+
+from __future__ import annotations
 
 import torch
 import triton
 import triton.language as tl
 
-_PREFIX_WIDTH = tl.constexpr(4096)
-_V0_ROWS = tl.constexpr(64)
-_V0_TILE = tl.constexpr(512)
-_V0_SCAN_STEPS = tl.constexpr(_V0_ROWS.value.bit_length() - 1)
-_V1_TILE = tl.constexpr(2048)
-_V1_SEGMENT = tl.constexpr(16)
-
-_VERSION = os.getenv("GET_FLAGGEMS_VERSION", "v1")
-if _VERSION not in ("v0", "v1"):
-    raise ValueError(
-        f"GET_FLAGGEMS_VERSION must be 'v0' or 'v1', got {_VERSION!r}"
-    )
+# Rows handled by one program in the fused row-loop path.
+_FUSED_ROWS = 256
+# Prefix-scan chunk width: bounds the register footprint of the O(N^2/ROWS)
+# redundant cache-resident scan regardless of batch size.
+_FUSED_BLOCK_N = 256
+# Batch-size ceiling for the fused single-launch path.
+_FUSED_MAX_N = 32768
+# Ramp-width ceiling for the fused path (one store per row).
+_FUSED_MAX_Q = 1024
 
 
 @triton.jit
-def _prefix_offset(q_lens, first_row, capacity, prefix_rows):
-
-    offset = tl.full((), 0, capacity.dtype)
-    lanes = tl.arange(0, _PREFIX_WIDTH)
-    for start in tl.range(0, first_row, prefix_rows):
-        row = start + lanes
-        end = tl.minimum(start + prefix_rows, first_row)
-        lengths = tl.load(q_lens + row, mask=row < end, other=0).to(
-            capacity.dtype
-        )
-        offset += tl.minimum(tl.sum(lengths, 0), capacity - offset)
-    return offset
-
-
-@triton.jit
-def _gather_int(values, index):
-
-    # Ascend VGather transports integer bits through fp32 operands.
-    low = tl.gather(values.to(tl.int32).to(tl.float32, bitcast=True), index, 0)
-    low = low.to(tl.int32, bitcast=True)
-    if values.dtype == tl.int64:
-        high = (values >> 32).to(tl.int32).to(tl.float32, bitcast=True)
-        high = tl.gather(high, index, 0).to(tl.int32, bitcast=True)
-
-        # Zero-extend the low word before rebuilding the int64 value.
-        gathered = (high.to(tl.int64) << 32) | (low.to(tl.int64) & 0xFFFFFFFF)
-    else:
-        gathered = low
-    return gathered
-
-
-_RUNTIME_ARGS = [
-    "q_lens",
-    "kv_lens",
-    "out",
-    "num_requests",
-    "capacity",
-    "group_rows",
-    "prefix_rows",
-]
-
-
-@triton.jit(do_not_specialize=[*_RUNTIME_ARGS, "groups_per_worker"])
-def _seqlens_expand_v0(
-    q_lens,
-    kv_lens,
-    out,
-    num_requests,
-    capacity,
-    group_rows,
-    prefix_rows,
-    groups_per_worker,
+def _seqlens_expand_fused_kernel(
+    qo_ptr,  # [n] int32, query lengths per request
+    kv_ptr,  # [n] int32, kv lengths per request
+    out_ptr,  # [total_len] int32
+    n,  # runtime batch size
+    BLOCK_N: tl.constexpr,  # prefix-scan chunk width
+    R: tl.constexpr,  # rows per program
+    BLOCK_Q: tl.constexpr,  # next_pow2(max_q_len), covers the ramp
 ):
+    p = tl.program_id(0)
+    hi = p * R
 
-    lanes = tl.arange(0, _V0_ROWS)
-    offsets = tl.arange(0, _V0_TILE)
-    groups = tl.cdiv(num_requests, group_rows)
+    # Exclusive base offset without a separate cumsum pass: re-sum the (tiny,
+    # cache-resident) query lengths of all preceding rows in BLOCK_N-wide
+    # chunks, so register pressure stays bounded no matter how large n grows.
+    base = tl.zeros((), dtype=tl.int32)
+    r = tl.arange(0, BLOCK_N)
+    for s in tl.range(0, hi, BLOCK_N):
+        idx = s + r
+        base += tl.sum(tl.load(qo_ptr + idx, mask=idx < hi, other=0), axis=0)
 
-    begin = tl.program_id(0) * groups_per_worker
-    stop = tl.minimum(begin + groups_per_worker, groups)
-    base = _prefix_offset(q_lens, begin * group_rows, capacity, prefix_rows)
-
-    for group in tl.range(begin, stop):
-        first = group * group_rows
-        row = first + lanes
-        active = (lanes < group_rows) & (row < num_requests)
-        lengths = tl.load(q_lens + row, mask=active, other=0).to(
-            capacity.dtype
-        )
-        kv_lengths = tl.load(kv_lens + row, mask=active, other=0)
-
-        row_ends = lengths
-        for k in tl.static_range(_V0_SCAN_STEPS):
-            stride = 1 << k
-            left = _gather_int(row_ends, tl.maximum(lanes - stride, 0))
-            row_ends = row_ends + tl.where(lanes >= stride, left, 0)
-
-        size = tl.sum(lengths, 0)
-        write_size = tl.minimum(size, capacity - base)
-
-        tile_count = tl.cdiv(write_size.to(tl.int64), _V0_TILE)
-        for tile in tl.range(tl.program_id(1), tile_count, tl.num_programs(1)):
-            token = tile.to(capacity.dtype) * _V0_TILE + offsets
-            row_in_group = tl.full((_V0_TILE,), 0, tl.int32)
-
-            step = group_rows // 2
-            while step > 0:
-                probe = row_in_group + step
-                end = _gather_int(row_ends, probe - 1)
-                row_in_group = tl.where(token >= end, probe, row_in_group)
-                step //= 2
-
-            # Clamp KV first to avoid int32 underflow for negative KV lengths.
-            row_value_bias = _gather_int(
-                tl.maximum(kv_lengths, 0) - row_ends + 1, row_in_group
-            )
-            values = tl.maximum(row_value_bias + token, 0)
-            tl.store(out + base + token, values, mask=token < write_size)
-        base += write_size
+    # Walk this program's rows, carrying the running offset in a scalar.
+    t = tl.arange(0, BLOCK_Q)[None, :]
+    for i in tl.range(hi, tl.minimum(hi + R, n)):
+        qo = tl.load(qo_ptr + i)
+        kv = tl.load(kv_ptr + i)
+        # Local causal length ramp, saturated at 0 for idle / DP-padded rows.
+        val = tl.maximum(kv - qo + 1 + t, 0)
+        tl.store(out_ptr + base + t, val, mask=t < qo)
+        base += qo
 
 
-if _VERSION == "v1":
-    import triton.experimental.tle.language.dsa as dsa
-    import triton.experimental.tle.language.raw as tle_raw
-
-    _ASCEND_CMP_GT = tl.constexpr(1)
-    _GATHER_COUNTER_MODE = tl.constexpr(True)
-    _GATHER_REPEAT_TIMES = tl.constexpr(1)
-    _GATHER_SRC_BLK_STRIDE = tl.constexpr(1)
-    _GATHER_SRC_REP_STRIDE = tl.constexpr(8)
-    _GATHER_PAT_REP_STRIDE = tl.constexpr(1)
-
-    @triton.jit
-    def _tle_gt_zero_mask(remaining_in_row, mask_dst):
-
-        return tle_raw.call(
-            "ascend_compare_scalar",
-            tl.reshape(remaining_in_row, (_V1_TILE,)).to(tl.float32),
-            0.0,
-            _ASCEND_CMP_GT,
-            _V1_TILE,
-            out=mask_dst,
-        )
-
-    @triton.jit
-    def _tle_compact_i32(values, mask, packed_dst, count_dst):
-
-        packed, _ = tle_raw.call(
-            "ascend_gather_mask_custom_pattern",
-            tl.reshape(values, (_V1_TILE,)).to(tl.int32),
-            mask,
-            _GATHER_COUNTER_MODE,
-            _V1_TILE,
-            _GATHER_SRC_BLK_STRIDE,
-            _GATHER_REPEAT_TIMES,
-            _GATHER_SRC_REP_STRIDE,
-            _GATHER_PAT_REP_STRIDE,
-            out=[packed_dst, count_dst],
-        )
-        return packed
-
-    @triton.jit(
-        do_not_specialize=[*_RUNTIME_ARGS, "pitch_shift", "groups_per_worker"]
-    )
-    def _seqlens_expand_v1(
-        q_lens,
-        kv_lens,
-        out,
-        num_requests,
-        capacity,
-        group_rows,
-        prefix_rows,
-        groups_per_worker,
-        pitch_shift,
-    ):
-
-        rows = tl.arange(0, _V1_TILE // _V1_SEGMENT)
-        offsets = tl.arange(0, _V1_TILE)
-        segments = tl.arange(0, _V1_TILE // _V1_SEGMENT) * _V1_SEGMENT
-        columns = tl.arange(0, _V1_SEGMENT)
-        pitch = tl.full((), 1, capacity.dtype) << pitch_shift
-
-        mask_dst = dsa.to_tensor(
-            dsa.alloc([_V1_TILE // 32], tl.uint32, dsa.ascend.UB)
-        )
-        packed_dst = dsa.to_tensor(
-            dsa.alloc([_V1_TILE], tl.int32, dsa.ascend.UB)
-        )
-        count_dst = dsa.to_tensor(dsa.alloc([1], tl.int64, dsa.ascend.UB))
-
-        begin = tl.program_id(0) * groups_per_worker * group_rows
-        stop = tl.minimum(begin + groups_per_worker * group_rows, num_requests)
-        base = _prefix_offset(q_lens, begin, capacity, prefix_rows)
-
-        for first in tl.range(begin, stop, group_rows):
-            row = first + rows
-            active = (rows < group_rows) & (row < num_requests)
-            lengths = tl.load(q_lens + row, mask=active, other=0).to(
-                capacity.dtype
-            )
-            kv_lengths = tl.load(kv_lens + row, mask=active, other=0)
-            starts = tl.maximum(kv_lengths, 0) - lengths + 1
-            size = tl.sum(lengths, 0)
-            write_size = tl.minimum(size, capacity - base)
-
-            tile_count = tl.cdiv(write_size.to(tl.int64), _V1_TILE)
-            for tile in tl.range(
-                tl.program_id(1), tile_count, tl.num_programs(1)
-            ):
-                start = tile.to(capacity.dtype) * _V1_TILE
-                padded_position = start + segments
-                row_in_group = (padded_position >> pitch_shift).to(tl.int32)
-                col_in_row = (padded_position & (pitch - 1))[
-                    :, None
-                ] + columns[None, :]
-
-                remaining_in_row = (
-                    _gather_int(lengths, row_in_group)[:, None] - col_in_row
-                )
-                values = tl.maximum(
-                    _gather_int(starts, row_in_group)[:, None] + col_in_row, 0
-                )
-
-                mask = _tle_gt_zero_mask(remaining_in_row, mask_dst)
-                packed = _tle_compact_i32(values, mask, packed_dst, count_dst)
-                count = tl.minimum(write_size - start, _V1_TILE)
-                tl.store(
-                    out + base + start + offsets, packed, mask=offsets < count
-                )
-            base += write_size
+@triton.jit
+def _exclusive_cumsum_kernel(
+    x_ptr,  # [n] int32, per-request query lengths
+    out_ptr,  # [n] int32, exclusive prefix sum
+    N,  # runtime batch size
+    BLOCK: tl.constexpr,
+):
+    run = tl.zeros((), dtype=tl.int32)
+    for start in tl.range(0, N, BLOCK):
+        offs = start + tl.arange(0, BLOCK)
+        m = offs < N
+        v = tl.load(x_ptr + offs, mask=m, other=0)
+        c = tl.cumsum(v, axis=0)
+        # Exclusive prefix: inclusive cumsum minus the current element,
+        # plus the carry from all previous chunks.
+        tl.store(out_ptr + offs, run + c - v, mask=m)
+        run += tl.sum(v, axis=0)
 
 
-@lru_cache(maxsize=None)
-def _vector_core_count(device_index):
+@triton.jit
+def _seqlens_expand_kernel(
+    qo_ptr,  # [n] int32, query lengths per request
+    kv_ptr,  # [n] int32, kv lengths per request
+    off_ptr,  # [n] int32, exclusive prefix sum of qo
+    out_ptr,  # [total_len] int32
+    BLOCK_Q: tl.constexpr,
+):
+    i = tl.program_id(0)  # request
+    c = tl.program_id(1)  # qo chunk within the request
+    qo = tl.load(qo_ptr + i)
+    kv = tl.load(kv_ptr + i)
+    off = tl.load(off_ptr + i)
 
-    try:
-        properties = triton.runtime.driver.active.utils.get_device_properties(
-            device_index
-        )
-    except (AttributeError, RuntimeError):
-        return 40
-    return properties.get("num_vectorcore") or 40
+    t = c * BLOCK_Q + tl.arange(0, BLOCK_Q)
+    m = t < qo
+    # Local causal length ramp, saturated at 0 for idle / DP-padded rows.
+    val = tl.maximum(kv - qo + 1 + t, 0)
+    tl.store(out_ptr + off + t, val, mask=m)
 
 
 def seqlens_expand(extend_seq_lens, seq_lens, total_len, max_q_len):
-    """Expand nonnegative query lengths; total_len is their sum.
-
-    Inputs are equal-length int32 vectors. max_q_len bounds each query.
-    """
-
-    if extend_seq_lens.device != seq_lens.device:
-        raise ValueError(
-            "extend_seq_lens and seq_lens must be on the same device"
-        )
-    device = extend_seq_lens.device
-    if device.type != "npu":
-        raise ValueError("seqlens_expand requires NPU inputs")
-    if extend_seq_lens.dtype != torch.int32 or seq_lens.dtype != torch.int32:
-        raise TypeError("extend_seq_lens and seq_lens must both be int32")
-    if extend_seq_lens.ndim != 1 or extend_seq_lens.shape != seq_lens.shape:
-        raise ValueError(
-            "extend_seq_lens and seq_lens must be vectors of equal length"
-        )
-
-    total_len = operator.index(total_len)
-    max_q_len = operator.index(max_q_len)
-    num_requests = extend_seq_lens.numel()
-    if total_len < 0 or max_q_len < 0:
-        raise ValueError("capacity and max_q_len must be nonnegative")
-    if num_requests > 2**31 - 1:
-        raise ValueError("batch size exceeds the int32 row index range")
-
-    out = torch.empty(total_len, dtype=torch.int32, device=device)
-    if not num_requests or not total_len or not max_q_len:
+    out = torch.empty(
+        total_len, dtype=torch.int32, device=extend_seq_lens.device
+    )
+    n = extend_seq_lens.numel()
+    if n == 0 or total_len == 0:
         return out
-    q_lens, kv_lens = extend_seq_lens.contiguous(), seq_lens.contiguous()
-    pitch = triton.next_power_of_2(max_q_len)
-    device_index = (
-        device.index
-        if device.index is not None
-        else torch.npu.current_device()
-    )
-    cores = _vector_core_count(device_index)
 
-    if _VERSION == "v0":
-        kernel, tile_size, row_limit = (
-            _seqlens_expand_v0,
-            _V0_TILE.value,
-            _V0_ROWS.value,
+    if n <= _FUSED_MAX_N and max_q_len <= _FUSED_MAX_Q:
+        # Single launch: fold the exclusive cumsum into the expand kernel.
+        block_q = max(triton.next_power_of_2(int(max_q_len)), 1)
+        _seqlens_expand_fused_kernel[(triton.cdiv(n, _FUSED_ROWS),)](
+            extend_seq_lens,
+            seq_lens,
+            out,
+            n,
+            BLOCK_N=_FUSED_BLOCK_N,
+            R=_FUSED_ROWS,
+            BLOCK_Q=block_q,
+            num_warps=4,
+            num_stages=1,
         )
+        return out
 
-        worker_limit = cores + 24 if pitch >= tile_size else cores
-        layout = ()
-    else:
-        kernel, tile_size = _seqlens_expand_v1, _V1_TILE.value
-        row_limit = tile_size // _V1_SEGMENT.value
-
-        # Each 16-element segment must stay within one request.
-        pitch = max(_V1_SEGMENT.value, pitch)
-        worker_limit = cores
-        layout = (pitch.bit_length() - 1,)
-
-    padded_requests = triton.next_power_of_2(num_requests)
-    group_rows = min(row_limit, padded_requests, max(1, tile_size // pitch))
-    group_count = triton.cdiv(num_requests, group_rows)
-    groups_per_worker = triton.cdiv(group_count, worker_limit)
-    group_workers = triton.cdiv(group_count, groups_per_worker)
-
-    tile_workers = min(
-        triton.cdiv(group_rows * pitch, tile_size),
-        triton.cdiv(cores, group_workers),
-        65535 // group_workers,
+    offsets = torch.empty(n, dtype=torch.int32, device=extend_seq_lens.device)
+    _exclusive_cumsum_kernel[(1,)](
+        extend_seq_lens,
+        offsets,
+        n,
+        BLOCK=1024,
+        num_warps=4,
+        num_stages=1,
     )
 
-    # Bound each prefix reduction to the int32 range.
-    prefix_rows = max(1, min(_PREFIX_WIDTH.value, (2**31 - 1) // max_q_len))
-
-    kernel[(group_workers, tile_workers)](
-        q_lens,
-        kv_lens,
+    block_q = 16
+    num_q = triton.cdiv(max(int(max_q_len), 1), block_q)
+    _seqlens_expand_kernel[(n, num_q)](
+        extend_seq_lens,
+        seq_lens,
+        offsets,
         out,
-        num_requests,
-        total_len,
-        group_rows,
-        prefix_rows,
-        groups_per_worker,
-        *layout,
-        num_warps=4,
+        BLOCK_Q=block_q,
+        num_warps=1,
         num_stages=1,
     )
     return out

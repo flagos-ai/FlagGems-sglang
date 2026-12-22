@@ -36,7 +36,7 @@ if _VERSION not in ("v0", "v1"):
     do_not_specialize=("N", "capacity"),
     do_not_specialize_on_alignment=("qo", "kv"),
 )
-def _seqlens_expand_v0(
+def _seqlens_expand_triton_v0(
     qo,
     kv,
     out,
@@ -83,10 +83,10 @@ if _VERSION == "v1":
         from triton.experimental.tle.raw import dialect
     except ImportError as exc:
         raise ImportError(
-            "seqlens_expand v1 requires FlagTree HCU TLE-Raw"
+            "seqlens_expand_triton v1 requires FlagTree HCU TLE-Raw"
         ) from exc
     if FLAGTREE_BACKEND != "hcu":
-        raise RuntimeError("seqlens_expand v1 requires the HCU backend")
+        raise RuntimeError("seqlens_expand_triton v1 requires the HCU backend")
 
     @dialect(
         name="hcu",
@@ -99,7 +99,7 @@ if _VERSION == "v1":
         do_not_specialize=("N", "capacity", "tile_len"),
         do_not_specialize_on_alignment=("qo", "kv"),
     )
-    def _seqlens_expand_v1(
+    def _seqlens_expand_triton_v1(
         qo,
         kv,
         out,
@@ -116,12 +116,12 @@ if _VERSION == "v1":
         )
 
 
-def seqlens_expand(extend_seq_lens, seq_lens, total_len, max_q_len):
+def seqlens_expand_triton(extend_seq_lens, seq_lens, total_len, max_q_len):
     """Expand nonnegative query lengths; total_len is their sum."""
     if extend_seq_lens.device != seq_lens.device:
         raise ValueError("inputs must be on the same device")
     if extend_seq_lens.device.type != "cuda":
-        raise ValueError("seqlens_expand requires GPU inputs")
+        raise ValueError("seqlens_expand_triton requires GPU inputs")
     if extend_seq_lens.dtype != torch.int32 or seq_lens.dtype != torch.int32:
         raise TypeError("extend_seq_lens and seq_lens must both be int32")
     if extend_seq_lens.ndim != 1 or extend_seq_lens.shape != seq_lens.shape:
@@ -141,7 +141,7 @@ def seqlens_expand(extend_seq_lens, seq_lens, total_len, max_q_len):
     if _VERSION == "v0":
         useful = min(max_q, capacity, _INT_MAX)
         grid = (triton.cdiv(n, _ROWS), triton.cdiv(useful, _TOKENS))
-        _seqlens_expand_v0[grid](
+        _seqlens_expand_triton_v0[grid](
             qo, kv, out, n, capacity, _ROWS, _TOKENS, num_warps=1
         )
     else:
@@ -151,10 +151,10 @@ def seqlens_expand(extend_seq_lens, seq_lens, total_len, max_q_len):
         nt_want = _V1_TARGET_BLOCKS // ng or 1
         tile_len = (((max_gtok + nt_want - 1) // nt_want + 255) >> 8) << 8
         grid = (ng, (max_gtok + tile_len - 1) // tile_len)
-        _seqlens_expand_v1[grid](
+        _seqlens_expand_triton_v1[grid](
             qo, kv, out, n, capacity, tile_len, _V1_ROWS, num_warps=4
         )
     return out
 
 
-__all__ = ["seqlens_expand"]
+__all__ = ["seqlens_expand_triton"]
