@@ -17,7 +17,7 @@ server:
 
 backends:
   H800:
-    enabled: false
+    enabled: true
   A100:
     enabled: true
   910B:
