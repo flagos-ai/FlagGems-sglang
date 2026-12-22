@@ -1671,6 +1671,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: kpool_write_tail_and_maybe_compress
+    description: |
+      Write draft keys and scores into the request's tail ring. For each pool closed by
+      the accepted prefix, apply softmax pooling and a normalized Hadamard transform,
+      then store signed INT8 keys and FP32 scales in the paged index cache.
+    for:
+      - kpool_write_tail_and_maybe_compress
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: l2norm
     description: |
       Row-wise L2 normalization. Scales each row by the reciprocal of its L2 norm with an epsilon floor.
