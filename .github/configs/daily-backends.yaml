@@ -116,7 +116,11 @@ backends:
     --device=/dev/xpu3:/dev/xpu3 --device=/dev/xpu4:/dev/xpu4 --device=/dev/xpu5:/dev/xpu5
     --device=/dev/xpu6:/dev/xpu6 --device=/dev/xpu7:/dev/xpu7 --device=/dev/xpuctrl:/dev/xpuctrl
     --device=/dev/fuse --workdir=/root
-  test_gpus: 0,1,2,3,4,5,6,7
+  # GPU 0 is reserved on KunLunXin P800; skip it and bypass the gpu_check
+  # script (xpu-smi may not be visible from inside the container on k8s-novolume
+  # runners, so force_test_gpus:true makes the check best-effort).
+  force_test_gpus: true
+  test_gpus: 1,2,3,4,5,6,7
   test_env:
     XPU_EVENT_KL3_ENABLE: 1
     PIP_CACHE_DIR: /root/.cache/pip
