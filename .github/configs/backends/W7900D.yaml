@@ -28,10 +28,7 @@ use_container: true
 container_image: harbor.baai.ac.cn/flaggems/flaggems-test-amd-w7900d:20260928
 
 # Container volumes to mount for this backends
-container_volumes:
-  - /etc/localtime:/etc/localtime:ro
-  - /data:/data
-  - /home:/home
+container_volumes: []
 
 # Container options for this backends
 container_options: >-

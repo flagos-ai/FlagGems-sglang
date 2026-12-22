@@ -28,10 +28,7 @@ use_container: true
 container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-enflame-tops1.10.6:2.2.0-0.1.dev1_g65dff2733
 
 # Container volumes to mount for this backends
-container_volumes:
-  - /etc/localtime:/etc/localtime:ro
-  - /home:/home
-  - /data:/data
+container_volumes: []
 
 # Container options for this backends
 container_options: >-

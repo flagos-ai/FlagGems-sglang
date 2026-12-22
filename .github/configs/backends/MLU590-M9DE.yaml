@@ -28,13 +28,7 @@ use_container: true
 container_image: harbor.baai.ac.cn/flaggems/flaggems-test-cambricon-mlu590-m9de:20260929
 
 # Container volumes to mount for this backends
-container_volumes:
-  - /usr/bin/cnmon:/usr/bin/cnmon
-  - /etc/hosts:/etc/hosts
-  - /cambricon:/cambricon
-  - /home:/home
-  - /data:/data
-  - /tmp:/tmp
+container_volumes: []
 
 # Container options for this backends
 container_options: >-
