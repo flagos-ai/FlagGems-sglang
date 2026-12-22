@@ -4,6 +4,10 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from flaggems_sglang.ops.qwen4_moe_decode import (
+    qwen4_moe_decode_g1_silu,
+    qwen4_moe_decode_g2,
+)
 from flaggems_sglang.ops.qwen4_moe_prefill_g1_silu import (
     qwen4_moe_prefill_g1_silu,
     qwen4_moe_prefill_g1_silu_packed,
@@ -172,3 +176,69 @@ def test_musa_lowering_options_cpu_and_filtering():
         definitely_nonexistent_flag=123,
     )
     assert "definitely_nonexistent_flag" not in filtered
+
+
+@pytest.mark.parametrize("num_tokens", [0, 1, 16, 64])
+def test_qwen4_moe_decode_g1_silu_and_g2(num_tokens):
+    torch.manual_seed(31)
+    dev = cfg.device
+    num_experts, hidden, top_k, align_m = 16, 256, 4, 16
+    x = (
+        torch.randn((num_tokens, hidden), dtype=torch.bfloat16, device=dev)
+        * 0.2
+    )
+    w1 = (
+        torch.randn(
+            (num_experts, 160, hidden), dtype=torch.bfloat16, device=dev
+        )
+        * 0.1
+    )
+    w2 = (
+        torch.randn(
+            (num_experts, hidden, 80), dtype=torch.bfloat16, device=dev
+        )
+        * 0.1
+    )
+    topk_ids = torch.randint(
+        0, num_experts, (num_tokens, top_k), dtype=torch.int32, device=dev
+    )
+    topk_weights = torch.softmax(
+        torch.randn((num_tokens, top_k), dtype=torch.float32, device=dev),
+        dim=-1,
+    )
+
+    num_valid = num_tokens * top_k
+    flat_ids = topk_ids.reshape(-1).cpu().tolist()
+    by_exp = [[] for _ in range(num_experts)]
+    for idx, eid in enumerate(flat_ids):
+        by_exp[eid].append(idx)
+    sorted_list = []
+    expert_list = []
+    for eid, rows in enumerate(by_exp):
+        if not rows:
+            continue
+        padded = ((len(rows) + align_m - 1) // align_m) * align_m
+        sorted_list.extend(rows)
+        sorted_list.extend([num_valid] * (padded - len(rows)))
+        expert_list.extend([eid] * (padded // align_m))
+    ntp_val = len(sorted_list)
+    if ntp_val == 0:
+        sorted_list = [0] * align_m
+        expert_list = [0]
+    sorted_ids = torch.tensor(sorted_list, dtype=torch.int32, device=dev)
+    expert_ids = torch.tensor(expert_list, dtype=torch.int32, device=dev)
+    ntp = torch.tensor([ntp_val], dtype=torch.int32, device=dev)
+
+    c1_act = qwen4_moe_decode_g1_silu(
+        x, w1, sorted_ids, expert_ids, ntp, top_k
+    )
+    c2_flat = qwen4_moe_decode_g2(
+        c1_act, w2, topk_weights, sorted_ids, expert_ids, ntp
+    )
+    assert c1_act.shape == (num_valid, 80)
+    assert c2_flat.shape == (num_valid, hidden)
+    if num_tokens == 0:
+        return
+    actual = c2_flat.view(num_tokens, top_k, hidden).float().sum(dim=1)
+    ref = _reference_moe(x, w1, w2, topk_weights, topk_ids).float()
+    torch.testing.assert_close(actual, ref, atol=2.5e-2, rtol=2.5e-2)

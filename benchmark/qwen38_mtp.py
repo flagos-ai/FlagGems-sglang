@@ -73,6 +73,36 @@ def cases(device):
         inv_perm,
         topk_w,
     )
+    # Decode Split-K HC down+inject + scale-SiLU (M=16, 64)
+    for m_hc in (16, 64):
+        yield "qwen4_hc_down_inject_silu", (
+            rand(m_hc, 10240),
+            rand(132, 10240),
+            128,
+            4,
+        )
+    # Decode fused MoE G1+SiLU and G2 (M=256, E=512, K=10)
+    m_dec = 256
+    sorted_ids = torch.arange(m_dec * k_moe, device=device, dtype=torch.int32)
+    n_blks = (m_dec * k_moe + 15) // 16
+    expert_ids = torch.arange(n_blks, device=device, dtype=torch.int32) % e_moe
+    ntp = torch.tensor(m_dec * k_moe, device=device, dtype=torch.int32)
+    yield "qwen4_moe_decode_g1_silu", (
+        rand(m_dec, 2560),
+        rand(e_moe, 160, 2560),
+        sorted_ids,
+        expert_ids,
+        ntp,
+        k_moe,
+    )
+    yield "qwen4_moe_decode_g2", (
+        rand(m_dec * k_moe, 80),
+        rand(e_moe, 2560, 80),
+        torch.full((m_dec, k_moe), 0.1, device=device, dtype=torch.float32),
+        sorted_ids,
+        expert_ids,
+        ntp,
+    )
 
 
 def main():
