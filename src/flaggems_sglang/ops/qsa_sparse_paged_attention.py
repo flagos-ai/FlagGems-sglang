@@ -135,6 +135,13 @@ def _qsa_sparse_paged_gqa_kernel(
     accumulator = tl.zeros((BLOCK_M, BLOCK_D), dtype=tl.float32)
     column_offsets = tl.arange(0, BLOCK_N)
 
+    safe_request = tl.minimum(tl.maximum(request, 0), num_requests - 1)
+    bt_base = block_table_ptr + safe_request * stride_table_req
+    k_base = k_cache_ptr + kv_head * stride_k_head
+    v_base = v_cache_ptr + kv_head * stride_v_head
+    req_ok = (row < num_rows) & (request >= 0) & (request < num_requests)
+    d_ok = dim_offsets < HEAD_DIM
+
     for start in tl.range(0, TOPK, BLOCK_N):
         columns = start + column_offsets
         logical_token = tl.load(
@@ -144,52 +151,78 @@ def _qsa_sparse_paged_gqa_kernel(
             mask=columns < TOPK,
             other=-1,
         )
-        logical_page = tl.maximum(logical_token, 0) // PAGE_SIZE
-        page_offset = tl.maximum(logical_token, 0) % PAGE_SIZE
-        valid = (
-            (row < num_rows)
-            & (request >= 0)
-            & (request < num_requests)
-            & (logical_token >= 0)
-            & (logical_page < PAGE_TABLE_WIDTH)
-        )
-        physical_page = tl.load(
-            block_table_ptr
-            + tl.minimum(tl.maximum(request, 0), num_requests - 1)
-            * stride_table_req
-            + tl.minimum(logical_page, PAGE_TABLE_WIDTH - 1)
-            * stride_table_page,
-            mask=valid,
-            other=-1,
-        )
-        valid &= (physical_page >= 0) & (physical_page < num_cache_blocks)
-        # physical_page * block stride can overflow int32 for large caches.
-        safe_page = tl.maximum(physical_page, 0).to(tl.int64)
-        keys = tl.load(
-            k_cache_ptr
-            + safe_page[None, :] * stride_k_block
-            + page_offset[None, :] * stride_k_token
-            + kv_head * stride_k_head
-            + dim_offsets[:, None] * stride_k_dim,
-            mask=(dim_offsets[:, None] < HEAD_DIM) & valid[None, :],
-            other=0.0,
-        )
-        values = tl.load(
-            v_cache_ptr
-            + safe_page[:, None] * stride_v_block
-            + page_offset[:, None] * stride_v_token
-            + kv_head * stride_v_head
-            + dim_offsets[None, :] * stride_v_dim,
-            mask=valid[:, None] & (dim_offsets[None, :] < HEAD_DIM),
-            other=0.0,
-        )
-        scores = tl.dot(query, keys)
+        if PAGE_SIZE == 1:
+            logical_page = tl.maximum(logical_token, 0)
+            valid = (
+                req_ok
+                & (logical_token >= 0)
+                & (logical_page < PAGE_TABLE_WIDTH)
+            )
+            physical_page = tl.load(
+                bt_base
+                + tl.minimum(logical_page, PAGE_TABLE_WIDTH - 1)
+                * stride_table_page,
+                mask=valid,
+                other=-1,
+            )
+            valid &= (physical_page >= 0) & (physical_page < num_cache_blocks)
+            safe_page = tl.maximum(physical_page, 0).to(tl.int64)
+            keys_nd = tl.load(
+                k_base
+                + safe_page[:, None] * stride_k_block
+                + dim_offsets[None, :] * stride_k_dim,
+                mask=valid[:, None] & d_ok[None, :],
+                other=0.0,
+            )
+        else:
+            logical_page = tl.maximum(logical_token, 0) // PAGE_SIZE
+            page_offset = tl.maximum(logical_token, 0) % PAGE_SIZE
+            valid = (
+                req_ok
+                & (logical_token >= 0)
+                & (logical_page < PAGE_TABLE_WIDTH)
+            )
+            physical_page = tl.load(
+                bt_base
+                + tl.minimum(logical_page, PAGE_TABLE_WIDTH - 1)
+                * stride_table_page,
+                mask=valid,
+                other=-1,
+            )
+            valid &= (physical_page >= 0) & (physical_page < num_cache_blocks)
+            safe_page = tl.maximum(physical_page, 0).to(tl.int64)
+            keys_nd = tl.load(
+                k_base
+                + safe_page[:, None] * stride_k_block
+                + page_offset[:, None] * stride_k_token
+                + dim_offsets[None, :] * stride_k_dim,
+                mask=valid[:, None] & d_ok[None, :],
+                other=0.0,
+            )
+        scores = tl.dot(query, tl.trans(keys_nd))
         scores = tl.where(valid[None, :], scores, -1.0e20)
         next_max = tl.maximum(max_value, tl.max(scores, axis=1))
         alpha = tl.math.exp2(max_value - next_max)
         probabilities = tl.where(
             valid[None, :], tl.math.exp2(scores - next_max[:, None]), 0.0
         )
+        if PAGE_SIZE == 1:
+            values = tl.load(
+                v_base
+                + safe_page[:, None] * stride_v_block
+                + dim_offsets[None, :] * stride_v_dim,
+                mask=valid[:, None] & d_ok[None, :],
+                other=0.0,
+            )
+        else:
+            values = tl.load(
+                v_base
+                + safe_page[:, None] * stride_v_block
+                + page_offset[:, None] * stride_v_token
+                + dim_offsets[None, :] * stride_v_dim,
+                mask=valid[:, None] & d_ok[None, :],
+                other=0.0,
+            )
         accumulator = tl.dot(
             probabilities.to(values.dtype),
             values,
@@ -326,6 +359,12 @@ def _qsa_sparse_paged_gqa_split_kernel(
     accumulator = tl.zeros((BLOCK_M, BLOCK_D), dtype=tl.float32)
     column_offsets = tl.arange(0, BLOCK_N)
     split_start = split * SPLIT_TOPK
+    safe_request = tl.minimum(tl.maximum(request, 0), num_requests - 1)
+    bt_base = block_table_ptr + safe_request * stride_table_req
+    k_base = k_cache_ptr + kv_head * stride_k_head
+    v_base = v_cache_ptr + kv_head * stride_v_head
+    req_ok = (row < num_rows) & (request >= 0) & (request < num_requests)
+    d_ok = dim_offsets < HEAD_DIM
 
     for start in tl.range(0, SPLIT_TOPK, BLOCK_N):
         columns = split_start + start + column_offsets
@@ -338,52 +377,86 @@ def _qsa_sparse_paged_gqa_split_kernel(
             other=-1,
         )
         if tl.max(logical_token, axis=0) >= 0:
-            logical_page = tl.maximum(logical_token, 0) // PAGE_SIZE
-            page_offset = tl.maximum(logical_token, 0) % PAGE_SIZE
-            valid = (
-                (row < num_rows)
-                & (request >= 0)
-                & (request < num_requests)
-                & valid_column
-                & (logical_token >= 0)
-                & (logical_page < PAGE_TABLE_WIDTH)
-            )
-            safe_request = tl.minimum(tl.maximum(request, 0), num_requests - 1)
-            safe_logical_page = tl.minimum(logical_page, PAGE_TABLE_WIDTH - 1)
-            physical_page = tl.load(
-                block_table_ptr
-                + safe_request * stride_table_req
-                + safe_logical_page * stride_table_page,
-                mask=valid,
-                other=-1,
-            )
-            valid &= (physical_page >= 0) & (physical_page < num_cache_blocks)
-            safe_page = tl.maximum(physical_page, 0).to(tl.int64)
-            keys = tl.load(
-                k_cache_ptr
-                + safe_page[None, :] * stride_k_block
-                + page_offset[None, :] * stride_k_token
-                + kv_head * stride_k_head
-                + dim_offsets[:, None] * stride_k_dim,
-                mask=(dim_offsets[:, None] < HEAD_DIM) & valid[None, :],
-                other=0.0,
-            )
-            values = tl.load(
-                v_cache_ptr
-                + safe_page[:, None] * stride_v_block
-                + page_offset[:, None] * stride_v_token
-                + kv_head * stride_v_head
-                + dim_offsets[None, :] * stride_v_dim,
-                mask=valid[:, None] & (dim_offsets[None, :] < HEAD_DIM),
-                other=0.0,
-            )
-            scores = tl.dot(query, keys)
+            if PAGE_SIZE == 1:
+                logical_page = tl.maximum(logical_token, 0)
+                valid = (
+                    req_ok
+                    & valid_column
+                    & (logical_token >= 0)
+                    & (logical_page < PAGE_TABLE_WIDTH)
+                )
+                safe_logical_page = tl.minimum(
+                    logical_page, PAGE_TABLE_WIDTH - 1
+                )
+                physical_page = tl.load(
+                    bt_base + safe_logical_page * stride_table_page,
+                    mask=valid,
+                    other=-1,
+                )
+                valid &= (physical_page >= 0) & (
+                    physical_page < num_cache_blocks
+                )
+                safe_page = tl.maximum(physical_page, 0).to(tl.int64)
+                keys_nd = tl.load(
+                    k_base
+                    + safe_page[:, None] * stride_k_block
+                    + dim_offsets[None, :] * stride_k_dim,
+                    mask=valid[:, None] & d_ok[None, :],
+                    other=0.0,
+                )
+            else:
+                logical_page = tl.maximum(logical_token, 0) // PAGE_SIZE
+                page_offset = tl.maximum(logical_token, 0) % PAGE_SIZE
+                valid = (
+                    req_ok
+                    & valid_column
+                    & (logical_token >= 0)
+                    & (logical_page < PAGE_TABLE_WIDTH)
+                )
+                safe_logical_page = tl.minimum(
+                    logical_page, PAGE_TABLE_WIDTH - 1
+                )
+                physical_page = tl.load(
+                    bt_base + safe_logical_page * stride_table_page,
+                    mask=valid,
+                    other=-1,
+                )
+                valid &= (physical_page >= 0) & (
+                    physical_page < num_cache_blocks
+                )
+                safe_page = tl.maximum(physical_page, 0).to(tl.int64)
+                keys_nd = tl.load(
+                    k_base
+                    + safe_page[:, None] * stride_k_block
+                    + page_offset[:, None] * stride_k_token
+                    + dim_offsets[None, :] * stride_k_dim,
+                    mask=valid[:, None] & d_ok[None, :],
+                    other=0.0,
+                )
+            scores = tl.dot(query, tl.trans(keys_nd))
             scores = tl.where(valid[None, :], scores, -1.0e20)
             next_max = tl.maximum(max_value, tl.max(scores, axis=1))
             alpha = tl.math.exp2(max_value - next_max)
             probabilities = tl.where(
                 valid[None, :], tl.math.exp2(scores - next_max[:, None]), 0.0
             )
+            if PAGE_SIZE == 1:
+                values = tl.load(
+                    v_base
+                    + safe_page[:, None] * stride_v_block
+                    + dim_offsets[None, :] * stride_v_dim,
+                    mask=valid[:, None] & d_ok[None, :],
+                    other=0.0,
+                )
+            else:
+                values = tl.load(
+                    v_base
+                    + safe_page[:, None] * stride_v_block
+                    + page_offset[:, None] * stride_v_token
+                    + dim_offsets[None, :] * stride_v_dim,
+                    mask=valid[:, None] & d_ok[None, :],
+                    other=0.0,
+                )
             accumulator = tl.dot(
                 probabilities.to(values.dtype),
                 values,
@@ -579,6 +652,13 @@ def _qsa_sparse_paged_attention_split(
         launch_config or qsa_sparse_triton_launch_config(q.device)
     )
     split_topk = triton.cdiv(logical_indices.shape[1], num_splits)
+    if (
+        launch_config is None
+        and q.device.type == "musa"
+        and k_cache.shape[1] > 1
+        and split_topk >= 128
+    ):
+        block_n, num_warps, num_stages = 128, 4, 1
     musa_opts = musa_lowering_options(
         q.device,
         exp2_vector_width=4,
