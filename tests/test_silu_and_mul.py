@@ -14,11 +14,18 @@
 
 """Correctness test for activation_norm/silu_and_mul."""
 
+from importlib import import_module
+from unittest.mock import patch
+
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
-from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.reference_candidate import (
+    get_candidate,
+    reference_mode_enabled,
+)
 from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
@@ -131,3 +138,45 @@ def test_silu_and_mul(case_idx):
                 assert_close(a, e)
     if check is not None:
         case["check"] = check
+
+
+@pytest.mark.silu_and_mul
+@pytest.mark.skipif(
+    flaggems_sglang.vendor_name != "metax"
+    or not torch.cuda.is_available()
+    or "C588" not in torch.cuda.get_device_name(),
+    reason="MetaX C588 narrow prefill specialization",
+)
+@pytest.mark.parametrize(
+    "rows,d,dtype,strided,fast",
+    [
+        (2049, 256, torch.bfloat16, False, True),
+        (4096, 256, torch.bfloat16, False, True),
+        (8191, 256, torch.bfloat16, False, True),
+        (8192, 256, torch.bfloat16, False, True),
+        (2048, 256, torch.bfloat16, False, False),
+        (8193, 256, torch.bfloat16, False, False),
+        (2051, 256, torch.float16, False, False),
+        (2051, 256, torch.bfloat16, True, False),
+        (2051, 255, torch.bfloat16, False, False),
+        (0, 256, torch.bfloat16, False, False),
+    ],
+)
+def test_silu_and_mul_c588_dispatch(rows, d, dtype, strided, fast):
+    x = _x(rows, d * (2 if strided else 1), dtype)
+    if strided:
+        x = x[:, ::2]
+    reference = get_reference("silu_and_mul")
+    op = get_candidate("silu_and_mul", reference=reference)
+    expected = reference(x)
+    if reference_mode_enabled():
+        assert_close(op(x), expected)
+        return
+    assert op.__module__.endswith("._metax.ops.silu_and_mul")
+    backend = import_module(op.__module__)
+    upstream = backend._generic(x)
+    with patch.object(backend, "_generic", wraps=backend._generic) as fallback:
+        actual = op(x)
+    assert fallback.call_count == int(not fast)
+    torch.testing.assert_close(actual, upstream, atol=0, rtol=0)
+    assert_close(actual, expected)
