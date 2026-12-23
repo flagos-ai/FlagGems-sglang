@@ -1,8 +1,8 @@
-# FlagGems-sglang 算子测试结果
+# FlagGems-sglang Operator Benchmark Results
 
-> 更新时间：2026-12-24 00:03（UTC+8）
+> Last updated 2026-12-24 00:03 (UTC+8)
 
-| 算子 | 算子标准命名 | BW1000 | MTT S5000 | C550 | BI-V150 | P800 | H800 | PPU-ZW810E | Ascend910B | S60 | H100 | H20 | W7900D | BW1100 | L600 |
+| Operator | Standard Operator Name | BW1000 | MTT S5000 | C550 | BI-V150 | P800 | H800 | PPU-ZW810E | Ascend910B | S60 | H100 | H20 | W7900D | BW1100 | L600 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | apply_rotary_emb | - | 10.66 | 28.81 | 37.17 | 14.57 | 22.54 | 8.58 | 15.33 | 32.76 | / | / | / | / | / | / |
 | apply_token_bitmask | - | 4.59 | 6.10 | 13.24 | 13.90 | 49.39 | 4.83 | 5.64 | 106.68 | / | / | / | / | / | / |
