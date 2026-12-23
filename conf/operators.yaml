@@ -3189,6 +3189,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: update_kpool_write_plan_cuda_graph
+    description: |
+      Builds the in-place KPool write plan for CUDA Graph decode and speculative decoding steps.
+      Computes request indices, tail logical starts, paged write locations, and optional per-query sequence lengths.
+    for:
+      - update_kpool_write_plan_cuda_graph
+    labels:
+      - fused
+      - sglang
+      - Attention
+      - Speculative
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: vocab_parallel_embedding
     description: |
       Vocab-parallel embedding lookup where each TP rank owns one vocab window plus an added-token window.
