@@ -1067,6 +1067,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: fused_moe_kernel_sequence
+    description: |
+      Unquantized BF16 SiLU-gated MoE expert sequence (SGLang _fused_moe_kernel_sequence ABI):
+      gate/up projection with SiLU gating, down projection, per-expert routing-weight scaling
+      and BF16-boundary accumulation. Accepts float32 router scores or integer expert ids.
+    for:
+      - fused_moe_kernel_sequence
+    labels:
+      - fused
+      - sglang
+      - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: fused_norm_rope_inplace
     description: |
       DeepSeek-V4 KV prologue: RMSNorm over the whole head dim fused with RoPE on its trailing segment.
