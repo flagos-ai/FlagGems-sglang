@@ -122,6 +122,7 @@ backends:
   force_test_gpus: true
   test_gpus: 1,2,3,4,5,6,7
   test_env:
+    FLAGTREE_BACKEND: kunlunxin
     XPU_EVENT_KL3_ENABLE: 1
     PIP_CACHE_DIR: /root/.cache/pip
   gpu_check_script: tools/gpu_check_kunlunxin.sh
