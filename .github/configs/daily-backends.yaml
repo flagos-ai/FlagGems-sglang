@@ -66,7 +66,7 @@ backends:
 - name: BW1000
   vendor: Hygon
   runner_labels: bw1000-flaggems-weekly
-  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-hygon-dtk26.04:2.1.2-0.1.dev1_g440208beb
+  container_image: harbor.baai.ac.cn/flaggems/sglang0.5.18-hygon-bw1000-dtk26.04:20261202-49827fe3
   container_options: --ipc=host --privileged --group-add video --cap-add=SYS_PTRACE
     --security-opt seccomp=unconfined --device=/dev/kfd --device=/dev/mkfd --device=/dev/dri
   test_gpus: 0,1,2,3,4,5,6,7
@@ -130,7 +130,7 @@ backends:
 - name: S60
   vendor: Enflame
   runner_labels: s60-flaggems-weekly
-  container_image: harbor.baai.ac.cn/flagos-app/sglang0.5.18-enflame-tops1.10.6:2.2.0-0.1.dev1_g65dff2733
+  container_image: harbor.baai.ac.cn/flaggems/sglang0.5.18-hygon-bw1000-dtk26.04:20261208-78d2071b
   container_options: --privileged --workdir=/root
   test_gpus: 0,1,2,3,4,5,6,7
   test_env:
