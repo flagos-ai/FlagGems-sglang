@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference._lora_batch_utils import make_batch_info
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -70,21 +72,36 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     s = sum(seg_lens)
     full_k = qk_nope + v_head_dim
 
-    q_nope = torch.randn(
-        s, h, qk_nope, generator=g, device=cfg.device, dtype=torch.float32
-    ).to(dtype)
-    b_buf = torch.randn(
-        num_lora,
-        h * full_k,
-        rank,
-        generator=g,
-        device=cfg.device,
-        dtype=torch.float32,
-    ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a CPU generator on device draws; draw on CPU then move.
+        q_nope = (
+            torch.randn(s, h, qk_nope, generator=g, dtype=torch.float32)
+            .to(dtype)
+            .to(cfg.device)
+        )
+        b_buf = (
+            torch.randn(
+                num_lora, h * full_k, rank, generator=g, dtype=torch.float32
+            )
+            .to(dtype)
+            .to(cfg.device)
+        )
+    else:
+        q_nope = torch.randn(
+            s, h, qk_nope, generator=g, device=cfg.device, dtype=torch.float32
+        ).to(dtype)
+        b_buf = torch.randn(
+            num_lora,
+            h * full_k,
+            rank,
+            generator=g,
+            device=cfg.device,
+            dtype=torch.float32,
+        ).to(dtype)
     weight_indices = [i % num_lora for i in range(len(seg_lens))]
     batch_info = make_batch_info(
         seg_lens,

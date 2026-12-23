@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -28,22 +29,29 @@ MORE_SHAPES = [(3584, 448, -1), (128, 16, 32), (256, 32, 64)]
 
 
 def _input_fn(shape, cur_dtype, device):
-    rows, cols = shape
-    group_size = 128
-    g = torch.Generator(device=device).manual_seed(0)
+    if len(shape) == 3:
+        rows, cols, group_size = shape
+        if group_size <= 0:
+            group_size = rows  # -1 encodes a single group covering all rows
+    else:
+        rows, cols = shape
+        group_size = 128
+    # enflame rejects device-side generators; draw on CPU and move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
+    g = create_generator(device, seed=0)
     qweight = torch.randint(
         0,
         torch.iinfo(torch.int32).max,
         (rows, cols),
         dtype=torch.int32,
-        device=device,
+        device=src,
         generator=g,
     )
     scales = torch.rand(
         rows // group_size,
         cols * 8,
         dtype=torch.float16,
-        device=device,
+        device=src,
         generator=g,
     )
     zeros = torch.randint(
@@ -51,9 +59,13 @@ def _input_fn(shape, cur_dtype, device):
         torch.iinfo(torch.int32).max,
         (rows // group_size, cols),
         dtype=torch.int32,
-        device=device,
+        device=src,
         generator=g,
     )
+    if src != device:
+        qweight = qweight.to(device)
+        scales = scales.to(device)
+        zeros = zeros.to(device)
     yield dict(qweight=qweight, scales=scales, zeros=zeros)
 
 

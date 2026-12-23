@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -65,22 +67,29 @@ def _check(actual, expected):
 
 
 def _case(bs, num_heads=16, v_head_dim=128, max_q=4, zero_frac=0.3, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    # enflame CPU generator cannot drive device-side RNG; draw on CPU then move.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
     q_lens = torch.randint(
-        1, max_q + 1, (bs,), dtype=torch.int32, device=cfg.device, generator=g
+        1, max_q + 1, (bs,), dtype=torch.int32, device=src, generator=g
     )
-    cum = torch.zeros(bs + 1, dtype=torch.int32, device=cfg.device)
+    cum = torch.zeros(bs + 1, dtype=torch.int32, device=src)
     cum[1:] = torch.cumsum(q_lens, dim=0)
     total = int(cum[-1])
     kv_lens = torch.randint(
-        1, 4096, (bs,), dtype=torch.int32, device=cfg.device, generator=g
+        1, 4096, (bs,), dtype=torch.int32, device=src, generator=g
     )
-    mask = torch.rand(bs, device=cfg.device, generator=g) < zero_frac
+    mask = torch.rand(bs, device=src, generator=g) < zero_frac
     kv_lens[mask] = 0
     out = torch.randn(
-        total, num_heads, v_head_dim, device=cfg.device, generator=g
+        total, num_heads, v_head_dim, device=src, generator=g
     ).to(torch.bfloat16)
-    lse = torch.randn(total, num_heads, device=cfg.device, generator=g)
+    lse = torch.randn(total, num_heads, device=src, generator=g)
+    if src != cfg.device:
+        cum = cum.to(cfg.device)
+        kv_lens = kv_lens.to(cfg.device)
+        out = out.to(cfg.device)
+        lse = lse.to(cfg.device)
     return dict(
         out=out,
         lse=lse,

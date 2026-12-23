@@ -19,6 +19,19 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
+
+from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); the enflame reference rounds on CPU.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
+
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -51,13 +64,19 @@ _PAGE = 128
 
 
 def _case(t, nkv, d, num_pages, seed=0, dtype=torch.bfloat16):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    # torch_gcu rejects a CPU generator paired with a device randn.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     k = torch.randn(
         t,
         nkv,
         d,
         dtype=torch.float32,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     ).to(dtype)
     v = torch.randn(
@@ -65,21 +84,34 @@ def _case(t, nkv, d, num_pages, seed=0, dtype=torch.bfloat16):
         nkv,
         d,
         dtype=torch.float32,
-        device=flaggems_sglang.device,
+        device=src,
         generator=g,
     ).to(dtype)
-    slots = torch.randperm(
-        num_pages * _PAGE, generator=g, device=flaggems_sglang.device
-    )[:t]
+    if src != flaggems_sglang.device:
+        k = k.to(flaggems_sglang.device)
+        v = v.to(flaggems_sglang.device)
+    if flaggems_sglang.vendor_name == "enflame":
+        cpu_g = torch.Generator(device="cpu").manual_seed(seed)
+        slots = torch.randperm(num_pages * _PAGE, generator=cpu_g)[:t].to(
+            flaggems_sglang.device
+        )
+    else:
+        slots = torch.randperm(
+            num_pages * _PAGE, generator=g, device=flaggems_sglang.device
+        )[:t]
     loc = slots.to(torch.int32)
 
     sf = d // 32
+    # aclnnInplaceZero has no fp8 kernel on Ascend; allocate the cache as
+    # int8 storage and view the bytes as fp8.
     k_cache = torch.zeros(
         (num_pages * _PAGE, nkv, d),
-        dtype=torch.float8_e4m3fn,
+        dtype=torch.int8,
         device=flaggems_sglang.device,
+    ).view(torch.float8_e4m3fn)
+    v_cache = torch.zeros_like(k_cache.view(torch.uint8)).view(
+        torch.float8_e4m3fn
     )
-    v_cache = torch.zeros_like(k_cache)
     sfk = torch.zeros(
         (num_pages, nkv, 32, _PAGE // 32, sf),
         dtype=torch.uint8,
@@ -104,12 +136,9 @@ def _check(actual, expected):
     e_kc, e_vc, e_sk, e_sv = expected
     assert_close(a_sk, e_sk)
     assert_close(a_sv, e_sv)
-    assert_close(
-        a_kc.to(torch.float32), e_kc.to(torch.float32), atol=0, rtol=0
-    )
-    assert_close(
-        a_vc.to(torch.float32), e_vc.to(torch.float32), atol=0, rtol=0
-    )
+    # aclnnInplaceCopy has no fp8 kernel on Ascend; widen via CPU.
+    assert_close(widen_fp8(a_kc), widen_fp8(e_kc), atol=0, rtol=0)
+    assert_close(widen_fp8(a_vc), widen_fp8(e_vc), atol=0, rtol=0)
 
 
 _CORRECTNESS_CASES = [
@@ -135,15 +164,35 @@ def test_quant_store_kv_mxfp8(case_idx):
     )
     kwargs = case if isinstance(case, dict) else {}
 
-    expected = get_reference("quant_store_kv_mxfp8")(**kwargs)
-
-    try:
-        from flaggems_sglang.ops.quant_store_kv_mxfp8 import (
-            quant_store_kv_mxfp8,
+    reference_fn = get_reference("quant_store_kv_mxfp8")
+    if flaggems_sglang.vendor_name == "enflame":
+        cpu_kwargs = {
+            key: value.cpu() if isinstance(value, torch.Tensor) else value
+            for key, value in kwargs.items()
+        }
+        expected = tuple(
+            value.to(kwargs["k_cache"].device)
+            for value in reference_fn(**cpu_kwargs)
         )
-    except (ImportError, ModuleNotFoundError):
-        pytest.skip("quantization/quant_store_kv_mxfp8 ops module not found")
-        return
+    else:
+        expected = reference_fn(**kwargs)
+
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    if flaggems_sglang.vendor_name == "enflame":
+        quant_store_kv_mxfp8 = flaggems_sglang.get_op("quant_store_kv_mxfp8")
+        if quant_store_kv_mxfp8 is None:
+            pytest.skip(
+                "quantization/quant_store_kv_mxfp8 ops module not found"
+            )
+            return
+    else:
+        quant_store_kv_mxfp8 = flaggems_sglang.get_op("quant_store_kv_mxfp8")
+        if quant_store_kv_mxfp8 is None:
+            pytest.skip(
+                "quantization/quant_store_kv_mxfp8 ops module not found"
+            )
+            return
 
     try:
         actual = quant_store_kv_mxfp8(**kwargs)

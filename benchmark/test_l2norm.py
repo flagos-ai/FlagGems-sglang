@@ -15,6 +15,7 @@
 """Benchmark for activation_norm/l2norm."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import l2norm as workload
@@ -26,6 +27,13 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     t, d = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU and move.
+        args, _ = workload.build_inputs({"t": t, "d": d}, cur_dtype, "cpu")
+        return tuple(
+            a.to(device) if isinstance(a, torch.Tensor) else a
+            for a in args[:1]
+        )
     args, _ = workload.build_inputs({"t": t, "d": d}, cur_dtype, device)
     # The local benchmark keeps its one-argument ABI (default epsilon).
     return args[:1]

@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -30,7 +31,36 @@ _CHUNK = 64
 
 def _input_fn(shape, cur_dtype, device):
     b, t, h, kdim = shape
-    g = torch.Generator(device=device).manual_seed(9)
+    g = create_generator(device, seed=9)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn/rand reject a CPU generator on device tensors; draw on CPU.
+        q = (
+            torch.randn(
+                b, t, h, kdim, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        k = (
+            torch.randn(
+                b, t, h, kdim, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(cur_dtype)
+            .to(device)
+        )
+        gate = -0.05 * torch.rand(
+            b, t, h, kdim, dtype=torch.float32, device="cpu", generator=g
+        ).to(device)
+        gk = (
+            gate.reshape(b, -1, _CHUNK, h, kdim)
+            .cumsum(dim=2)
+            .reshape(b, t, h, kdim)
+        )
+        beta = torch.rand(
+            b, t, h, dtype=torch.float32, device="cpu", generator=g
+        ).to(device)
+        yield q, k, gk, beta, kdim**-0.5, 1.0, _CHUNK
+        return
     q = torch.randn(
         b, t, h, kdim, dtype=torch.float32, device=device, generator=g
     ).to(cur_dtype)

@@ -688,6 +688,12 @@ def _prune_native(configs, named_args, **kwargs):
                 continue
             if not interleaved and n % bn and bn % n:
                 continue
+            # 910B4: the split (gathered) load path for interleaved layout is
+            # 4-45x slower than the merged (dense) load at every measured
+            # shape, and the tuner's event-based timing cannot resolve the
+            # difference for tiny kernels. Never schedule it.
+            if not merged:
+                continue
         else:
             if bm > triton.next_power_of_2(m) or bn > max(
                 128, triton.next_power_of_2(n)

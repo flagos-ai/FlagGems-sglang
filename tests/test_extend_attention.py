@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -57,17 +58,25 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(B, n_ctx, H_Q, H_KV, D, dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects a CPU generator; draw on CPU then move.
+        rng_device = "cpu"
+    else:
+        rng_device = flaggems_sglang.device
 
     def rnd_int(lo, hi, n):
-        return torch.randint(
+        out = torch.randint(
             lo,
             hi,
             (n,),
             dtype=torch.int32,
-            device=flaggems_sglang.device,
+            device=rng_device,
             generator=g,
         )
+        if rng_device != flaggems_sglang.device:
+            out = out.to(flaggems_sglang.device)
+        return out
 
     b_seq_len_prefix = rnd_int(1, max(2, n_ctx // 2), B)
     b_seq_len_extend = rnd_int(1, max(2, n_ctx // 2), B)
@@ -105,17 +114,22 @@ def _case(B, n_ctx, H_Q, H_KV, D, dtype=torch.bfloat16, seed=0):
         H_KV,
         D,
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.float32,
-    ).to(dtype)
+    )
     v_buffer = torch.randn(
         total_token_num,
         H_KV,
         D,
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.float32,
-    ).to(dtype)
+    )
+    if rng_device != flaggems_sglang.device:
+        k_buffer = k_buffer.to(flaggems_sglang.device)
+        v_buffer = v_buffer.to(flaggems_sglang.device)
+    k_buffer = k_buffer.to(dtype)
+    v_buffer = v_buffer.to(dtype)
 
     k_extend = torch.empty(
         (extend_token_num, H_KV, D), dtype=dtype, device=flaggems_sglang.device
@@ -136,9 +150,9 @@ def _case(B, n_ctx, H_Q, H_KV, D, dtype=torch.bfloat16, seed=0):
         q_extend[es:ee] = torch.randn(
             (ee - es, H_Q, D),
             generator=g,
-            device=flaggems_sglang.device,
+            device=rng_device,
             dtype=torch.float32,
-        ).to(dtype)
+        ).to(device=flaggems_sglang.device, dtype=dtype)
 
     qo_indptr = torch.zeros(
         (B + 1,), dtype=torch.int32, device=flaggems_sglang.device

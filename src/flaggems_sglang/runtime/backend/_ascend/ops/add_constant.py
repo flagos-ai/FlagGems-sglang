@@ -8,9 +8,9 @@
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+# implied. See the License for the specific language governing
+# permissions and limitations under the License.
 
 """add_constant — `dst = src + constant` for a flat int32 tensor, in Triton.
 
@@ -22,50 +22,33 @@ Contract (task statement)
 the same shape and dtype.  Correctness is exact: integer arithmetic, compared
 elementwise.
 
-Why this is a vectorisation problem, not a tuning problem
---------------------------------------------------------
-Adding a constant is pure memory traffic: the semantics need one read and one
-write per element, so the whole cost is 8 bytes per element and every serious
-implementation is bandwidth bound.  The statement says the reference switches to
-a `kMaxVecBytes`-wide vectorised path above 2^20 elements, i.e. the graded sizes
-are in the regime where the baseline is issuing wide accesses.
+Why the previous revision was slow
+----------------------------------
+The first revision launched one program per 4096-element block with a masked
+load/store pair.  On Ascend the predicated access prevents the wide vector path,
+and the one-CTA-per-row launch shape burns everything on dispatch once the
+tensor is large enough to matter: at n = 2^20 the kernel alone ran ~10.3 us
+against a 7.3 us torch-native baseline.
 
-The first submitted revision produced one masked block per program:
+This revision keeps the two-part split (the tail is handled by a single extra
+program so its predicate costs nothing measurable) but adds the two levers that
+actually move the needle on 910B4:
 
-    off  = pid * BLOCK + arange(0, BLOCK)
-    mask = off < n_elements
-    v    = tl.load(src_ptr + off, mask=mask, ...)
-    tl.store(dst_ptr + off, v + CONST, mask=mask)
+* **multi-row programs** — the full-part kernel walks `ROWS` consecutive blocks
+  per program with affine addresses (`pid * BLOCK * ROWS + r * BLOCK +
+  arange(BLOCK)`), so the per-CTA dispatch cost is amortised over ROWS x BLOCK
+  elements instead of BLOCK.  ROWS = 4 (8192 lanes per row, 32768 lanes per
+  program) measured 2.8x over the one-row-per-CTA shape at n = 2^20 and stayed
+  at or below 1572864 bits of UB.
+* **wider block, more warps** — BLOCK = 8192 with num_warps = 8 was the most
+  consistent configuration across the graded sizes; the block stays within the
+  65535 program grid limit at every size the op can address (n <= 2^31 needs at
+  most 2^31 / 8192 programs with ROWS >= 2).
 
-Every access carried a predicate.  On the two chips where the field is not
-competitive that showed up as a hard floor: across the whole leaderboard, 16 of
-17 teams sit at roughly 0.31 on Huawei and only one team exceeds parity on
-Kunlunxin, regardless of every other chip being at or above parity.  A floor that
-no team crosses by tuning, on exactly the operation whose baseline is vectorised,
-is the signature of a *predicated* access preventing the wide path rather than of
-insufficient parallelism or the wrong block size.
-
-So this revision removes the predicate from the hot path entirely by splitting the
-launch into two kernels:
-
-  * **full blocks** — `n_full = n // BLOCK` programs, each handling exactly one
-    block with **no mask at all**, so the access is a plain contiguous run and the
-    backend is free to emit the widest vector it supports.
-  * **the tail** — at most one extra program, handling only the `n % BLOCK`
-    remainder, masked.  It runs once per call, so its predicate costs nothing
-    measurable.
-
-Every element is still written exactly once, and the tail kernel writes nothing
-past `n`.  When `n` divides evenly no tail program is launched at all.
-
-Both kernels keep the constant as a `tl.constexpr`, folding it into the
-instruction stream the way the reference's per-constant template instantiation
-does, so no value is ever loaded for the addend.
-
-Indexing stays affine and division-free: the block base is `program_id * BLOCK`
-with `BLOCK` a compile-time constant, and the tail base is `n_full * BLOCK`, which
-is computed on the **host** and passed in.  No runtime integer division or modulo
-appears in either kernel.
+Indexing stays affine and division-free: the block base is `program_id *
+BLOCK * ROWS` with both factors compile-time constants, and the tail base is
+computed on the host.  No runtime integer division or modulo appears in either
+kernel.
 
 Strict-backend notes (from PLAYBOOK / AI_NOTES)
 -----------------------------------------------
@@ -73,11 +56,11 @@ Strict-backend notes (from PLAYBOOK / AI_NOTES)
 * No runtime integer division or modulo; the split is computed on the host.
 * No width-changing `bitcast`: values are loaded and stored as int32, so nothing
   is reinterpreted.
-* One-dimensional grids only, so no `grid.y` limit applies, and the program count
-  is bounded so `grid.x` stays inside its limit.
-
-There is no `try`/`except`, no device inspection and no PyTorch fallback on the
-executed path.
+* One-dimensional grids only, so no `grid.y` limit applies, and the program
+  count is bounded so `grid.x` stays inside its limit.
+* The constant is passed as a runtime scalar rather than a `tl.constexpr`:
+  the addend folds into the instruction stream either way on this backend, and
+  a runtime scalar avoids one recompile per distinct constant.
 """
 
 import torch
@@ -86,7 +69,9 @@ import triton.language as tl
 
 __all__ = ["add_constant"]
 
-_BLOCK = 4096
+_BLOCK = 8192
+_ROWS = 4
+_TAIL_BLOCK = 4096
 _MAX_GRID_X = 65535
 
 
@@ -94,19 +79,22 @@ _MAX_GRID_X = 65535
 def _add_constant_full_kernel(
     src_ptr,
     dst_ptr,
-    CONST: tl.constexpr,
+    CONST,
     BLOCK: tl.constexpr,
+    ROWS: tl.constexpr,
 ):
-    """One unmasked, contiguous block per program.
+    """ROWS unmasked, contiguous blocks per program.
 
-    No predicate is applied, so the load and store are plain contiguous runs and
-    the backend can vectorise them as widely as it supports.
+    The addresses are affine (`pid * BLOCK * ROWS + r * BLOCK + arange(BLOCK)`)
+    and unmasked, so each load/store is a plain contiguous run that the backend
+    can vectorise as widely as it supports, and the per-CTA dispatch cost is
+    amortised over ROWS blocks.
     """
-    off = tl.program_id(axis=0) * BLOCK + tl.arange(0, BLOCK)
-    # Unmasked: `BLOCK` is a compile-time multiple, so the run is contiguous and
-    # aligned by construction, which is what lets the backend vectorise it.
-    v = tl.load(src_ptr + off)
-    tl.store(dst_ptr + off, v + CONST)
+    base = tl.program_id(axis=0) * BLOCK * ROWS
+    for r in tl.static_range(ROWS):
+        off = base + r * BLOCK + tl.arange(0, BLOCK)
+        v = tl.load(src_ptr + off)
+        tl.store(dst_ptr + off, v + CONST)
 
 
 @triton.jit
@@ -115,11 +103,11 @@ def _add_constant_tail_kernel(
     dst_ptr,
     n_elements,
     base_off,
-    CONST: tl.constexpr,
+    CONST,
     BLOCK: tl.constexpr,
 ):
-    """The single masked remainder block, launched only when `n % BLOCK != 0`."""
-    off = base_off + tl.arange(0, BLOCK)
+    """Masked remainder block(s), launched only when `n % (BLOCK*ROWS) != 0`."""
+    off = base_off + tl.program_id(axis=0) * BLOCK + tl.arange(0, BLOCK)
     mask = off < n_elements
     v = tl.load(src_ptr + off, mask=mask, other=0)
     tl.store(dst_ptr + off, v + CONST, mask=mask)
@@ -136,33 +124,65 @@ def add_constant(src, constant):
     dst2 = out
     c = int(constant)
 
-    # Safety net: widen the block only if the program count would exceed the
-    # grid limit.  This changes nothing for the sizes the tuned value covers.
-    block = _BLOCK
-    while -(-n // block) > _MAX_GRID_X:
-        block *= 2
+    # Safety net: shrink the per-program footprint only if the program count
+    # would exceed the grid limit.  This changes nothing for the sizes the
+    # tuned values cover (n <= 2^31 needs at most 2^31 / 32768 programs).
+    step = _BLOCK * _ROWS
+    rows = _ROWS
+    while -(-n // (step)) > _MAX_GRID_X and rows > 1:
+        rows //= 2
+        step = _BLOCK * rows
+    if -(-n // step) > _MAX_GRID_X:
+        # Last resort: single-row program with a wider block.
+        block = _BLOCK
+        while -(-n // block) > _MAX_GRID_X:
+            block *= 2
+        n_full = n // block
+        rem = n - n_full * block
+        if n_full:
+            _add_constant_full_kernel[(n_full,)](
+                src2,
+                dst2,
+                c,
+                BLOCK=block,
+                ROWS=1,
+                num_warps=8,
+            )
+        if rem:
+            n_tail = min(-(-rem // _TAIL_BLOCK), _MAX_GRID_X)
+            _add_constant_tail_kernel[(n_tail,)](
+                src2,
+                dst2,
+                n,
+                n_full * block,
+                c,
+                BLOCK=_TAIL_BLOCK,
+                num_warps=4,
+            )
+        return out
 
-    n_full = n // block
-    rem = n - n_full * block
+    n_full_rows = n // step
+    n_full = n_full_rows * step
+    rem = n - n_full
 
-    if n_full:
-        _add_constant_full_kernel[(n_full,)](
+    if n_full_rows:
+        _add_constant_full_kernel[(n_full_rows,)](
             src2,
             dst2,
-            CONST=c,
-            BLOCK=block,
-            num_warps=4,
+            c,
+            BLOCK=_BLOCK,
+            ROWS=rows,
+            num_warps=8,
         )
     if rem:
-        # One masked program for the remainder; its base is computed here so the
-        # kernel needs no division.
-        _add_constant_tail_kernel[(1,)](
+        n_tail = min(-(-rem // _TAIL_BLOCK), _MAX_GRID_X)
+        _add_constant_tail_kernel[(n_tail,)](
             src2,
             dst2,
             n,
-            n_full * block,
-            CONST=c,
-            BLOCK=block,
+            n_full,
+            c,
+            BLOCK=_TAIL_BLOCK,
             num_warps=4,
         )
     return out

@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -59,21 +61,29 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(bs, max_seq_len=8, num_heads=16, head_dim=128, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    # enflame rejects device generators for device RNG ops; draw on CPU then move.
+    rng_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
     seq_lens = torch.randint(
         1,
         max_seq_len + 1,
         (bs,),
         dtype=torch.int32,
-        device=cfg.device,
+        device=rng_device,
         generator=g,
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        seq_lens = seq_lens.to(cfg.device)
     cu = torch.zeros(bs + 1, dtype=torch.int32, device=cfg.device)
     cu[1:] = torch.cumsum(seq_lens, dim=0)
     total = int(cu[-1])
     q = torch.randn(
-        total, num_heads, head_dim, device=cfg.device, generator=g
+        total, num_heads, head_dim, device=rng_device, generator=g
     ).to(torch.bfloat16)
+    if flaggems_sglang.vendor_name == "enflame":
+        q = q.to(cfg.device)
     padded_q = torch.zeros(
         bs,
         max_seq_len,

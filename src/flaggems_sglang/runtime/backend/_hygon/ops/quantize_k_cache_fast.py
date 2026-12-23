@@ -78,8 +78,8 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
     NG: tl.constexpr = D // G
     END: tl.constexpr = D + NG * 4
     WIDTH: tl.constexpr = END + DR * 2
-    BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-    BC: tl.constexpr = tr.next_power_of_2(G // P)
+    BG: tl.constexpr = 1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+    BC: tl.constexpr = 1 << (G // P - 1).bit_length() if G // P > 0 else 0
     groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
     rows = groups // NG
     tiles = groups % NG
@@ -94,9 +94,14 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
         and BG == BR * NG
         and (BC == G)
         and (DR % NG == 0)
-        and (tr.next_power_of_2(DR // NG) == DR // NG)
+        and (
+            (1 << (DR // NG - 1).bit_length() if DR // NG > 0 else 0)
+            == DR // NG
+        )
     ):
-        rc = tl.arange(0, tr.next_power_of_2(DR // NG))
+        rc = tl.arange(
+            0, (1 << (DR // NG - 1).bit_length() if DR // NG > 0 else 0)
+        )
         x = tl.load(
             X + rows[:, None] * XS + (tiles[:, None] * G + c[None, :]) * XC
         ).to(tl.float32)
@@ -185,7 +190,7 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
             )
         if N >= 768 and N < 4096:
             rr = tl.program_id(0) * BR + tl.arange(0, BR)
-            rc = tl.arange(0, tr.next_power_of_2(DR))
+            rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
             rmask = (rr[:, None] < N) & (rc[None, :] < DR)
             rope = tl.load(
                 R.to(tl.pointer_type(tl.int16))
@@ -218,7 +223,7 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
         )
         if N < 768 or N >= 4096:
             rr = tl.program_id(0) * BR + tl.arange(0, BR)
-            rc = tl.arange(0, tr.next_power_of_2(DR))
+            rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
             rmask = (rr[:, None] < N) & (rc[None, :] < DR)
             rope = tl.load(
                 R.to(tl.pointer_type(tl.int16))

@@ -79,11 +79,11 @@ def _packq(
 ):
     s = tl.program_id(0)
     h = tl.program_id(1)
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     a = tl.load(Q + s * Q0 + h * Q1 + d * Q2, (h < H) & (d < V), 0)
     tl.store(O + (s * HP + h) * DP + d, _decode(a, FNUZ), d < V)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2(D - V))
+        r = tl.arange(0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0))
         b = tl.load(R + s * R0 + h * R1 + r * R2, (h < H) & (r < D - V), 0)
         tl.store(O + (s * HP + h) * DP + V + r, _decode(b, FNUZ), r < D - V)
     if DP > D:
@@ -111,7 +111,7 @@ def _packk(
     ROWS: tl.constexpr,
 ):
     lanes = tl.arange(0, ROWS)
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     for block in range(
         tl.program_id(0), triton.cdiv(S * TP, ROWS), tl.num_programs(0)
     ):
@@ -131,7 +131,9 @@ def _packk(
             (row[:, None] < S * TP) & (d[None, :] < V),
         )
         if D > V:
-            r = tl.arange(0, triton.next_power_of_2(D - V))
+            r = tl.arange(
+                0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0)
+            )
             b = tl.load(
                 K + tl.maximum(idx[:, None], 0) * K0 + (V + r[None, :]) * K2,
                 r[None, :] < D - V,
@@ -265,11 +267,11 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
             triton.next_power_of_2(dp),
             s,
             d_v,
-            4,
+            16,
             s * hp,
-            min(triton.cdiv(s * tp, 4), 40),
+            min(triton.cdiv(s * tp, 16), 320),
             num_warps=4,
-            grid=(s * hp + min(triton.cdiv(s * tp, 4), 40),),
+            grid=(s * hp + min(triton.cdiv(s * tp, 16), 320),),
             warmup=False,
         )
     else:
@@ -341,9 +343,9 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
                 triton.next_power_of_2(dp),
                 s,
                 d_v,
-                4,
+                16,
                 num_warps=4,
-                grid=(min(triton.cdiv(s * tp, 4), 40),),
+                grid=(min(triton.cdiv(s * tp, 16), 320),),
                 warmup=False,
             )
     if fused:
@@ -362,8 +364,8 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
             indices.stride(2),
             sm_scale,
             triton.next_power_of_2(tp),
-            128,
-            grid=(s, hp // 16, triton.cdiv(d_v, 128)),
+            256,
+            grid=(s, hp // 16, triton.cdiv(d_v, 256)),
             num_warps=4,
             num_stages=1,
             warmup=False,
@@ -389,6 +391,7 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
         warmup=False,
     )
     if tp <= 256 or (tp <= 512 and s * triton.cdiv(h, 16) <= 16):
+        bv2 = 128 if tp == 256 else (32 if tp > 256 else 64)
         _softmax_pv.run(
             a,
             k,
@@ -399,10 +402,10 @@ def triton_sparse_mla_fwd(q_nope, q_rope, kv, indices, sm_scale, d_v):
             d_v,
             tp,
             triton.next_power_of_2(tp),
-            32 if tp > 256 else 64,
+            bv2,
             num_warps=4,
             num_stages=1,
-            grid=(s, hp // 16, triton.cdiv(d_v, 32 if tp > 256 else 64)),
+            grid=(s, hp // 16, triton.cdiv(d_v, bv2)),
             warmup=False,
         )
     else:
@@ -498,11 +501,11 @@ def _packq_at(
     s,
     h,
 ):
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     a = tl.load(Q + s * Q0 + h * Q1 + d * Q2, (h < H) & (d < V), 0)
     tl.store(O + (s * HP + h) * DP + d, _decode(a, FNUZ), d < V)
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2(D - V))
+        r = tl.arange(0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0))
         b = tl.load(R + s * R0 + h * R1 + r * R2, (h < H) & (r < D - V), 0)
         tl.store(O + (s * HP + h) * DP + V + r, _decode(b, FNUZ), r < D - V)
     if DP > D:
@@ -532,7 +535,7 @@ def _packk_at(
     npg: tl.constexpr,
 ):
     lanes = tl.arange(0, ROWS)
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     for block in range(pid, triton.cdiv(S * TP, ROWS), npg):
         row = block * ROWS + lanes
         s = row // TP
@@ -550,7 +553,9 @@ def _packk_at(
             (row[:, None] < S * TP) & (d[None, :] < V),
         )
         if D > V:
-            r = tl.arange(0, triton.next_power_of_2(D - V))
+            r = tl.arange(
+                0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0)
+            )
             b = tl.load(
                 K + tl.maximum(idx[:, None], 0) * K0 + (V + r[None, :]) * K2,
                 r[None, :] < D - V,
@@ -668,7 +673,7 @@ def _predecode_table(
     ROWS: tl.constexpr,
 ):
     row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
-    d = tl.arange(0, triton.next_power_of_2(V))
+    d = tl.arange(0, (1 << (V - 1).bit_length() if V > 0 else 0))
     a = tl.load(
         K + row[:, None] * K0 + d[None, :] * K2,
         (row[:, None] < N) & (d[None, :] < V),
@@ -680,7 +685,7 @@ def _predecode_table(
         (row[:, None] < N) & (d[None, :] < V),
     )
     if D > V:
-        r = tl.arange(0, triton.next_power_of_2(D - V))
+        r = tl.arange(0, (1 << (D - V - 1).bit_length() if D - V > 0 else 0))
         b = tl.load(
             K + row[:, None] * K0 + (V + r[None, :]) * K2,
             (row[:, None] < N) & (r[None, :] < D - V),

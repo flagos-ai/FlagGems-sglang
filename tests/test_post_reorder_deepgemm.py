@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -61,29 +63,40 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(
     num_tokens, topk=8, hidden=4096, num_experts=32, scaling=1.0, seed=0
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device randn rejects the CPU generator from create_generator.
+    src = "cpu" if enflame else cfg.device
+    g = create_generator(src, seed=seed)
     n = num_tokens * topk
-    down = torch.randn(n, hidden, device=cfg.device, generator=g).to(
-        torch.bfloat16
-    )
+    down = torch.randn(n, hidden, device=src, generator=g).to(torch.bfloat16)
     # -1 marks padded slots; num_experts is the fused shared expert.
     ids = torch.randint(
         -1,
         num_experts + 1,
         (num_tokens, topk),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     dst = (
-        torch.randperm(
-            n, generator=torch.Generator(device="cpu").manual_seed(seed)
-        )
+        torch.randperm(n, generator=create_generator("cpu", seed=seed))
         .to(cfg.device)
         .reshape(num_tokens, topk)
     )
+    if enflame:
+        down = down.to(cfg.device)
+        ids = ids.to(cfg.device)
     dst = torch.where(ids >= 0, dst.to(torch.int32), torch.zeros_like(ids))
+    weights = torch.rand(
+        num_tokens,
+        topk,
+        dtype=torch.float32,
+        device=src,
+        generator=g,
+    )
+    if enflame:
+        weights = weights.to(cfg.device)
     return dict(
         down_output=down,
         output=torch.zeros(
@@ -91,13 +104,7 @@ def _case(
         ),
         src2dst=dst.to(torch.int32),
         topk_ids=ids,
-        topk_weights=torch.rand(
-            num_tokens,
-            topk,
-            dtype=torch.float32,
-            device=cfg.device,
-            generator=g,
-        ),
+        topk_weights=weights,
         topk=topk,
         num_tokens=num_tokens,
         hidden_size=hidden,

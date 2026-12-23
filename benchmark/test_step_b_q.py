@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference._lora_batch_utils import make_batch_info
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -29,22 +30,41 @@ MORE_SHAPES = [((256,) * 4, 2, 128, 16, 512)]
 
 def _input_fn(shape, cur_dtype, device):
     seg_lens, num_lora, h, rank, kv_lora_rank = shape
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
     s = sum(seg_lens)
-    q_lora_a = torch.randn(
-        s, h, rank, generator=g, device=device, dtype=torch.float32
-    ).to(cur_dtype)
-    a_buf = torch.randn(
-        num_lora,
-        rank,
-        kv_lora_rank,
-        generator=g,
-        device=device,
-        dtype=torch.float32,
-    ).to(cur_dtype)
-    base_output = torch.randn(
-        s, h, kv_lora_rank, generator=g, device=device, dtype=torch.float32
-    ).to(cur_dtype)
+    # enflame device RNG rejects the CPU generator returned by create_generator.
+    rng_device = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
+    q_lora_a = (
+        torch.randn(
+            s, h, rank, generator=g, device=rng_device, dtype=torch.float32
+        )
+        .to(device)
+        .to(cur_dtype)
+    )
+    a_buf = (
+        torch.randn(
+            num_lora,
+            rank,
+            kv_lora_rank,
+            generator=g,
+            device=rng_device,
+            dtype=torch.float32,
+        )
+        .to(device)
+        .to(cur_dtype)
+    )
+    base_output = (
+        torch.randn(
+            s,
+            h,
+            kv_lora_rank,
+            generator=g,
+            device=rng_device,
+            dtype=torch.float32,
+        )
+        .to(device)
+        .to(cur_dtype)
+    )
     batch_info = make_batch_info(
         list(seg_lens),
         [i % num_lora for i in range(len(seg_lens))],

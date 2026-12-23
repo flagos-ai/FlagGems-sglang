@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -57,14 +58,21 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(shape, dtype=torch.float16, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
-    x = torch.randn(
-        *shape, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    rows = shape[0]
-    tau = 0.5 + torch.rand(
-        rows, generator=g, device=flaggems_sglang.device, dtype=torch.float32
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame rejects device generators; draw on CPU and move to the target device.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
     )
+    x = torch.randn(*shape, generator=g, device=src, dtype=torch.float32).to(
+        dtype
+    )
+    rows = shape[0]
+    tau = 0.5 + torch.rand(rows, generator=g, device=src, dtype=torch.float32)
+    if src != flaggems_sglang.device:
+        x = x.to(flaggems_sglang.device)
+        tau = tau.to(flaggems_sglang.device)
     return dict(x=x, tau=tau, check=assert_close)
 
 

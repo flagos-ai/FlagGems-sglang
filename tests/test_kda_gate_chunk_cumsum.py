@@ -17,7 +17,9 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -69,7 +71,39 @@ def _case(
     scale=None,
     lower_bound=None,
 ):
-    gen = torch.Generator(device=cfg.device).manual_seed(seed)
+    gen = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for device tensors; draw on CPU then move.
+        g = (
+            torch.randn(
+                b, t, h, s, dtype=torch.float32, device="cpu", generator=gen
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        a_log = (
+            torch.randn(h, dtype=torch.float32, device="cpu", generator=gen)
+            * 0.5
+        ).to(cfg.device)
+        dt_bias = (
+            (
+                torch.randn(
+                    h * s, dtype=torch.float32, device="cpu", generator=gen
+                )
+                * 0.1
+            ).to(cfg.device)
+            if bias
+            else None
+        )
+        return dict(
+            g=g.contiguous(),
+            A_log=a_log,
+            chunk_size=chunk_size,
+            scale=scale,
+            dt_bias=dt_bias,
+            lower_bound=lower_bound,
+            check=_check,
+        )
     g = torch.randn(
         b, t, h, s, dtype=torch.float32, device=cfg.device, generator=gen
     ).to(torch.bfloat16)

@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -61,25 +63,32 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(
     num_tokens, top_k=8, hidden=4096, num_experts=32, num_zero=8, seed=0
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame rejects the CPU generator from create_generator on device draws.
+    src = "cpu" if enflame else cfg.device
+    g = create_generator(cfg.device, seed=seed)
     idx = torch.randint(
         0,
         num_experts + num_zero,
         (num_tokens, top_k),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
     scales = torch.rand(
         num_tokens,
         top_k,
         dtype=torch.float32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
-    h = torch.randn(num_tokens, hidden, device=cfg.device, generator=g).to(
+    h = torch.randn(num_tokens, hidden, device=src, generator=g).to(
         torch.bfloat16
     )
+    if enflame:
+        idx = idx.to(cfg.device)
+        scales = scales.to(cfg.device)
+        h = h.to(cfg.device)
     return dict(
         expert_indices=idx,
         expert_scales=scales,

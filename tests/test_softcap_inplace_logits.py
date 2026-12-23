@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -58,7 +59,19 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _logits(m, n, dtype=torch.float32, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects the CPU generator from create_generator.
+        return (
+            torch.randn(
+                m,
+                n,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            * 20
+        ).to(device=flaggems_sglang.device, dtype=dtype)
     return (
         torch.randn(
             m,

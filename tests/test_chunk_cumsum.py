@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -73,21 +74,26 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     seqlen = nchunks * chunk_size
     dt = torch.randn(
         batch,
         seqlen,
         nheads,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
     a = (
         -torch.rand(
             nheads,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
         - 0.1
@@ -97,9 +103,14 @@ def _case(
         bias = torch.randn(
             nheads,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
+    if src != flaggems_sglang.device:
+        dt = dt.to(flaggems_sglang.device)
+        a = a.to(flaggems_sglang.device)
+        if bias is not None:
+            bias = bias.to(flaggems_sglang.device)
     return dict(
         dt=dt,
         A=a,

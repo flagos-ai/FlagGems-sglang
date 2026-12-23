@@ -115,11 +115,16 @@ def _chunk_state_persistent_kernel(
     BLOCK_P: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    FULL_TILES: tl.constexpr,
+    OUT_2D: tl.constexpr,
+    H_TILES_PER_TASK: tl.constexpr,
 ):
     block_m: tl.constexpr = HEADS_PER_TILE * BLOCK_P
     num_pid_n: tl.constexpr = tl.cdiv(DSTATE, BLOCK_N)
     num_pid_p: tl.constexpr = tl.cdiv(HEADDIM, BLOCK_P)
-    num_pid_h: tl.constexpr = tl.cdiv(RATIO, HEADS_PER_TILE)
+    num_h_groups: tl.constexpr = (
+        tl.cdiv(RATIO, HEADS_PER_TILE) // H_TILES_PER_TASK
+    )
     program_id = tl.program_id(0)
     num_programs = tl.num_programs(0)
     offs_head_base = tl.arange(0, HEADS_PER_TILE)
@@ -133,18 +138,15 @@ def _chunk_state_persistent_kernel(
         task_left = task_left // num_pid_n
         pid_p = task_left % num_pid_p
         task_left = task_left // num_pid_p
-        pid_h = task_left % num_pid_h
-        task_left = task_left // num_pid_h
+        pid_hg = task_left % num_h_groups
+        task_left = task_left // num_h_groups
         pid_group = task_left % NGROUPS
         task_left = task_left // NGROUPS
         pid_chunk = task_left % NCHUNKS
         pid_batch = task_left // NCHUNKS
 
-        head_local = pid_h * HEADS_PER_TILE + offs_head_base
-        offs_head = pid_group * RATIO + head_local
         offs_p = pid_p * BLOCK_P + offs_p_base
         offs_n = pid_n * BLOCK_N + offs_n_base
-        head_ok = head_local < RATIO
         p_ok = offs_p < HEADDIM
         n_ok = offs_n < DSTATE
         k_ok = offs_k < CHUNK_SIZE
@@ -153,13 +155,6 @@ def _chunk_state_persistent_kernel(
         # seqlen axis) is folded into every pointer as a scalar, so tile
         # lanes stay affine with pure upper-bound masks only.
         chunk_base = pid_chunk * CHUNK_SIZE
-        x_ptrs = (
-            x_ptr
-            + pid_batch * STRIDE_X_BATCH
-            + offs_head[:, None, None] * STRIDE_X_HEAD
-            + offs_p[None, :, None] * STRIDE_X_HDIM
-            + (chunk_base + offs_k[None, None, :]) * STRIDE_X_SEQ
-        )
         b_ptrs = (
             b_ptr
             + pid_batch * STRIDE_B_BATCH
@@ -167,80 +162,124 @@ def _chunk_state_persistent_kernel(
             + offs_n[None, :] * STRIDE_B_DSTATE
             + (chunk_base + offs_k[:, None]) * STRIDE_B_SEQ
         )
-        dt_ptrs = (
-            dt_ptr
-            + pid_batch * STRIDE_DT_BATCH
-            + pid_chunk * STRIDE_DT_CHUNK
-            + offs_head[:, None] * STRIDE_DT_HEAD
-            + offs_k[None, :] * STRIDE_DT_TOKEN
-        )
-        da_ptrs = (
-            da_ptr
-            + pid_batch * STRIDE_DA_BATCH
-            + pid_chunk * STRIDE_DA_CHUNK
-            + offs_head[:, None] * STRIDE_DA_HEAD
-            + offs_k[None, :] * STRIDE_DA_TOKEN
-        )
-        da_last = tl.load(
-            da_ptr
-            + pid_batch * STRIDE_DA_BATCH
-            + pid_chunk * STRIDE_DA_CHUNK
-            + offs_head * STRIDE_DA_HEAD
-            + (CHUNK_SIZE - 1) * STRIDE_DA_TOKEN,
-            mask=head_ok,
-            other=0.0,
-        ).to(tl.float32)
+        if FULL_TILES:
+            b = tl.load(b_ptrs).to(tl.float16)
+        else:
+            b = tl.load(
+                b_ptrs,
+                mask=k_ok[:, None] & n_ok[None, :],
+                other=0.0,
+            ).to(tl.float16)
 
-        x = tl.load(
-            x_ptrs,
-            mask=(
-                head_ok[:, None, None]
-                & p_ok[None, :, None]
-                & k_ok[None, None, :]
-            ),
-            other=0.0,
-        )
-        b = tl.load(
-            b_ptrs,
-            mask=k_ok[:, None] & n_ok[None, :],
-            other=0.0,
-        )
-        dt = tl.load(
-            dt_ptrs,
-            mask=head_ok[:, None] & k_ok[None, :],
-            other=0.0,
-        ).to(tl.float32)
-        da = tl.load(
-            da_ptrs,
-            mask=head_ok[:, None] & k_ok[None, :],
-            other=0.0,
-        ).to(tl.float32)
-        scale = tl.where(
-            k_ok[None, :],
-            tl.exp(da_last[:, None] - da) * dt,
-            0.0,
-        )
-        a = (x * scale[:, None, :]).to(tl.float16).reshape((block_m, BLOCK_K))
-        acc = tl.dot(a, b.to(tl.float16))
+        for hsub in tl.static_range(H_TILES_PER_TASK):
+            pid_h = pid_hg * H_TILES_PER_TASK + hsub
+            head_local = pid_h * HEADS_PER_TILE + offs_head_base
+            offs_head = pid_group * RATIO + head_local
+            head_ok = head_local < RATIO
 
-        acc = acc.reshape((HEADS_PER_TILE, BLOCK_P, BLOCK_N))
-        out_ptrs = (
-            out_ptr
-            + pid_batch * STRIDE_OUT_BATCH
-            + pid_chunk * STRIDE_OUT_CHUNK
-            + offs_head[:, None, None] * STRIDE_OUT_HEAD
-            + offs_p[None, :, None] * STRIDE_OUT_HDIM
-            + offs_n[None, None, :] * STRIDE_OUT_DSTATE
-        )
-        tl.store(
-            out_ptrs,
-            acc,
-            mask=(
-                head_ok[:, None, None]
-                & p_ok[None, :, None]
-                & n_ok[None, None, :]
-            ),
-        )
+            x_ptrs = (
+                x_ptr
+                + pid_batch * STRIDE_X_BATCH
+                + offs_head[:, None, None] * STRIDE_X_HEAD
+                + offs_p[None, :, None] * STRIDE_X_HDIM
+                + (chunk_base + offs_k[None, None, :]) * STRIDE_X_SEQ
+            )
+            dt_ptrs = (
+                dt_ptr
+                + pid_batch * STRIDE_DT_BATCH
+                + pid_chunk * STRIDE_DT_CHUNK
+                + offs_head[:, None] * STRIDE_DT_HEAD
+                + offs_k[None, :] * STRIDE_DT_TOKEN
+            )
+            da_ptrs = (
+                da_ptr
+                + pid_batch * STRIDE_DA_BATCH
+                + pid_chunk * STRIDE_DA_CHUNK
+                + offs_head[:, None] * STRIDE_DA_HEAD
+                + offs_k[None, :] * STRIDE_DA_TOKEN
+            )
+            da_last_ptrs = (
+                da_ptr
+                + pid_batch * STRIDE_DA_BATCH
+                + pid_chunk * STRIDE_DA_CHUNK
+                + offs_head * STRIDE_DA_HEAD
+                + (CHUNK_SIZE - 1) * STRIDE_DA_TOKEN
+            )
+            if FULL_TILES:
+                da_last = tl.load(da_last_ptrs).to(tl.float32)
+                x = tl.load(x_ptrs)
+                dt = tl.load(dt_ptrs).to(tl.float32)
+                da = tl.load(da_ptrs).to(tl.float32)
+                scale = tl.exp(da_last[:, None] - da) * dt
+            else:
+                da_last = tl.load(da_last_ptrs, mask=head_ok, other=0.0).to(
+                    tl.float32
+                )
+                x = tl.load(
+                    x_ptrs,
+                    mask=(
+                        head_ok[:, None, None]
+                        & p_ok[None, :, None]
+                        & k_ok[None, None, :]
+                    ),
+                    other=0.0,
+                )
+                dt = tl.load(
+                    dt_ptrs,
+                    mask=head_ok[:, None] & k_ok[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                da = tl.load(
+                    da_ptrs,
+                    mask=head_ok[:, None] & k_ok[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                scale = tl.where(
+                    k_ok[None, :],
+                    tl.exp(da_last[:, None] - da) * dt,
+                    0.0,
+                )
+            a = (
+                (x * scale[:, None, :])
+                .to(tl.float16)
+                .reshape((block_m, BLOCK_K))
+            )
+            acc = tl.dot(a, b)
+
+            if OUT_2D:
+                offs_r = tl.arange(0, block_m)
+                out_ptrs_2d = (
+                    out_ptr
+                    + pid_batch * STRIDE_OUT_BATCH
+                    + pid_chunk * STRIDE_OUT_CHUNK
+                    + (pid_group * RATIO + pid_h * HEADS_PER_TILE)
+                    * STRIDE_OUT_HEAD
+                    + offs_r[:, None] * BLOCK_N
+                    + offs_n[None, :]
+                )
+                tl.store(out_ptrs_2d, acc)
+            else:
+                acc = acc.reshape((HEADS_PER_TILE, BLOCK_P, BLOCK_N))
+                out_ptrs = (
+                    out_ptr
+                    + pid_batch * STRIDE_OUT_BATCH
+                    + pid_chunk * STRIDE_OUT_CHUNK
+                    + offs_head[:, None, None] * STRIDE_OUT_HEAD
+                    + offs_p[None, :, None] * STRIDE_OUT_HDIM
+                    + offs_n[None, None, :] * STRIDE_OUT_DSTATE
+                )
+                if FULL_TILES:
+                    tl.store(out_ptrs, acc)
+                else:
+                    tl.store(
+                        out_ptrs,
+                        acc,
+                        mask=(
+                            head_ok[:, None, None]
+                            & p_ok[None, :, None]
+                            & n_ok[None, None, :]
+                        ),
+                    )
 
 
 @triton.jit
@@ -397,28 +436,57 @@ def chunk_state(B, x, dt, dA_cumsum):
         dtype=torch.float32,
     )
 
+    chunk_pow2 = (
+        chunk_size >= 16
+        and chunk_size <= 256
+        and (chunk_size & (chunk_size - 1)) == 0
+    )
     regular = (
         x.dtype != torch.float32
-        and 128 <= chunk_size <= 256
-        and headdim >= 32
-        and dstate >= 32
-        and chunk_size % 16 == 0
+        and (
+            (128 <= chunk_size <= 256 and chunk_size % 16 == 0)
+            or chunk_pow2
+            or chunk_size == 8
+        )
+        and headdim >= 16
         and headdim % 16 == 0
-        and dstate % 16 == 0
+        and dstate >= 8
+        and dstate % 8 == 0
     )
     if regular:
         block_p = max(16, min(128, triton.next_power_of_2(headdim)))
         heads_per_tile = _heads_per_tile(ratio, block_p)
         block_n = 128 if dstate % 128 == 0 else 64
-        block_k = 128 if chunk_size <= 128 else 256
-        num_tasks = (
+        if dstate < 64:
+            block_n = max(16, triton.next_power_of_2(dstate))
+        block_k = min(256, max(16, triton.next_power_of_2(chunk_size)))
+        full_tiles = (
+            headdim == block_p
+            and dstate == block_n
+            and ratio % heads_per_tile == 0
+            and chunk_size == block_k
+        )
+        out_2d = (
+            full_tiles
+            and states.stride(4) == 1
+            and states.stride(3) == dstate
+            and states.stride(2) == headdim * dstate
+        )
+        num_pid_h = triton.cdiv(ratio, heads_per_tile)
+        base_tasks = (
             batch
             * nchunks
             * ngroups
-            * triton.cdiv(ratio, heads_per_tile)
+            * num_pid_h
             * triton.cdiv(headdim, block_p)
             * triton.cdiv(dstate, block_n)
         )
+        h_tiles_per_task = (
+            2
+            if (num_pid_h % 2 == 0 and base_tasks // 2 >= _PERSISTENT_PROGRAMS)
+            else 1
+        )
+        num_tasks = base_tasks // h_tiles_per_task
         num_programs = min(num_tasks, _PERSISTENT_PROGRAMS)
         _chunk_state_persistent_kernel[(num_programs,)](
             x,
@@ -458,6 +526,9 @@ def chunk_state(B, x, dt, dA_cumsum):
             block_p,
             block_n,
             block_k,
+            full_tiles,
+            out_2d,
+            h_tiles_per_task,
             num_warps=_PERSISTENT_WARPS,
             num_stages=1,
         )

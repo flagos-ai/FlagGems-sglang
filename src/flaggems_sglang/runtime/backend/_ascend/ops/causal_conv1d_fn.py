@@ -56,8 +56,9 @@ Ascend notes
 * **Keep tiles small enough for the unified buffer (UB, ~192 KB).** A
   ``BLOCK_D x BLOCK_T`` fp32 accumulator plus its transient loads
   (times the multi-buffer factor) must fit the UB; oversized tiles fail
-  with "ub overflow". ``BLOCK_D=32, BLOCK_T=128`` (16 KB acc) is a
-  safe, portable starting point.
+  with "ub overflow" or an MLIR compile error. Empirically the ceiling
+  for this kernel is 8192 lanes, so ``(BLOCK_D, BLOCK_T)`` of
+  ``(2, 4096)`` is the widest legal tile -- and the fastest.
 * **Keep the time-domain math 1-D until the final load.** Build ``src``
   / ``valid_t`` as 1-D ``(BLOCK_T,)`` vectors and expand to 2-D only
   right before the ``tl.load``; broadcasting a 1-D value inside
@@ -112,13 +113,17 @@ def _causal_conv1d_fn_kernel(
     for k in range(WIDTH):
         # Output position t reads x[..., t - (WIDTH-1) + k], zero-padded
         # where that index falls left of the segment start (causal
-        # padding). Keep 1-D; expand to 2-D only at the load below.
-        src = offs_t - (WIDTH - 1) + k  # (BLOCK_T,)
-        valid_t = mask_t & (src >= seg_start)  # (BLOCK_T,)
-        src = tl.where(valid_t, src, 0)  # keep masked lanes in-bounds
-
-        addr = offs_d[:, None] * TOTAL_T + src[None, :]  # (D, T)
-        valid = valid_t[None, :] & mask_d[:, None]  # (D, T)
+        # padding). The address stays **affine** in (offs_d, offs_t):
+        # folding the segment-dependent correction into the address
+        # (`tl.where(valid_t, src, 0)`) turns the load into a per-element
+        # gather on Ascend and costs ~30x (119 ms vs 2.2 ms at
+        # [4096, 16384]). Only the mask may depend on seg_start. Lanes
+        # whose address would be negative are always masked out, so the
+        # pointer never dereferences them.
+        src = offs_t + k - (WIDTH - 1)
+        valid_t = mask_t & (src >= seg_start)
+        addr = offs_d[:, None] * TOTAL_T + src[None, :]
+        valid = valid_t[None, :] & mask_d[:, None]
         x = tl.load(x_ptr + addr, mask=valid, other=0.0).to(tl.float32)
         w = tl.load(
             weight_ptr + offs_d * WIDTH + k,
@@ -168,11 +173,15 @@ def causal_conv1d_fn(
     if total_t == 0 or dim == 0:
         return out
 
-    # Small, UB-safe tile: BLOCK_D x BLOCK_T fp32 accumulator = 16 KB,
-    # well within the ~192 KB Ascend unified buffer even with
-    # multi-buffering.
-    block_t = 128
-    block_d = 32
+    # Measured on 910B4: the kernel is tile-shape bound, not bandwidth
+    # bound (a plain 134 MB copy takes 0.17 ms). With a (BLOCK_D,
+    # BLOCK_T) fp32 accumulator the 8192-lane ceiling is where MLIR
+    # starts rejecting the tile, and (2, 4096) is the fastest legal
+    # split: 2.20 ms vs 4.25 ms for (4, 2048) and 8.66 ms for (8, 1024)
+    # at [4096, 16384] (aclnn reference: 4.69 ms). Keep BD small and BT
+    # as wide as the UB allows.
+    block_t = 4096
+    block_d = 2
     grid = (triton.cdiv(total_t, block_t), triton.cdiv(dim, block_d))
 
     _causal_conv1d_fn_kernel[grid](

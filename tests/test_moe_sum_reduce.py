@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -57,15 +58,30 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(T, top_k, H, dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
-    x = torch.randn(
-        T,
-        top_k,
-        H,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device draws reject the CPU generator from create_generator.
+        x = (
+            torch.randn(
+                T,
+                top_k,
+                H,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+    else:
+        x = torch.randn(
+            T,
+            top_k,
+            H,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
     return dict(input=x, routed_scaling_factor=2.5, check=_check)
 
 

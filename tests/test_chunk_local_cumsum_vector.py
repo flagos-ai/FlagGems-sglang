@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -67,17 +68,27 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     t = nchunks * chunk_size
-    x = torch.randn(
-        batch,
-        t,
-        nheads,
-        s,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
+    # enflame device RNG rejects the CPU generator returned by create_generator.
+    rng_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
+    x = (
+        torch.randn(
+            batch,
+            t,
+            nheads,
+            s,
+            generator=g,
+            device=rng_device,
+            dtype=torch.float32,
+        )
+        .to(flaggems_sglang.device)
+        .to(dtype)
+    )
     return dict(g=x, chunk_size=chunk_size, reverse=reverse, scale=scale)
 
 

@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -63,15 +65,30 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(bs, k, head_dim, dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    kv_score = torch.randn(
-        bs,
-        k,
-        2 * head_dim,
-        dtype=torch.float32,
-        device=cfg.device,
-        generator=g,
-    ).to(dtype)
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        kv_score = (
+            torch.randn(
+                bs,
+                k,
+                2 * head_dim,
+                dtype=torch.float32,
+                device=g.device,
+                generator=g,
+            )
+            .to(cfg.device)
+            .to(dtype)
+        )
+    else:
+        kv_score = torch.randn(
+            bs,
+            k,
+            2 * head_dim,
+            dtype=torch.float32,
+            device=cfg.device,
+            generator=g,
+        ).to(dtype)
     return dict(
         kv_score=kv_score.contiguous(),
         head_dim=head_dim,

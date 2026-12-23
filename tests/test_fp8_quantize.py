@@ -19,6 +19,18 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
+
+from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); the enflame reference rounds on CPU.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn, torch.float8_e5m2)
+)
+
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -48,16 +60,23 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _x(shape, dtype=torch.bfloat16, seed=0, scale=1.0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
-    return (
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    # torch_gcu rejects a CPU generator paired with a device randn.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
+    x = (
         scale
         * torch.randn(
             *shape,
             generator=g,
-            device=flaggems_sglang.device,
+            device=src,
             dtype=torch.float32,
         )
     ).to(dtype)
+    return x if src == flaggems_sglang.device else x.to(flaggems_sglang.device)
 
 
 def _sliced(rows, keep, drop, dtype=torch.bfloat16, seed=1):
@@ -101,9 +120,10 @@ def test_fp8_quantize(case_idx):
 
     expected = get_reference("fp8_quantize")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.fp8_quantize import fp8_quantize
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    fp8_quantize = flaggems_sglang.get_op("fp8_quantize")
+    if fp8_quantize is None:
         pytest.skip("quantization/fp8_quantize ops module not found")
         return
 

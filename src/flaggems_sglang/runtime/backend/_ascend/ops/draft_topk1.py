@@ -16,18 +16,17 @@ import torch
 import triton
 import triton.language as tl
 
-_PARTITION_SIZE = 4096
+_PARTITION_SIZE = 16384
+_HALF_PARTITION_SIZE = 8192
 _INT64_STORAGE_IS_INT32 = False
 
 
 @triton.jit
-def _write_outputs(
+def _write_positions_and_draft(
     row,
     selected_index,
     positions_ptr,
     draft_tokens_ptr,
-    topk_p_ptr,
-    topk_index_ptr,
     out_positions_ptr,
     out_draft_tokens_ptr,
     stride_positions,
@@ -40,8 +39,6 @@ def _write_outputs(
     DRAFT_TOKEN_COLUMN: tl.constexpr,
     HAS_DRAFT_TOKENS: tl.constexpr,
 ):
-    tl.store(topk_p_ptr + row, 1.0)
-    tl.store(topk_index_ptr + row, selected_index)
     position = tl.load(positions_ptr + row * stride_positions)
     tl.store(out_positions_ptr + row, position + 1)
 
@@ -72,140 +69,209 @@ def _write_outputs(
 @triton.jit
 def _draft_topk1_direct_kernel(
     logits_ptr,
-    positions_ptr,
-    draft_tokens_ptr,
-    topk_p_ptr,
     topk_index_ptr,
+    positions_ptr,
     out_positions_ptr,
-    out_draft_tokens_ptr,
-    stride_positions,
-    stride_draft_batch,
-    stride_draft_column,
-    stride_out_draft_batch,
-    stride_out_draft_column,
     stride_logits_batch,
-    stride_logits_vocab,
+    stride_positions,
     VOCAB_SIZE: tl.constexpr,
     BLOCK_VOCAB: tl.constexpr,
-    DRAFT_SIZE: tl.constexpr,
-    BLOCK_DRAFT: tl.constexpr,
-    DRAFT_TOKEN_COLUMN: tl.constexpr,
-    HAS_DRAFT_TOKENS: tl.constexpr,
 ):
+    """Single-pass argmax for vocab <= BLOCK_VOCAB, one program per row.
+
+    Writes only topk_index and out_positions; topk_p is filled separately
+    (a tiny fill kernel is measurably cheaper than a third store stream in
+    this kernel on Ascend).
+    """
     row = tl.program_id(0)
+    row_base = logits_ptr + row * stride_logits_batch
     columns = tl.arange(0, BLOCK_VOCAB)
     logits = tl.load(
-        logits_ptr + row * stride_logits_batch + columns * stride_logits_vocab,
-        mask=columns < VOCAB_SIZE,
-        other=-float("inf"),
+        row_base + columns, mask=columns < VOCAB_SIZE, other=-float("inf")
     ).to(tl.float32)
-    selected_index = tl.argmax(
+    _, local_index = tl.max(
         logits,
         axis=0,
-        tie_break_left=True,
+        return_indices=True,
+        return_indices_tie_break_left=True,
     )
-    _write_outputs(
-        row,
-        selected_index,
-        positions_ptr,
-        draft_tokens_ptr,
-        topk_p_ptr,
-        topk_index_ptr,
-        out_positions_ptr,
-        out_draft_tokens_ptr,
-        stride_positions,
-        stride_draft_batch,
-        stride_draft_column,
-        stride_out_draft_batch,
-        stride_out_draft_column,
-        DRAFT_SIZE,
-        BLOCK_DRAFT,
-        DRAFT_TOKEN_COLUMN,
-        HAS_DRAFT_TOKENS,
+    tl.store(topk_index_ptr + row, local_index.to(tl.int64))
+    tl.store(
+        out_positions_ptr + row,
+        tl.load(positions_ptr + row * stride_positions) + 1,
     )
 
 
 @triton.jit
-def _draft_topk1_partial_kernel(
+def _draft_topk1_direct_draft_kernel(
     logits_ptr,
-    partial_values_ptr,
-    partial_indices_ptr,
-    stride_logits_batch,
-    stride_logits_vocab,
-    VOCAB_SIZE: tl.constexpr,
-    PARTITION_COUNT: tl.constexpr,
-    BLOCK_VOCAB: tl.constexpr,
-):
-    program = tl.program_id(0)
-    row = program // PARTITION_COUNT
-    partition = program - row * PARTITION_COUNT
-    columns = partition * BLOCK_VOCAB + tl.arange(0, BLOCK_VOCAB)
-    mask = columns < VOCAB_SIZE
-    logits = tl.load(
-        logits_ptr + row * stride_logits_batch + columns * stride_logits_vocab,
-        mask=mask,
-        other=-float("inf"),
-    ).to(tl.float32)
-    local_index = tl.argmax(
-        logits,
-        axis=0,
-        tie_break_left=True,
-    )
-    selected_index = partition * BLOCK_VOCAB + local_index
-    selected_value = tl.load(
-        logits_ptr
-        + row * stride_logits_batch
-        + selected_index * stride_logits_vocab,
-    ).to(tl.float32)
-    partial_offset = row * PARTITION_COUNT + partition
-    tl.store(partial_values_ptr + partial_offset, selected_value)
-    tl.store(partial_indices_ptr + partial_offset, selected_index)
-
-
-@triton.jit
-def _draft_topk1_finalize_kernel(
-    partial_values_ptr,
-    partial_indices_ptr,
     positions_ptr,
     draft_tokens_ptr,
     topk_p_ptr,
     topk_index_ptr,
     out_positions_ptr,
     out_draft_tokens_ptr,
+    stride_logits_batch,
     stride_positions,
     stride_draft_batch,
     stride_draft_column,
     stride_out_draft_batch,
     stride_out_draft_column,
+    VOCAB_SIZE: tl.constexpr,
+    BLOCK_VOCAB: tl.constexpr,
+    DRAFT_SIZE: tl.constexpr,
+    BLOCK_DRAFT: tl.constexpr,
+    DRAFT_TOKEN_COLUMN: tl.constexpr,
+):
+    """Single-pass argmax for vocab <= BLOCK_VOCAB with the draft-token copy
+    fused. Here the topk_p store is free (the draft copy already makes the
+    epilogue multi-stream), so everything happens in one launch.
+    """
+    row = tl.program_id(0)
+    row_base = logits_ptr + row * stride_logits_batch
+    columns = tl.arange(0, BLOCK_VOCAB)
+    logits = tl.load(
+        row_base + columns, mask=columns < VOCAB_SIZE, other=-float("inf")
+    ).to(tl.float32)
+    _, local_index = tl.max(
+        logits,
+        axis=0,
+        return_indices=True,
+        return_indices_tie_break_left=True,
+    )
+    selected_index = local_index.to(tl.int64)
+    tl.store(topk_p_ptr + row, 1.0)
+    tl.store(topk_index_ptr + row, selected_index)
+    tl.store(
+        out_positions_ptr + row,
+        tl.load(positions_ptr + row * stride_positions) + 1,
+    )
+    draft_columns = tl.arange(0, BLOCK_DRAFT)
+    draft_mask = draft_columns < DRAFT_SIZE
+    values = tl.load(
+        draft_tokens_ptr
+        + row * stride_draft_batch
+        + draft_columns * stride_draft_column,
+        mask=draft_mask,
+        other=0,
+    )
+    values = tl.where(
+        draft_columns == DRAFT_TOKEN_COLUMN, selected_index, values
+    )
+    tl.store(
+        out_draft_tokens_ptr
+        + row * stride_out_draft_batch
+        + draft_columns * stride_out_draft_column,
+        values,
+        mask=draft_mask,
+    )
+
+
+@triton.jit
+def _draft_topk1_partial_max_kernel(
+    logits_ptr,
+    partial_values_ptr,
+    stride_logits_batch,
+    VOCAB_SIZE: tl.constexpr,
+    PARTITION_COUNT_POW2: tl.constexpr,
+    BLOCK_VOCAB: tl.constexpr,
+):
+    """Pass 1 of the two-pass scheme: per-(row, partition) max value only.
+
+    A 2D grid (row, partition) avoids runtime div/mod, and full partitions
+    load unmasked, which is measurably faster on Ascend. Max-only (no index)
+    keeps this pass near HBM bandwidth.
+    """
+    row = tl.program_id(0)
+    partition = tl.program_id(1)
+    row_base = logits_ptr + row * stride_logits_batch
+    start = partition * BLOCK_VOCAB
+    if start + BLOCK_VOCAB <= VOCAB_SIZE:
+        logits = tl.load(row_base + start + tl.arange(0, BLOCK_VOCAB)).to(
+            tl.float32
+        )
+    else:
+        columns = start + tl.arange(0, BLOCK_VOCAB)
+        logits = tl.load(
+            row_base + columns,
+            mask=columns < VOCAB_SIZE,
+            other=-float("inf"),
+        ).to(tl.float32)
+    selected_value = tl.max(logits, axis=0)
+    tl.store(
+        partial_values_ptr + row * PARTITION_COUNT_POW2 + partition,
+        selected_value,
+    )
+
+
+@triton.jit
+def _draft_topk1_pick_winner_kernel(
+    logits_ptr,
+    partial_values_ptr,
+    positions_ptr,
+    draft_tokens_ptr,
+    topk_p_ptr,
+    topk_index_ptr,
+    out_positions_ptr,
+    out_draft_tokens_ptr,
+    stride_logits_batch,
+    stride_positions,
+    stride_draft_batch,
+    stride_draft_column,
+    stride_out_draft_batch,
+    stride_out_draft_column,
+    VOCAB_SIZE: tl.constexpr,
     PARTITION_COUNT: tl.constexpr,
-    BLOCK_PARTITIONS: tl.constexpr,
+    PARTITION_COUNT_POW2: tl.constexpr,
+    BLOCK_VOCAB: tl.constexpr,
+    HALF_VOCAB: tl.constexpr,
     DRAFT_SIZE: tl.constexpr,
     BLOCK_DRAFT: tl.constexpr,
     DRAFT_TOKEN_COLUMN: tl.constexpr,
     HAS_DRAFT_TOKENS: tl.constexpr,
 ):
+    """Pass 2: pick the winning partition from the stored maxes, then find
+    the leftmost element equal to the global max within that partition,
+    fused with the output epilogue.
+
+    Tie-breaking matches torch.argmax: tied partitions resolve leftmost
+    (tl.min over equal partition ids), partitions are contiguous ascending
+    ranges, and within the winning partition the leftmost equal column wins
+    (tl.min over equal column ids).
+    """
     row = tl.program_id(0)
-    partitions = tl.arange(0, BLOCK_PARTITIONS)
+    partitions = tl.arange(0, PARTITION_COUNT_POW2)
     partial_values = tl.load(
-        partial_values_ptr + row * PARTITION_COUNT + partitions,
+        partial_values_ptr + row * PARTITION_COUNT_POW2 + partitions,
         mask=partitions < PARTITION_COUNT,
         other=-float("inf"),
     )
-    selected_partition = tl.argmax(
-        partial_values,
-        axis=0,
-        tie_break_left=True,
+    global_max = tl.max(partial_values, axis=0)
+    selected_partition = tl.min(
+        tl.where(
+            partial_values == global_max, partitions, PARTITION_COUNT_POW2
+        )
     )
-    selected_index = tl.load(
-        partial_indices_ptr + row * PARTITION_COUNT + selected_partition,
-    )
-    _write_outputs(
+    row_base = logits_ptr + row * stride_logits_batch
+    partition_base = selected_partition * BLOCK_VOCAB
+    selected_index = tl.full((), 2147483647, tl.int32)
+    for half in tl.static_range(2):
+        columns = partition_base + half * HALF_VOCAB + tl.arange(0, HALF_VOCAB)
+        logits = tl.load(
+            row_base + columns,
+            mask=columns < VOCAB_SIZE,
+            other=-float("inf"),
+        ).to(tl.float32)
+        candidate = tl.min(tl.where(logits == global_max, columns, 2147483647))
+        selected_index = tl.minimum(selected_index, candidate)
+    selected_index = selected_index.to(tl.int64)
+    tl.store(topk_p_ptr + row, 1.0)
+    tl.store(topk_index_ptr + row, selected_index)
+    _write_positions_and_draft(
         row,
         selected_index,
         positions_ptr,
         draft_tokens_ptr,
-        topk_p_ptr,
-        topk_index_ptr,
         out_positions_ptr,
         out_draft_tokens_ptr,
         stride_positions,
@@ -335,52 +401,83 @@ def draft_topk1(
         draft_tokens,
         draft_token_column,
     )
+    has_draft_tokens = draft_tokens is not None
 
     if vocab_size <= _PARTITION_SIZE:
         block_vocab = triton.next_power_of_2(vocab_size)
-        _draft_topk1_direct_kernel[(batch_size,)](
-            next_token_logits,
-            *output_args,
-            next_token_logits.stride(0),
-            next_token_logits.stride(1),
-            VOCAB_SIZE=vocab_size,
-            BLOCK_VOCAB=block_vocab,
-            **output_meta,
-            num_warps=4,
-            num_stages=1,
-        )
+        # The direct kernels index logits with lane offsets against a row
+        # base pointer, which requires stride(1) == 1.
+        if next_token_logits.stride(1) != 1:
+            next_token_logits = next_token_logits.contiguous()
+        if has_draft_tokens:
+            draft_meta = {
+                "DRAFT_SIZE": output_meta["DRAFT_SIZE"],
+                "BLOCK_DRAFT": output_meta["BLOCK_DRAFT"],
+                "DRAFT_TOKEN_COLUMN": output_meta["DRAFT_TOKEN_COLUMN"],
+            }
+            _draft_topk1_direct_draft_kernel[(batch_size,)](
+                next_token_logits,
+                *output_args[0:6],
+                next_token_logits.stride(0),
+                *output_args[6:11],
+                VOCAB_SIZE=vocab_size,
+                BLOCK_VOCAB=block_vocab,
+                **draft_meta,
+                num_warps=8,
+                num_stages=1,
+            )
+        else:
+            topk_p.fill_(1.0)
+            _draft_topk1_direct_kernel[(batch_size,)](
+                next_token_logits,
+                topk_index,
+                positions,
+                out_positions,
+                next_token_logits.stride(0),
+                positions.stride(0),
+                VOCAB_SIZE=vocab_size,
+                BLOCK_VOCAB=block_vocab,
+                num_warps=8,
+                num_stages=1,
+            )
     else:
+        # The partition kernels index logits with lane offsets against a
+        # row base pointer, which requires stride(1) == 1.
+        if next_token_logits.stride(1) != 1:
+            next_token_logits = next_token_logits.contiguous()
         partition_count = triton.cdiv(vocab_size, _PARTITION_SIZE)
+        partition_count_pow2 = triton.next_power_of_2(partition_count)
+        # Padding slots are never read: the winner kernel masks its
+        # partition load with other=-inf, so torch.empty is safe and avoids
+        # an extra fill kernel that would count toward measured device time.
         partial_values = torch.empty(
-            (batch_size, partition_count),
+            (batch_size, partition_count_pow2),
             dtype=torch.float32,
             device=next_token_logits.device,
         )
-        partial_indices = torch.empty(
-            (batch_size, partition_count),
-            dtype=torch.int32,
-            device=next_token_logits.device,
-        )
-        _draft_topk1_partial_kernel[(batch_size * partition_count,)](
+        _draft_topk1_partial_max_kernel[(batch_size, partition_count)](
             next_token_logits,
             partial_values,
-            partial_indices,
             next_token_logits.stride(0),
-            next_token_logits.stride(1),
             VOCAB_SIZE=vocab_size,
-            PARTITION_COUNT=partition_count,
+            PARTITION_COUNT_POW2=partition_count_pow2,
             BLOCK_VOCAB=_PARTITION_SIZE,
-            num_warps=4,
+            num_warps=8,
             num_stages=1,
         )
-        _draft_topk1_finalize_kernel[(batch_size,)](
+        _draft_topk1_pick_winner_kernel[(batch_size,)](
+            next_token_logits,
             partial_values,
-            partial_indices,
-            *output_args,
+            *output_args[0:6],
+            next_token_logits.stride(0),
+            *output_args[6:11],
+            VOCAB_SIZE=vocab_size,
             PARTITION_COUNT=partition_count,
-            BLOCK_PARTITIONS=triton.next_power_of_2(partition_count),
+            PARTITION_COUNT_POW2=partition_count_pow2,
+            BLOCK_VOCAB=_PARTITION_SIZE,
+            HALF_VOCAB=_HALF_PARTITION_SIZE,
             **output_meta,
-            num_warps=1,
+            num_warps=8,
             num_stages=1,
         )
 

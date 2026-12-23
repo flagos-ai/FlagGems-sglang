@@ -17,7 +17,9 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -61,16 +63,23 @@ _EPS = 1e-6
 
 
 def _case(m, n, dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    x = torch.randn(
-        m, n, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    residual = torch.randn(
-        m, n, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    weight = torch.randn(
-        n, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
+    g = create_generator(cfg.device, seed=seed)
+
+    def _randn(*s):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame uses a CPU generator; device generators are rejected.
+            return (
+                torch.randn(*s, dtype=torch.float32, generator=g)
+                .to(dtype)
+                .to(cfg.device)
+            )
+        return torch.randn(
+            *s, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+
+    x = _randn(m, n)
+    residual = _randn(m, n)
+    weight = _randn(n)
     scalar = torch.full((1,), 0.75, dtype=torch.float32, device=cfg.device)
     return dict(
         x=x.contiguous(),

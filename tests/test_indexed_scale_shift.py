@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -59,7 +61,33 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(rows, hidden, variants=8, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame create_generator returns a CPU generator, which device RNG rejects.
+        x = torch.randn(rows, hidden, device="cpu", generator=g).to(
+            torch.bfloat16
+        )
+        shift = torch.randn(variants, hidden, device="cpu", generator=g).to(
+            torch.bfloat16
+        )
+        scale = torch.randn(variants, hidden, device="cpu", generator=g).to(
+            torch.bfloat16
+        )
+        indices = torch.randint(
+            0,
+            variants,
+            (rows,),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        )
+        return dict(
+            x=x.to(cfg.device),
+            shift=shift.to(cfg.device),
+            scale=scale.to(cfg.device),
+            indices=indices.to(cfg.device),
+            check=assert_close,
+        )
     return dict(
         x=torch.randn(rows, hidden, device=cfg.device, generator=g).to(
             torch.bfloat16

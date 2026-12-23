@@ -117,7 +117,7 @@ def _rows_partial(
     out = row * D
     half: tl.constexpr = RD // 2
     if RD > 0:
-        pair = tl.arange(0, triton.next_power_of_2(half))
+        pair = tl.arange(0, (1 << (half - 1).bit_length() if half > 0 else 0))
         pmask = (token[:, None] < T) & (pair[None, :] < half)
         x1 = tl.load(X + base[:, None] + pair[None, :] * XS1, pmask, 0).to(
             tl.float32
@@ -145,7 +145,9 @@ def _rows_partial(
             Y + out[:, None] + half + pair[None, :], n2 * cos + n1 * sin, pmask
         )
     if RD < D:
-        tail = RD + tl.arange(0, triton.next_power_of_2(D - RD))
+        tail = RD + tl.arange(
+            0, (1 << (D - RD - 1).bit_length() if D - RD > 0 else 0)
+        )
         tmask = (token[:, None] < T) & (tail[None, :] < D)
         xt = tl.load(X + base[:, None] + tail[None, :] * XS1, tmask, 0).to(
             tl.float32

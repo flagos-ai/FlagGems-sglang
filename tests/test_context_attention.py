@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -59,32 +60,59 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(
     seq_lens, num_heads, head_dim, is_causal, dtype=torch.float32, seed=0
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     total = sum(seq_lens)
-    q = torch.randn(
-        total,
-        num_heads,
-        head_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=dtype,
-    )
-    k = torch.randn(
-        total,
-        num_heads,
-        head_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=dtype,
-    )
-    v = torch.randn(
-        total,
-        num_heads,
-        head_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=dtype,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # torch_gcu rejects a CPU generator paired with a device randn.
+        q = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device="cpu",
+            dtype=dtype,
+        ).to(flaggems_sglang.device)
+        k = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device="cpu",
+            dtype=dtype,
+        ).to(flaggems_sglang.device)
+        v = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device="cpu",
+            dtype=dtype,
+        ).to(flaggems_sglang.device)
+    else:
+        q = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=dtype,
+        )
+        k = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=dtype,
+        )
+        v = torch.randn(
+            total,
+            num_heads,
+            head_dim,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=dtype,
+        )
 
     b_start_loc = torch.zeros(
         len(seq_lens), dtype=torch.int32, device=flaggems_sglang.device

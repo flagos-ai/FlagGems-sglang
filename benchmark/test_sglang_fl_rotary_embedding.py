@@ -15,6 +15,7 @@
 """Benchmark for sglang/sglang_fl_rotary_embedding."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import sglang_fl_rotary_embedding as workload
@@ -28,6 +29,12 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; build inputs on CPU then move.
+        built = workload.build_case(shape, cur_dtype, "cpu")
+        return tuple(
+            t.to(device) if isinstance(t, torch.Tensor) else t for t in built
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

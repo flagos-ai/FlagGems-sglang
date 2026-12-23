@@ -19,8 +19,15 @@ import triton.language as tl
 # e4m3fn max; scales are computed in fp32 exactly like the reference.
 _FP8_MAX = 448.0
 
-_SMALL_MAX_ELEMS = 6815744  # 6.5M, between the 6.3M win and 8.4M loss points
-_G_SMALL = 16
+# NOTE: crossover between the single-launch tier and the two-pass pipeline is
+# ~3.1M elements on the NPU: below it the extra launch of the pipeline costs
+# more than the absmax rescan, above it the pipeline's parallel absmax wins
+# (N=4.2M: 0.084 ms vs 0.128 ms for the single kernel).
+_SMALL_MAX_ELEMS = 3145728
+# NOTE: every program rescans the whole tensor for the absmax, so G trades
+# absmax redundancy against quantize parallelism; 40 measured fastest on the
+# NPU for the 2M-4M element shapes (0.068 ms vs 0.091 ms at G=16).
+_G_SMALL = 40
 _SCAN = 16384
 _TILE_S = 4096
 

@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .cases import BenchmarkCasePlan, single_input_builder
 from .op_benchmark import OpBenchmark
@@ -35,15 +36,30 @@ MORE_SHAPES = [
 
 def _input_fn(shape, cur_dtype, device):
     m, half_hidden, activation, swiglu_limit = shape
-    g = torch.Generator(device=device).manual_seed(0)
-    # The op reads both halves from a single [m, 2 * half_hidden] tensor.
-    gateup_output = torch.randn(
-        m,
-        half_hidden * 2,
-        generator=g,
-        device=device,
-        dtype=torch.float32,
-    ).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randn rejects a CPU generator for a device tensor; draw on CPU then move.
+        g = create_generator("cpu", seed=0)
+        gateup_output = (
+            torch.randn(
+                m,
+                half_hidden * 2,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            )
+            .to(device)
+            .to(cur_dtype)
+        )
+    else:
+        g = create_generator(device, seed=0)
+        # The op reads both halves from a single [m, 2 * half_hidden] tensor.
+        gateup_output = torch.randn(
+            m,
+            half_hidden * 2,
+            generator=g,
+            device=device,
+            dtype=torch.float32,
+        ).to(cur_dtype)
     # ``activation`` is a str and ``swiglu_limit`` may be None-or-float;
     # a trailing dict keeps them out of the positional args.
     yield gateup_output, {
@@ -53,7 +69,7 @@ def _input_fn(shape, cur_dtype, device):
 
 
 def _case_fn(shape, cur_dtype):
-    (m, half_hidden, activation, swiglu_limit) = shape
+    m, half_hidden, activation, swiglu_limit = shape
     yield BenchmarkCasePlan(
         shape={"gateup_output": (m, half_hidden * 2)},
         params={

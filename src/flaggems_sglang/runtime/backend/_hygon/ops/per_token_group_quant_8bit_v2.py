@@ -171,7 +171,7 @@ def _dense(
     EPS: tl.constexpr = P[2]
     LO: tl.constexpr = P[3]
     HI: tl.constexpr = P[4]
-    BG: tl.constexpr = triton.next_power_of_2(G)
+    BG: tl.constexpr = 1 << (G - 1).bit_length() if G > 0 else 0
     BR: tl.constexpr = P[1] & 255
     r = tl.program_id(0) * BR + tl.arange(0, BR)
     c = tl.arange(0, BG)

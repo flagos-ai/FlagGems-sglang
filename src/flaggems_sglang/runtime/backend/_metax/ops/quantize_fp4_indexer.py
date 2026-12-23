@@ -37,7 +37,13 @@ def _quantize_packed_scale(X, Y, S, CONFIG: tl.constexpr):
     N: tl.constexpr = CONFIG >> 1
     HIP: tl.constexpr = CONFIG & 1 != 0
     BASE_ROWS: tl.constexpr = (
-        1 if N <= 65535 else triton.next_power_of_2(triton.cdiv(N, 65535))
+        1
+        if N <= 65535
+        else (
+            1 << (triton.cdiv(N, 65535) - 1).bit_length()
+            if triton.cdiv(N, 65535) > 0
+            else 0
+        )
     )
     MIN_ROWS: tl.constexpr = 8 if HIP and N >= 4096 else 4 if N >= 4096 else 1
     ROWS: tl.constexpr = BASE_ROWS if BASE_ROWS > MIN_ROWS else MIN_ROWS
@@ -152,7 +158,13 @@ def _quantize_cuda_pairs(X, Y, S, CONFIG: tl.constexpr):
     N: tl.constexpr = CONFIG >> 1
     HIP: tl.constexpr = CONFIG & 1 != 0
     BASE_ROWS: tl.constexpr = (
-        1 if N <= 65535 else triton.next_power_of_2(triton.cdiv(N, 65535))
+        1
+        if N <= 65535
+        else (
+            1 << (triton.cdiv(N, 65535) - 1).bit_length()
+            if triton.cdiv(N, 65535) > 0
+            else 0
+        )
     )
     MIN_ROWS: tl.constexpr = (
         8 if N >= 32768 or (HIP and N >= 4096) else 4 if N >= 4096 else 1

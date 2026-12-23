@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -72,16 +74,20 @@ def _case(
     vocab=32768,
     seed=0,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    # enflame rejects device generators; draw on CPU then move to device.
+    rng_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
     logits = torch.randn(
-        num_tokens, num_routed, device=cfg.device, generator=g
+        num_tokens, num_routed, device=rng_device, generator=g
     ).to(torch.bfloat16)
     tid2eid = torch.randint(
         0,
         num_routed,
         (vocab, topk_routed),
         dtype=torch.int32,
-        device=cfg.device,
+        device=rng_device,
         generator=g,
     )
     input_ids = torch.randint(
@@ -89,9 +95,13 @@ def _case(
         vocab,
         (num_tokens,),
         dtype=torch.int32,
-        device=cfg.device,
+        device=rng_device,
         generator=g,
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        logits = logits.to(cfg.device)
+        tid2eid = tid2eid.to(cfg.device)
+        input_ids = input_ids.to(cfg.device)
     return dict(
         router_logits=logits,
         input_ids=input_ids,

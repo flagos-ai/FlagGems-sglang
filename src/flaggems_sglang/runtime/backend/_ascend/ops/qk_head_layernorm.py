@@ -25,19 +25,24 @@ def _qk_ln_rows(
     k_ptr,
     q_out_ptr,
     k_out_ptr,
-    total_rows,
+    q_rows,
+    k_rows,
     eps,
     D: tl.constexpr,
     ROWS: tl.constexpr,
-    EVEN_ROWS: tl.constexpr,
+    EVEN: tl.constexpr,
 ):
-    """Fast path: Q and K tiles back to back per program, no column."""
+    """Fast path: Q and K tiles back to back per program, no column mask.
+
+    Q and K may have different row counts (GQA), so the grid covers
+    max(q_rows, k_rows) and each tensor is masked by its own row count.
+    """
     pid = tl.program_id(0)
     rows = pid * ROWS + tl.arange(0, ROWS)
     cols = tl.arange(0, D)
     base = rows[:, None] * D + cols[None, :]
 
-    if EVEN_ROWS:
+    if EVEN:
         # ---- Q ----
         x = tl.load(q_ptr + base).to(tl.float32)
         mean = tl.sum(x, axis=1) / D
@@ -46,28 +51,40 @@ def _qk_ln_rows(
         y = xc * tl.rsqrt(var + eps)[:, None]
         tl.store(q_out_ptr + base, y.to(q_out_ptr.dtype.element_ty))
         # ---- K ----
-        x = tl.load(k_ptr + base).to(tl.float32)
-        mean = tl.sum(x, axis=1) / D
-        xc = x - mean[:, None]
-        var = tl.sum(xc * xc, axis=1) / D
-        y = xc * tl.rsqrt(var + eps)[:, None]
-        tl.store(k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty))
+        if k_rows == q_rows:
+            x = tl.load(k_ptr + base).to(tl.float32)
+            mean = tl.sum(x, axis=1) / D
+            xc = x - mean[:, None]
+            var = tl.sum(xc * xc, axis=1) / D
+            y = xc * tl.rsqrt(var + eps)[:, None]
+            tl.store(k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty))
+        else:
+            km = (rows < k_rows)[:, None]
+            x = tl.load(k_ptr + base, mask=km, other=0.0).to(tl.float32)
+            mean = tl.sum(x, axis=1) / D
+            xc = x - mean[:, None]
+            var = tl.sum(xc * xc, axis=1) / D
+            y = xc * tl.rsqrt(var + eps)[:, None]
+            tl.store(
+                k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty), mask=km
+            )
     else:
-        m = (rows < total_rows)[:, None]
+        qm = (rows < q_rows)[:, None]
+        km = (rows < k_rows)[:, None]
         # ---- Q ----
-        x = tl.load(q_ptr + base, mask=m, other=0.0).to(tl.float32)
+        x = tl.load(q_ptr + base, mask=qm, other=0.0).to(tl.float32)
         mean = tl.sum(x, axis=1) / D
         xc = x - mean[:, None]
         var = tl.sum(xc * xc, axis=1) / D
         y = xc * tl.rsqrt(var + eps)[:, None]
-        tl.store(q_out_ptr + base, y.to(q_out_ptr.dtype.element_ty), mask=m)
+        tl.store(q_out_ptr + base, y.to(q_out_ptr.dtype.element_ty), mask=qm)
         # ---- K ----
-        x = tl.load(k_ptr + base, mask=m, other=0.0).to(tl.float32)
+        x = tl.load(k_ptr + base, mask=km, other=0.0).to(tl.float32)
         mean = tl.sum(x, axis=1) / D
         xc = x - mean[:, None]
         var = tl.sum(xc * xc, axis=1) / D
         y = xc * tl.rsqrt(var + eps)[:, None]
-        tl.store(k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty), mask=m)
+        tl.store(k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty), mask=km)
 
 
 @triton.jit
@@ -76,7 +93,8 @@ def _qk_ln_masked(
     k_ptr,
     q_out_ptr,
     k_out_ptr,
-    total_rows,
+    q_rows,
+    k_rows,
     eps,
     D: tl.constexpr,
     BLOCK_D: tl.constexpr,
@@ -85,31 +103,32 @@ def _qk_ln_masked(
     """Generic fallback: row-count tail and/or non-pow2 head dim.
 
     Masked lanes are zeroed after the mean subtraction so they drop from the
-    variance sum; row-tile tails are masked on load and store.
+    variance sum; row-tile tails are masked on load and store. Q and K may
+    have different row counts (GQA), so each is masked by its own count.
     """
     pid = tl.program_id(0)
     rows = pid * ROWS + tl.arange(0, ROWS)
     cols = tl.arange(0, BLOCK_D)
-    rmask = (rows < total_rows)[:, None]
     cmask = (cols < D)[None, :]
-    m = rmask & cmask
     base = rows[:, None] * D + cols[None, :]
 
     # ---- Q ----
-    x = tl.load(q_ptr + base, mask=m, other=0.0).to(tl.float32)
+    qm = ((rows < q_rows)[:, None]) & cmask
+    x = tl.load(q_ptr + base, mask=qm, other=0.0).to(tl.float32)
     mean = tl.sum(x, axis=1) / D
     d = tl.where(cmask, x - mean[:, None], 0.0)
     var = tl.sum(d * d, axis=1) / D
     y = d * (1.0 / tl.sqrt(var + eps))[:, None]
-    tl.store(q_out_ptr + base, y.to(q_out_ptr.dtype.element_ty), mask=m)
+    tl.store(q_out_ptr + base, y.to(q_out_ptr.dtype.element_ty), mask=qm)
 
     # ---- K ----
-    x = tl.load(k_ptr + base, mask=m, other=0.0).to(tl.float32)
+    km = ((rows < k_rows)[:, None]) & cmask
+    x = tl.load(k_ptr + base, mask=km, other=0.0).to(tl.float32)
     mean = tl.sum(x, axis=1) / D
     d = tl.where(cmask, x - mean[:, None], 0.0)
     var = tl.sum(d * d, axis=1) / D
     y = d * (1.0 / tl.sqrt(var + eps))[:, None]
-    tl.store(k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty), mask=m)
+    tl.store(k_out_ptr + base, y.to(k_out_ptr.dtype.element_ty), mask=km)
 
 
 def _next_pow2(n):
@@ -131,7 +150,9 @@ def qk_head_layernorm(q, k, eps):
     q_out = torch.empty_like(q)
     k_out = torch.empty_like(k)
 
-    total_rows = B * S * H
+    q_rows = B * S * H
+    k_rows = k.numel() // D if D else 0
+    total_rows = max(q_rows, k_rows)
     if total_rows == 0 or D == 0:
         return q_out, k_out
 
@@ -145,11 +166,12 @@ def qk_head_layernorm(q, k, eps):
             k,
             q_out,
             k_out,
-            total_rows,
+            q_rows,
+            k_rows,
             eps,
             D=D,
             ROWS=rows,
-            EVEN_ROWS=even_rows,
+            EVEN=even_rows,
             num_warps=_NUM_WARPS,
         )
     else:
@@ -160,7 +182,8 @@ def qk_head_layernorm(q, k, eps):
             k,
             q_out,
             k_out,
-            total_rows,
+            q_rows,
+            k_rows,
             eps,
             D=D,
             BLOCK_D=block_d,

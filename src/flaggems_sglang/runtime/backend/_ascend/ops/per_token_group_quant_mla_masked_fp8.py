@@ -15,7 +15,6 @@
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cann import extension as al
 
 
 @triton.jit
@@ -34,7 +33,7 @@ def _encode(value):
     )
     code = rounded
     sign = (raw >> 24 & 128).to(tl.int16)
-    return al.cast(code | sign, tl.uint8, overflow_mode="saturate")
+    return (code | sign).to(tl.uint8)
 
 
 @triton.jit
@@ -195,7 +194,10 @@ def per_token_group_quant_mla_masked_fp8(x, group_size, eps):
     b, m, k = x.shape
     aligned_m = (m + 255) // 256 * 256
     groups = k // group_size
-    q = x.new_empty((b, aligned_m, k), dtype=torch.float8_e4m3fn)
+    # fp8 tensors cannot be allocated on Ascend (aclnnInplaceZero/InplaceCopy
+    # lack fp8 kernels), so the quantized bytes are stored in uint8 and
+    # re-interpreted as fp8 on return.
+    q = x.new_empty((b, aligned_m, k), dtype=torch.uint8)
     scale_stride = aligned_m or 1
     s = x.new_empty_strided(
         (b, aligned_m, groups),
@@ -204,10 +206,6 @@ def per_token_group_quant_mla_masked_fp8(x, group_size, eps):
     )
     masked = x.new_empty((b,), dtype=torch.int32)
     if b and m and groups:
-        output = q.data_ptr()
-        scales = s.data_ptr()
-        counts = masked.data_ptr()
-        assert (output | scales | counts) % 16 == 0
         block = 1 << (group_size - 1).bit_length()
         rows = 8 if block > 256 else min(32, max(1, 4096 // block))
         tiles = b * groups * ((m + rows - 1) // rows)
@@ -220,11 +218,11 @@ def per_token_group_quant_mla_masked_fp8(x, group_size, eps):
         wide = b * aligned_m * k > 2147483648
         meta = (m, k, group_size, aligned_m, *strides, rows, block, b, wide)
         if block > 256:
-            _address_wide_quantize.run(
+            _wide_quantize.run(
                 x,
-                output,
-                scales,
-                counts,
+                q,
+                s,
+                masked,
                 eps,
                 meta,
                 grid=(min(tiles, 40),),
@@ -233,11 +231,11 @@ def per_token_group_quant_mla_masked_fp8(x, group_size, eps):
                 enable_fp_fusion=False,
             )
         else:
-            _address_quantize.run(
+            _quantize.run(
                 x,
-                output,
-                scales,
-                counts,
+                q,
+                s,
+                masked,
                 eps,
                 meta,
                 grid=(min(tiles, 40),),
@@ -249,7 +247,7 @@ def per_token_group_quant_mla_masked_fp8(x, group_size, eps):
         _fill_masked.run(
             masked, m, b, 128, grid=((b + 127) // 128,), warmup=False
         )
-    return q, s, masked, m, aligned_m
+    return q.view(torch.float8_e4m3fn), s, masked, m, aligned_m
 
 
 @triton.jit(do_not_specialize=["Q", "S", "MASKED"])

@@ -15,6 +15,7 @@
 """Benchmark for moe/post_reorder_deepgemm."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import post_reorder_deepgemm as workload
@@ -28,6 +29,12 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU and move.
+        return tuple(
+            x.to(device) if isinstance(x, torch.Tensor) else x
+            for x in workload.build_case(shape, cur_dtype, "cpu")
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

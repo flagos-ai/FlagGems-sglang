@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -76,26 +78,58 @@ def _case(
     scale=False,
     drop=0.0,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
 
     def _t(*shape):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame rejects a CPU generator on device draws;
+            # draw on CPU then move.
+            return (
+                torch.randn(*shape, dtype=torch.float32, generator=g)
+                .to(dtype)
+                .to(cfg.device)
+            )
         return torch.randn(
             *shape, dtype=torch.float32, device=cfg.device, generator=g
         ).to(dtype)
 
     total_slots = blocks * block_size
-    slots = torch.randperm(total_slots, generator=g, device=cfg.device)[
-        :tokens
-    ].to(torch.int64)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame topsatenRandperm has no Long output support; build the
+        # permutation on CPU and move it to the device.
+        cpu_g = torch.Generator(device="cpu").manual_seed(seed)
+        slots = (
+            torch.randperm(total_slots, generator=cpu_g)[:tokens]
+            .to(torch.int64)
+            .to(cfg.device)
+        )
+    else:
+        slots = torch.randperm(total_slots, generator=g, device=cfg.device)[
+            :tokens
+        ].to(torch.int64)
     swa_table = None
     if swa:
         # The first table indexes a second remap table.
-        swa_table = torch.randperm(
-            total_slots, generator=g, device=cfg.device
-        ).to(torch.int64)
+        if flaggems_sglang.vendor_name == "enflame":
+            swa_table = (
+                torch.randperm(total_slots, generator=cpu_g)
+                .to(torch.int64)
+                .to(cfg.device)
+            )
+        else:
+            swa_table = torch.randperm(
+                total_slots, generator=g, device=cfg.device
+            ).to(torch.int64)
     if drop:
         # slot < 0 means drop the token: the kernel touches no cache row.
-        mask = torch.rand(slots.shape, device=cfg.device, generator=g) < drop
+        if flaggems_sglang.vendor_name == "enflame":
+            mask = (torch.rand(slots.shape, generator=cpu_g) < drop).to(
+                cfg.device
+            )
+        else:
+            mask = (
+                torch.rand(slots.shape, device=cfg.device, generator=g) < drop
+            )
         slots = torch.where(mask, torch.full_like(slots, -1), slots)
 
     return dict(

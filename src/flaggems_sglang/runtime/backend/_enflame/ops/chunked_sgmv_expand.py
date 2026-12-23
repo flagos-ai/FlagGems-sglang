@@ -762,7 +762,10 @@ def chunked_sgmv_expand(
         return output
 
     packed = (
-        rank % 4 == 0
+        x.dtype == torch.bfloat16
+        and weights.dtype == torch.bfloat16
+        and output.dtype == torch.bfloat16
+        and rank % 4 == 0
         and rank <= 64
         and x.stride(1) == 1
         and weights.stride(2) == 1

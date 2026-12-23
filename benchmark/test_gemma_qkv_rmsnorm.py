@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -30,9 +31,17 @@ _EPS = 1e-6
 
 def _input_fn(shape, cur_dtype, device):
     m, nq, nkv, head_dim = shape
-    g = torch.Generator(device=device).manual_seed(9)
+    g = create_generator(device, seed=9)
 
     def _t(cols):
+        if flaggems_sglang.vendor_name == "enflame":
+            return (
+                torch.randn(
+                    m, cols, dtype=torch.float32, device=g.device, generator=g
+                )
+                .to(device)
+                .to(cur_dtype)
+            )
         return torch.randn(
             m, cols, dtype=torch.float32, device=device, generator=g
         ).to(cur_dtype)

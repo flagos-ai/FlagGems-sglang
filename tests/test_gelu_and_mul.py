@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -58,7 +59,16 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 # _x inlined from silu_and_mul (decoupled from problems repo)
 def _x(bs, d, dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame create_generator yields a CPU generator; draw on CPU then move.
+        return (
+            torch.randn(
+                bs, 2 * d, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
     return torch.randn(
         bs,
         2 * d,

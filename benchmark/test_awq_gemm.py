@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -30,7 +31,38 @@ MORE_SHAPES = [(16, 32), (24, 64), (32, 128)]
 def _input_fn(shape, cur_dtype, device):
     m, n = shape
     k, group_size, split_k = 4096, 128, 8
-    g = torch.Generator(device=device).manual_seed(0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rand/randint reject a CPU generator on device tensors.
+        g = create_generator("cpu", seed=0)
+        x = torch.rand(m, k, dtype=torch.float32, device="cpu", generator=g)
+        qweight = torch.randint(
+            0,
+            torch.iinfo(torch.int32).max,
+            (k, n // 8),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        )
+        qzeros = torch.randint(
+            0,
+            torch.iinfo(torch.int32).max,
+            (k // group_size, n // 8),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        )
+        scales = torch.rand(
+            k // group_size, n, dtype=torch.float32, device="cpu", generator=g
+        )
+        yield dict(
+            input=x.to(device),
+            qweight=qweight.to(device),
+            scales=scales.to(device),
+            qzeros=qzeros.to(device),
+            split_k_iters=split_k,
+        )
+        return
+    g = create_generator(device, seed=0)
     x = torch.rand(m, k, dtype=torch.float32, device=device, generator=g)
     qweight = torch.randint(
         0,

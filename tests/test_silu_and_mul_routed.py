@@ -17,7 +17,9 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -67,17 +69,34 @@ def _case(
     interleaved=True,
     out_dtype=None,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    gateup = torch.randn(
-        m, 2 * n, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    w = (
-        torch.rand(m, dtype=torch.float32, device=cfg.device, generator=g).to(
-            dtype
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        gateup = (
+            torch.randn(
+                m, 2 * n, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(cfg.device)
+            .to(dtype)
         )
-        if weights
-        else None
-    )
+    else:
+        gateup = torch.randn(
+            m, 2 * n, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+    if weights:
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame device sampling rejects a CPU generator; draw on CPU then move.
+            w = (
+                torch.rand(m, dtype=torch.float32, device="cpu", generator=g)
+                .to(cfg.device)
+                .to(dtype)
+            )
+        else:
+            w = torch.rand(
+                m, dtype=torch.float32, device=cfg.device, generator=g
+            ).to(dtype)
+    else:
+        w = None
     return dict(
         gateup_output=gateup.contiguous(),
         topk_weights=w,

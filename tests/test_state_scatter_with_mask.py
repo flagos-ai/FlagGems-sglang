@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -72,16 +74,19 @@ def _case(
     seed=0,
     dtype=torch.float32,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    src_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
+    g = create_generator(src_device, seed=seed)
     # randperm is generated on CPU and moved: some vendor backends have
     # no on-device kernel for it.
-    perm_g = torch.Generator(device="cpu").manual_seed(seed)
+    perm_g = create_generator("cpu", seed=seed)
     dst = torch.randn(
         layers,
         cache,
         *state_shape,
         dtype=torch.float32,
-        device=cfg.device,
+        device=src_device,
         generator=g,
     ).to(dtype)
     src = torch.randn(
@@ -90,7 +95,7 @@ def _case(
         draft,
         *state_shape,
         dtype=torch.float32,
-        device=cfg.device,
+        device=src_device,
         generator=g,
     ).to(dtype)
     dst_idx = torch.randperm(cache, device="cpu", generator=perm_g)[
@@ -100,13 +105,17 @@ def _case(
         0,
         draft,
         (requests,),
-        device=cfg.device,
+        device=src_device,
         generator=g,
         dtype=torch.int32,
     )
     if invalid:
-        mask = torch.rand(step.shape, device=cfg.device, generator=g) < invalid
+        mask = torch.rand(step.shape, device=src_device, generator=g) < invalid
         step = torch.where(mask, torch.full_like(step, -1), step)
+    if src_device != cfg.device:
+        dst = dst.to(cfg.device)
+        src = src.to(cfg.device)
+        step = step.to(cfg.device)
     return dict(
         dst=dst.contiguous(),
         src=src.contiguous(),

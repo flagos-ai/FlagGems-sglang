@@ -16,8 +16,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -71,20 +73,42 @@ def _check(actual, expected):
 
 
 def _case(num_tokens, topk=8, hidden=4096, scaling=1.0, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     n = num_tokens * topk
-    down = torch.randn(n, hidden, device=cfg.device, generator=g).to(
-        torch.bfloat16
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects the CPU generator from create_generator.
+        down = (
+            torch.randn(n, hidden, device=g.device, generator=g)
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+    else:
+        down = torch.randn(n, hidden, device=cfg.device, generator=g).to(
+            torch.bfloat16
+        )
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     dst = (
-        torch.randperm(
-            n, generator=torch.Generator(device="cpu").manual_seed(seed)
-        )
+        torch.randperm(n, generator=create_generator("cpu", seed=seed))
         .reshape(num_tokens, topk)
         .to(torch.int32)
         .to(cfg.device)
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        topk_weights = torch.rand(
+            num_tokens,
+            topk,
+            dtype=torch.float32,
+            device=g.device,
+            generator=g,
+        ).to(cfg.device)
+    else:
+        topk_weights = torch.rand(
+            num_tokens,
+            topk,
+            dtype=torch.float32,
+            device=cfg.device,
+            generator=g,
+        )
     return dict(
         down_output=down,
         output=torch.zeros(
@@ -94,13 +118,7 @@ def _case(num_tokens, topk=8, hidden=4096, scaling=1.0, seed=0):
         topk_ids=torch.zeros(
             num_tokens, topk, dtype=torch.int32, device=cfg.device
         ),
-        topk_weights=torch.rand(
-            num_tokens,
-            topk,
-            dtype=torch.float32,
-            device=cfg.device,
-            generator=g,
-        ),
+        topk_weights=topk_weights,
         topk=topk,
         hidden_size=hidden,
         routed_scaling_factor=scaling,

@@ -265,7 +265,6 @@ def _rows(
     BD: tl.constexpr,
     BLOCK,
     BH: tl.constexpr,
-    WV,
     TOKEN: tl.constexpr,
     BP: tl.constexpr,
     BT: tl.constexpr,
@@ -314,9 +313,12 @@ def _rows(
     inv = tl.rsqrt(squares / D + EPS)
     offset = (tok[:, None] * H + heads[None, :]) * D
     mask = (tok[:, None, None] < T) & (heads[None, :, None] < H)
+    # the weights are loaded here rather than hoisted into the caller: values
+    # captured by the caller's tl.range loop region may not cross into this
+    # function on Ascend (tt.expand_dims "value defined outside the region")
     if RD > 0:
-        w1 = WV[0]
-        w2 = WV[1]
+        w1 = 1.0 + tl.load(W + i1 * WS, pair < half, 0).to(tl.float32)
+        w2 = 1.0 + tl.load(W + i2 * WS, pair < half, 0).to(tl.float32)
         n1 = (
             (x1 * inv[:, :, None] * w1[None, None, :])
             .to(Y.dtype.element_ty)
@@ -365,7 +367,7 @@ def _rows(
                 mask & (pair[None, None, :] < half),
             )
     if RD < D:
-        wt = WV[2]
+        wt = 1.0 + tl.load(W + tail * WS, tail < D, 0).to(tl.float32)
         nt = (xt * inv[:, :, None] * wt[None, None, :]).to(Y.dtype.element_ty)
         if T % R == 0 and H % BH == 0 and (BT == D - RD):
             tl.store(Y + offset[:, :, None] + tail[None, None, :], nt)
@@ -400,18 +402,6 @@ def _fused(Q, K, QW, KW, C, P, QO, KO, META: tl.constexpr):
     QB: tl.constexpr = META[18]
     KB: tl.constexpr = META[19]
     NP: tl.constexpr = META[20]
-    pair = tl.arange(0, META[24])
-    half: tl.constexpr = RD // 2
-    i1 = pair if NEOX else 2 * pair
-    i2 = half + pair if NEOX else 2 * pair + 1
-    v1 = 1.0 + tl.load(QW + i1 * QWS, pair < half, 0).to(tl.float32)
-    v2 = 1.0 + tl.load(QW + i2 * QWS, pair < half, 0).to(tl.float32)
-    if RD < D:
-        tail = RD + tl.arange(0, META[25])
-        vt = 1.0 + tl.load(QW + tail * QWS, tail < D, 0).to(tl.float32)
-    else:
-        vt = 0.0
-    qw = (v1, v2, vt)
     for block in tl.range(tl.program_id(0), QB, NP, num_stages=1):
         _rows(
             Q,
@@ -435,22 +425,10 @@ def _fused(Q, K, QW, KW, C, P, QO, KO, META: tl.constexpr):
             BD,
             block,
             META[21],
-            qw,
             META[23],
             META[24],
             META[25],
         )
-    pair = tl.arange(0, META[24])
-    i1 = pair if NEOX else 2 * pair
-    i2 = half + pair if NEOX else 2 * pair + 1
-    v1 = 1.0 + tl.load(KW + i1 * KWS, pair < half, 0).to(tl.float32)
-    v2 = 1.0 + tl.load(KW + i2 * KWS, pair < half, 0).to(tl.float32)
-    if RD < D:
-        tail = RD + tl.arange(0, META[25])
-        vt = 1.0 + tl.load(KW + tail * KWS, tail < D, 0).to(tl.float32)
-    else:
-        vt = 0.0
-    kw = (v1, v2, vt)
     for block in tl.range(tl.program_id(0), KB, NP, num_stages=1):
         _rows(
             K,
@@ -474,7 +452,6 @@ def _fused(Q, K, QW, KW, C, P, QO, KO, META: tl.constexpr):
             BD,
             block,
             META[22],
-            kw,
             META[23],
             META[24],
             META[25],

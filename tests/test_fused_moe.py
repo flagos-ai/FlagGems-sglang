@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -67,24 +69,33 @@ def _case(
     routed_scaling_factor=1.0,
     seed=0,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    x = torch.randn(num_tokens, hidden, device=cfg.device, generator=g).to(
+    g = create_generator(cfg.device, seed=seed)
+    # enflame rejects device generators; draw on CPU then move to device.
+    rng_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
+    x = torch.randn(num_tokens, hidden, device=rng_device, generator=g).to(
         torch.bfloat16
     )
     # Keep the weights small so the two-GEMM bf16 path stays well conditioned.
     w1 = (
         torch.randn(
-            num_experts, 2 * inter, hidden, device=cfg.device, generator=g
+            num_experts, 2 * inter, hidden, device=rng_device, generator=g
         )
         * 0.05
     ).to(torch.bfloat16)
     w2 = (
-        torch.randn(num_experts, hidden, inter, device=cfg.device, generator=g)
+        torch.randn(num_experts, hidden, inter, device=rng_device, generator=g)
         * 0.05
     ).to(torch.bfloat16)
     logits = torch.randn(
-        num_tokens, num_experts, device=cfg.device, generator=g
+        num_tokens, num_experts, device=rng_device, generator=g
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        x = x.to(cfg.device)
+        w1 = w1.to(cfg.device)
+        w2 = w2.to(cfg.device)
+        logits = logits.to(cfg.device)
     probs = torch.softmax(logits, dim=-1)
     topk_weights, topk_ids = torch.topk(probs, topk, dim=-1)
     topk_output = (

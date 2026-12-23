@@ -28,6 +28,45 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
+    if flaggems_sglang.vendor_name == "enflame":
+        import torch
+
+        # enflame rejects a device generator; draw on CPU then move.
+        t, d, activation, is_rms_norm, has_bias = shape
+        g = torch.Generator(device="cpu").manual_seed(0)
+        x = (
+            torch.randn(t, d, generator=g, device="cpu", dtype=torch.float32)
+            .to(cur_dtype)
+            .to(device)
+        )
+        gate = (
+            torch.randn(t, d, generator=g, device="cpu", dtype=torch.float32)
+            .to(cur_dtype)
+            .to(device)
+        )
+        weight = (
+            torch.randn(d, generator=g, device="cpu", dtype=torch.float32)
+            .to(cur_dtype)
+            .to(device)
+        )
+        bias = None
+        if has_bias:
+            bias = (
+                torch.randn(d, generator=g, device="cpu", dtype=torch.float32)
+                .to(cur_dtype)
+                .to(device)
+            )
+        return (
+            x,
+            gate,
+            weight,
+            bias,
+            {
+                "activation": activation,
+                "eps": workload._EPS,
+                "is_rms_norm": bool(is_rms_norm),
+            },
+        )
     return workload.build_case(shape, cur_dtype, device)
 
 

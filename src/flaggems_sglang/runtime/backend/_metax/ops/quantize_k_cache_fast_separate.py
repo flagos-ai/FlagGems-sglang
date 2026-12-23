@@ -116,7 +116,7 @@ def _quantize_body(
                 )
 
     if RPE and (cgrp == 0):
-        RP: tl.constexpr = triton.next_power_of_2(DR)
+        RP: tl.constexpr = 1 << (DR - 1).bit_length() if DR > 0 else 0
         rcofs = tl.arange(0, RP)
         rcm = rcofs < DR
         rmask2 = rmask[:, None] & rcm[None, :]

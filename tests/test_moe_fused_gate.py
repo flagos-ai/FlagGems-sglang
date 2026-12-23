@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -78,13 +79,28 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
-    scores = torch.randn(
-        m, n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
-    bias = 0.1 * torch.randn(
-        n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    )
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a device generator; draw on CPU then move.
+        scores = (
+            torch.randn(m, n, generator=g, device="cpu", dtype=torch.float32)
+            .to(dtype)
+            .to(flaggems_sglang.device)
+        )
+        bias = 0.1 * torch.randn(
+            n, generator=g, device="cpu", dtype=torch.float32
+        ).to(flaggems_sglang.device)
+    else:
+        scores = torch.randn(
+            m,
+            n,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        ).to(dtype)
+        bias = 0.1 * torch.randn(
+            n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
+        )
 
     return dict(
         scores=scores,

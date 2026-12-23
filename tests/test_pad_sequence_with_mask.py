@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -66,21 +68,39 @@ def _check(actual, expected):
 
 
 def _case(bs, max_len=64, hidden=4096, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    lengths = torch.randint(
-        1,
-        max_len + 1,
-        (bs,),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        lengths = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=g.device,
+            generator=g,
+        ).to(cfg.device)
+    else:
+        lengths = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
     offsets = torch.zeros(bs, dtype=torch.int32, device=cfg.device)
     offsets[1:] = torch.cumsum(lengths, dim=0)[:-1]
     total = int(lengths.sum())
-    emb = torch.randn(total, hidden, device=cfg.device, generator=g).to(
-        torch.bfloat16
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        emb = (
+            torch.randn(total, hidden, device=g.device, generator=g)
+            .to(cfg.device)
+            .to(torch.bfloat16)
+        )
+    else:
+        emb = torch.randn(total, hidden, device=cfg.device, generator=g).to(
+            torch.bfloat16
+        )
     return dict(
         input_emb=emb,
         offsets=offsets,

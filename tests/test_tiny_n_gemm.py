@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -58,7 +60,11 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(m, n, k, out_dtype=torch.bfloat16, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device RNG rejects the CPU generator returned by create_generator.
+        g = torch.Generator(device=cfg.device).manual_seed(seed)
+    else:
+        g = create_generator(cfg.device, seed=seed)
     x = torch.randn(m, k, device=cfg.device, generator=g).to(torch.bfloat16)
     w = torch.randn(n, k, device=cfg.device, generator=g).to(torch.bfloat16)
     return dict(x=x, w=w, out_dtype=out_dtype, check=assert_close)
@@ -124,3 +130,17 @@ def test_tiny_n_gemm(case_idx):
     # Restore check for reuse
     if check is not None:
         case["check"] = check
+
+
+@pytest.mark.tiny_n_gemm
+@pytest.mark.parametrize("m,k", [(17, 256), (32, 256), (33, 273)])
+def test_tiny_n_gemm_hygon_m_tiles(m, k):
+    if flaggems_sglang.vendor_name != "hygon":
+        pytest.skip("Hygon split-K M-tile regression")
+    rows = torch.arange(1, m + 1, dtype=torch.float32, device=cfg.device)
+    x = rows[:, None].expand(m, k).to(torch.bfloat16).contiguous()
+    w = torch.ones((19, k), device=cfg.device, dtype=torch.bfloat16)
+    actual = flaggems_sglang.tiny_n_gemm(x, w, torch.float32)
+    torch.testing.assert_close(
+        actual, (rows[:, None] * k).expand_as(actual), atol=0, rtol=0
+    )

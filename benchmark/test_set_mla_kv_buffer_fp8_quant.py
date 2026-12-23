@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -31,19 +32,42 @@ MORE_SHAPES = [(333,), (2048,), (8192,)]
 def _input_fn(shape, cur_dtype, device):
     (tokens,) = shape
     slots = max(tokens * 2, 64)
-    g = torch.Generator(device=device).manual_seed(0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device draws reject a CPU generator; draw on CPU then move.
+        g = create_generator("cpu", seed=0)
 
-    def _t(*dims):
-        return torch.randn(
-            *dims, dtype=torch.float32, device=device, generator=g
-        ).to(cur_dtype)
+        def _t(*dims):
+            return (
+                torch.randn(
+                    *dims, dtype=torch.float32, device="cpu", generator=g
+                )
+                .to(cur_dtype)
+                .to(device)
+            )
+
+    else:
+        g = create_generator(device, seed=0)
+
+        def _t(*dims):
+            return torch.randn(
+                *dims, dtype=torch.float32, device=device, generator=g
+            ).to(cur_dtype)
 
     # Allocated in the source dtype and viewed as fp8 in the kernel, so the
     # last dim is half as wide in elements.
     kv_buffer = _t(slots, (_NOPE + _ROPE) // 2).contiguous()
-    loc = torch.randperm(slots, generator=g, device=device)[:tokens].to(
-        torch.int64
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        loc = (
+            torch.randperm(
+                slots, generator=torch.Generator(device="cpu").manual_seed(0)
+            )
+            .to(device)[:tokens]
+            .to(torch.int64)
+        )
+    else:
+        loc = torch.randperm(slots, generator=g, device=device)[:tokens].to(
+            torch.int64
+        )
     yield dict(
         kv_buffer=kv_buffer,
         loc=loc,

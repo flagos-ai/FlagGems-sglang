@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -48,17 +49,24 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(n, dtype=torch.bfloat16, seed=0, scale=1.0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     x = (
         scale
         * torch.randn(
             n,
             128,
             dtype=torch.float32,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         )
     ).to(dtype)
+    if src != flaggems_sglang.device:
+        x = x.to(flaggems_sglang.device)
     return dict(x=x.contiguous(), check=_check)
 
 
@@ -94,13 +102,22 @@ def test_quantize_fp4_indexer(case_idx):
 
     expected = get_reference("quantize_fp4_indexer")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.quantize_fp4_indexer import (
-            quantize_fp4_indexer,
-        )
-    except (ImportError, ModuleNotFoundError):
-        pytest.skip("quantization/quantize_fp4_indexer ops module not found")
-        return
+    # Resolve through the package so the Ascend vendor implementation is
+    # picked up; importing flaggems_sglang.ops.* would bypass dispatch.
+    if flaggems_sglang.vendor_name == "enflame":
+        quantize_fp4_indexer = flaggems_sglang.get_op("quantize_fp4_indexer")
+        if quantize_fp4_indexer is None:
+            pytest.skip(
+                "quantization/quantize_fp4_indexer ops module not found"
+            )
+            return
+    else:
+        quantize_fp4_indexer = flaggems_sglang.get_op("quantize_fp4_indexer")
+        if quantize_fp4_indexer is None:
+            pytest.skip(
+                "quantization/quantize_fp4_indexer ops module not found"
+            )
+            return
 
     try:
         actual = quantize_fp4_indexer(**kwargs)

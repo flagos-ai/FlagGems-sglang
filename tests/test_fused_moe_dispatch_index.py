@@ -16,8 +16,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -64,15 +66,26 @@ def _check(actual, expected):
 
 
 def _case(num_tokens, topk, num_local_experts, m_max, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    topk_ids = torch.randint(
-        0,
-        num_local_experts,
-        (num_tokens, topk),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randint rejects CPU generators; draw on CPU and move.
+        topk_ids = torch.randint(
+            0,
+            num_local_experts,
+            (num_tokens, topk),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+    else:
+        topk_ids = torch.randint(
+            0,
+            num_local_experts,
+            (num_tokens, topk),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
     return dict(
         topk_ids=topk_ids,
         num_local_experts=num_local_experts,

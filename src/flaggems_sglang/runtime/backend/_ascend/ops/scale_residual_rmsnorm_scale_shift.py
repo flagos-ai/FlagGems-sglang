@@ -102,7 +102,7 @@ def _fast(
     EPS: tl.constexpr,
     ROWS: tl.constexpr,
 ):
-    BLOCK: tl.constexpr = triton.next_power_of_2(D)
+    BLOCK: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     c = tl.arange(0, BLOCK)
     ro = tl.arange(0, ROWS)
     tiles: tl.constexpr = triton.cdiv(L, ROWS)

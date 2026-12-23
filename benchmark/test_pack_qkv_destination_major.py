@@ -15,6 +15,7 @@
 """Benchmark for diffusion/pack_qkv_destination_major."""
 
 import pytest
+import torch
 
 import flaggems_sglang
 from baseline import pack_qkv_destination_major as workload
@@ -26,6 +27,25 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     rows, global_heads, head_size, world_size = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU rejects an explicit device generator; draw the same CPU stream.
+        g = torch.Generator(device="cpu").manual_seed(9)
+
+        def _t():
+            return (
+                torch.randn(
+                    rows,
+                    global_heads,
+                    head_size,
+                    dtype=torch.float32,
+                    device="cpu",
+                    generator=g,
+                )
+                .to(cur_dtype)
+                .to(device)
+            )
+
+        return _t(), _t(), _t(), world_size, None
     return workload.build_inputs(
         {
             "rows": rows,

@@ -64,7 +64,11 @@ def _tile(
                 other=0,
             )
         else:
-            BP: tl.constexpr = triton.next_power_of_2((BH - 1) * XH + 1)
+            BP: tl.constexpr = (
+                1 << ((BH - 1) * XH + 1 - 1).bit_length()
+                if (BH - 1) * XH + 1 > 0
+                else 0
+            )
             physical = P % NH * BH * XH + tl.arange(0, BP)
             block = tl.load(
                 X + row[:, None] * XS + physical[None, :],

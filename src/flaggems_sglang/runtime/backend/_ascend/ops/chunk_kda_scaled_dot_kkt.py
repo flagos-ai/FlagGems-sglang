@@ -699,8 +699,12 @@ def _dense_rows(
     STRIDE: tl.constexpr,
     BR: tl.constexpr,
 ):
-    WIDTH: tl.constexpr = triton.next_power_of_2((D - 1) * STRIDE[3] + 1)
-    CD: tl.constexpr = triton.next_power_of_2(D)
+    WIDTH: tl.constexpr = (
+        1 << ((D - 1) * STRIDE[3] + 1 - 1).bit_length()
+        if (D - 1) * STRIDE[3] + 1 > 0
+        else 0
+    )
+    CD: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     physical = tl.arange(0, WIDTH)
     base = b * STRIDE[0] + t * STRIDE[1] + h * STRIDE[2]
     values = tl.load(

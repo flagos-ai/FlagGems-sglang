@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -59,13 +61,16 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(num_tokens, hidden=4096, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    g = create_generator(cfg.device, seed=seed)
+    # enflame create_generator yields a CPU generator, which device RNG rejects.
+    draw_device = "cpu" if enflame else cfg.device
     org_start, org_end = 1000, 5000
     padding = 8
     added_start, added_end = 20000, 20064
     local_vocab = (org_end - org_start) + padding + (added_end - added_start)
     weight = torch.randn(
-        local_vocab, hidden, device=cfg.device, generator=g
+        local_vocab, hidden, device=draw_device, generator=g
     ).to(torch.bfloat16)
     # A mix of in-window, added-window and out-of-window tokens.
     tokens = torch.randint(
@@ -73,7 +78,7 @@ def _case(num_tokens, hidden=4096, seed=0):
         30000,
         (num_tokens,),
         dtype=torch.int32,
-        device=cfg.device,
+        device=draw_device,
         generator=g,
     )
     tokens[::3] = torch.randint(
@@ -81,7 +86,7 @@ def _case(num_tokens, hidden=4096, seed=0):
         org_end,
         (tokens[::3].numel(),),
         dtype=torch.int32,
-        device=cfg.device,
+        device=draw_device,
         generator=g,
     )
     tokens[1::3] = torch.randint(
@@ -89,9 +94,12 @@ def _case(num_tokens, hidden=4096, seed=0):
         added_end,
         (tokens[1::3].numel(),),
         dtype=torch.int32,
-        device=cfg.device,
+        device=draw_device,
         generator=g,
     )
+    if enflame:
+        weight = weight.to(cfg.device)
+        tokens = tokens.to(cfg.device)
     return dict(
         input_=tokens.contiguous(),
         weight=weight,

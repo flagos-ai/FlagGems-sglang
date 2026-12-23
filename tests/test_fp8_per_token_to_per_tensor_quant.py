@@ -17,10 +17,22 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.testing.device_utils import narrow_cast, widen_fp8
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+pytestmark = (
+    []
+    if flaggems_sglang.vendor_name == "enflame"
+    else cfg.cast_skip_mark(torch.float8_e4m3fn)
+)
+
 
 # ---------------------------------------------------------------------------
 # Tolerance helper
@@ -58,7 +70,6 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 # Cases
 # ---------------------------------------------------------------------------
 
-
 _FP8_DTYPE = torch.float8_e4m3fn
 _K_SCALE_BLOCK_SIZE = 128
 
@@ -69,8 +80,10 @@ def _check_factory(masked_m):
             n = int(masked_m[e].item())
             if n <= 0:
                 continue
-            a = actual[e, :n].to(torch.float32)
-            b = expected[e, :n].to(torch.float32)
+            # aclnnInplaceCopy has no fp8 kernel on Ascend, so the fp8
+            # widening happens on CPU.
+            a = widen_fp8(actual[e, :n])
+            b = widen_fp8(expected[e, :n])
             atol, rtol = 2e-2, 2e-2
             mismatch = (a - b).abs() > (atol + rtol * b.abs())
             assert (
@@ -81,30 +94,35 @@ def _check_factory(masked_m):
 
 
 def _case(expert_num, token_num_padded, k, counts, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     num_groups = k // _K_SCALE_BLOCK_SIZE
-    x = (
-        2
-        * torch.randn(
-            expert_num,
-            token_num_padded,
-            k,
-            generator=g,
-            device=cfg.device,
-        )
-    ).to(_FP8_DTYPE)
+    gen_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
+    x = 2 * torch.randn(
+        expert_num,
+        token_num_padded,
+        k,
+        generator=g,
+        device=gen_device,
+    )
+    if gen_device != cfg.device:
+        x = x.to(cfg.device)
+    x = narrow_cast(x, _FP8_DTYPE)
     x_scale = (
         torch.rand(
             expert_num,
             token_num_padded,
             num_groups,
             generator=g,
-            device=cfg.device,
+            device=gen_device,
             dtype=torch.float32,
         )
         * 0.1
         + 0.01
     )
+    if gen_device != cfg.device:
+        x_scale = x_scale.to(cfg.device)
     masked_m = torch.tensor(counts, dtype=torch.int32, device=cfg.device)
     output_scale = torch.tensor([0.02], dtype=torch.float32, device=cfg.device)
     return dict(
@@ -123,9 +141,7 @@ _CASE_FACTORIES = [
     lambda: _case(8, 128, 1024, [128, 0, 64, 1, 17, 128, 5, 90]),
 ] + [(lambda e: lambda: _case(e, 256, 4096, [256] * e))(e) for e in (4, 8, 32)]
 
-
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
-
 
 # ---------------------------------------------------------------------------
 # Test

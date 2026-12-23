@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -59,7 +61,18 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _src(n, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU randint rejects a CPU generator for a device tensor; build on CPU then move.
+        g = create_generator("cpu", seed=seed)
+        return torch.randint(
+            -(2**20),
+            2**20,
+            (n,),
+            dtype=torch.int32,
+            device="cpu",
+            generator=g,
+        ).to(cfg.device)
+    g = create_generator(cfg.device, seed=seed)
     return torch.randint(
         -(2**20),
         2**20,

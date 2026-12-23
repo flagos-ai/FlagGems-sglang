@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -81,7 +83,52 @@ def _case(
     output_final_state=False,
     seed=0,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # torch_gcu rejects a CPU generator paired with device RNG draws.
+        q = (
+            torch.randn(
+                B, T, H, K, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        k = (
+            torch.randn(
+                B, T, H, K, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        v = (
+            torch.randn(
+                B, T, HV, V, dtype=torch.float32, device="cpu", generator=g
+            )
+            .to(torch.bfloat16)
+            .to(cfg.device)
+        )
+        gate = (
+            -torch.rand(
+                B, T, HV, dtype=torch.float32, device="cpu", generator=g
+            )
+            * 0.5
+        ).to(cfg.device)
+        beta = torch.rand(
+            B, T, HV, dtype=torch.float32, device="cpu", generator=g
+        ).to(cfg.device)
+        scale = K**-0.5
+        return dict(
+            q=q,
+            k=k,
+            v=v,
+            g=gate,
+            beta=beta,
+            scale=scale,
+            initial_state=None,
+            output_final_state=output_final_state,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+            check=_check,
+        )
     q = torch.randn(B, T, H, K, device=cfg.device, generator=g).to(
         torch.bfloat16
     )

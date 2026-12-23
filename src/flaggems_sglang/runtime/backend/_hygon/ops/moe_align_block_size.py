@@ -185,12 +185,15 @@ def _small(
         tl.store(NP + q, total, q < NN)
 
 
-@triton.jit
+@triton.jit(
+    do_not_specialize=["runtime_n"],
+    do_not_specialize_on_alignment=["runtime_n"],
+)
 def _plan(
     X,
     P,
     NP,
-    N: tl.constexpr,
+    runtime_n,
     K: tl.constexpr,
     S0: tl.constexpr,
     S1: tl.constexpr,
@@ -201,7 +204,9 @@ def _plan(
     PB: tl.constexpr,
     NN: tl.constexpr,
     PN: tl.constexpr,
+    static_n: tl.constexpr,
 ):
+    N = runtime_n if static_n is None else static_n
     e = tl.arange(0, EP)
     acc = tl.full((EP,), 0, tl.int32)
     for s in range(0, N, PB):
@@ -222,27 +227,43 @@ def _plan(
     tl.store(NP + q, total, q < NN)
 
 
-@triton.jit
+@triton.jit(
+    do_not_specialize=["runtime_n", "runtime_ns", "runtime_en", "runtime_g"],
+    do_not_specialize_on_alignment=[
+        "runtime_n",
+        "runtime_ns",
+        "runtime_en",
+        "runtime_g",
+    ],
+)
 def _place(
     X,
     P,
     OUT,
     EI,
     EO,
-    N: tl.constexpr,
+    runtime_n,
     K: tl.constexpr,
     S0: tl.constexpr,
     S1: tl.constexpr,
     R: tl.constexpr,
     BS: tl.constexpr,
-    NS: tl.constexpr,
-    EN: tl.constexpr,
+    runtime_ns,
+    runtime_en,
     PS: tl.constexpr,
     B: tl.constexpr,
     FB: tl.constexpr,
-    G: tl.constexpr,
+    runtime_g,
     GB: tl.constexpr,
+    static_n: tl.constexpr,
+    static_ns: tl.constexpr,
+    static_en: tl.constexpr,
+    static_g: tl.constexpr,
 ):
+    N = runtime_n if static_n is None else static_n
+    NS = runtime_ns if static_ns is None else static_ns
+    EN = runtime_en if static_en is None else static_en
+    G = runtime_g if static_g is None else static_g
     pid = tl.program_id(0)
     r = tl.arange(0, B)
     f = tl.arange(0, FB)
@@ -395,7 +416,10 @@ def moe_align_block_size(
     num_tokens_post_pad,
     cumsum_buffer,
     pad_sorted_token_ids,
+    *,
+    dynamic_shapes=False,
 ):
+    """Align route blocks. Enable dynamic_shapes to reuse binaries across prefill tails."""
     n = topk_ids.numel()
     k = max(topk_ids.shape[1], 1)
     s0, s1 = topk_ids.stride()
@@ -479,6 +503,7 @@ def moe_align_block_size(
         )
         return (out, eids, npost)
     if 1024 < n <= _PLAN_MAX and num_experts <= 1024:
+        static_n = None if dynamic_shapes else n
         ps = num_experts
         plan = torch.empty((3, ps), dtype=torch.int32, device=topk_ids.device)
         _plan[1,](
@@ -496,9 +521,13 @@ def moe_align_block_size(
             min(4096, triton.next_power_of_2(n)),
             npost.numel(),
             triton.next_power_of_2(max(npost.numel(), 1)),
+            static_n,
             num_warps=8,
         )
         g = max(triton.cdiv(n, 256), routed, 1)
+        static_ns, static_en, static_g = (
+            (None, None, None) if dynamic_shapes else (ns, en, g)
+        )
         _place[g,](
             topk_ids,
             plan,
@@ -518,6 +547,10 @@ def moe_align_block_size(
             1024,
             g,
             triton.next_power_of_2(block_size),
+            static_n,
+            static_ns,
+            static_en,
+            static_g,
             num_warps=4,
         )
         return (out, eids, npost)

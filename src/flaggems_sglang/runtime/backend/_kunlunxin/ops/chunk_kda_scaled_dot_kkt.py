@@ -51,7 +51,7 @@ def _compute(Q, K, G, BETA, A, AQ, META: tl.constexpr):
     SCALE: tl.constexpr = META[8]
     GS: tl.constexpr = META[9]
     BC: tl.constexpr = 4
-    BD: tl.constexpr = triton.next_power_of_2(D)
+    BD: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     nc: tl.constexpr = triton.cdiv(BT, BC)
     p = tl.program_id(0)
     j = p % nc * BC + tl.arange(0, BC)
@@ -258,7 +258,7 @@ def _repair(Q, K, G, BETA, A, AQ, FLAGS, META: tl.constexpr):
     SCALE: tl.constexpr = META[8]
     GS: tl.constexpr = META[9]
     BC: tl.constexpr = 16
-    BD: tl.constexpr = triton.next_power_of_2(D)
+    BD: tl.constexpr = 1 << (D - 1).bit_length() if D > 0 else 0
     nc: tl.constexpr = triton.cdiv(BT, BC)
     p = tl.program_id(0)
     j = p % nc * BC + tl.arange(0, BC)

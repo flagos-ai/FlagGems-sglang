@@ -184,7 +184,7 @@ routing result at runtime:
 ```python
 import flaggems_sglang
 
-flaggems_sglang.all_registered_ops()          # -> ['silu_and_mul', 'mrope_fused', ...]
+flaggems_sglang.all_registered_ops()          # -> ['silu_and_mul', 'triton_mrope_fused', ...]
 flaggems_sglang.get_op("silu_and_mul")        # -> resolved callable for current device
 flaggems_sglang.silu_and_mul.__module__       # -> module the resolved impl came from
 ```

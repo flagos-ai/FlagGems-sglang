@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -60,20 +62,21 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(
     bs, max_len=2048, max_batch=256, max_context=8192, with_start=False, seed=0
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
     req_to_token = torch.randint(
         0,
         1 << 20,
         (max_batch, max_context),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     req_pool_indices = (
         torch.randperm(
             max_batch,
-            generator=torch.Generator(device="cpu").manual_seed(seed),
+            generator=create_generator("cpu", seed=seed),
         )[:bs]
         .to(torch.int32)
         .to(cfg.device)
@@ -83,18 +86,23 @@ def _case(
         max_len + 1,
         (bs,),
         dtype=torch.int32,
-        device=cfg.device,
+        device=src,
         generator=g,
     )
-    kv_indptr = torch.zeros(bs + 1, dtype=torch.int32, device=cfg.device)
-    kv_indptr[1:] = torch.cumsum(lens, dim=0)
     kv_start = (
         torch.randint(
-            0, 128, (bs,), dtype=torch.int32, device=cfg.device, generator=g
+            0, 128, (bs,), dtype=torch.int32, device=src, generator=g
         )
         if with_start
         else None
     )
+    if src != cfg.device:
+        req_to_token = req_to_token.to(cfg.device)
+        lens = lens.to(cfg.device)
+        if kv_start is not None:
+            kv_start = kv_start.to(cfg.device)
+    kv_indptr = torch.zeros(bs + 1, dtype=torch.int32, device=cfg.device)
+    kv_indptr[1:] = torch.cumsum(lens, dim=0)
     kv_indices = torch.zeros(
         int(kv_indptr[-1]), dtype=torch.int32, device=cfg.device
     )

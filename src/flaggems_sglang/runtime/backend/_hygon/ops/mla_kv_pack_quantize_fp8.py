@@ -118,9 +118,15 @@ def _shared(K, P, V, K_OUT, W, META: tl.constexpr):
         head_group = head_group.to(tl.int64)
     head = head_group * BR + tl.arange(0, BR)
     rows = token * H + head
-    n = tl.arange(0, triton.next_power_of_2(N) if N > 0 else 1)
-    pe = tl.arange(0, triton.next_power_of_2(PE) if PE > 0 else 1)
-    d = tl.arange(0, triton.next_power_of_2(D) if D > 0 else 1)
+    n = tl.arange(
+        0, (1 << (N - 1).bit_length() if N > 0 else 0) if N > 0 else 1
+    )
+    pe = tl.arange(
+        0, (1 << (PE - 1).bit_length() if PE > 0 else 0) if PE > 0 else 1
+    )
+    d = tl.arange(
+        0, (1 << (D - 1).bit_length() if D > 0 else 0) if D > 0 else 1
+    )
     kval = tl.load(
         K + token * KS + head[:, None] * KH + n[None, :],
         (head[:, None] < H) & (n[None, :] < N),

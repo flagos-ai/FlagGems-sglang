@@ -216,8 +216,8 @@ def _flat_gather(X, C, Y, G: tl.constexpr, BH: tl.constexpr, BW: tl.constexpr):
     WL: tl.constexpr = (OW - W) // 2
     HT: tl.constexpr = (OH - H) // 2
     DL: tl.constexpr = OT - T - TC
-    SI: tl.constexpr = tr.next_power_of_2(H * W)
-    SO: tl.constexpr = tr.next_power_of_2(OH * OW)
+    SI: tl.constexpr = 1 << (H * W - 1).bit_length() if H * W > 0 else 0
+    SO: tl.constexpr = 1 << (OH * OW - 1).bit_length() if OH * OW > 0 else 0
     ix = tl.arange(0, SI)
     iy = tl.arange(0, SO)
     estimate = (iy.to(tl.float32) * (1.0 / OW)).to(tl.int32)

@@ -16,7 +16,7 @@ import torch
 import triton
 import triton.language as tl
 
-_GRID_CAP = 32768
+_GRID_CAP = 65535
 
 
 @triton.jit

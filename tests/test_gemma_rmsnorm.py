@@ -17,7 +17,9 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -61,8 +63,42 @@ _EPS = 1e-6
 
 
 def _case(shape, dtype=torch.bfloat16, seed=0, strided=False):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     n = shape[-1]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame create_generator returns a CPU generator, so draws run on CPU.
+        if strided:
+            base = (
+                torch.randn(
+                    *shape[:-1],
+                    3 * n,
+                    dtype=torch.float32,
+                    device="cpu",
+                    generator=g,
+                )
+                .to(dtype)
+                .to(cfg.device)
+            )
+            x = base[..., n : 2 * n]
+        else:
+            x = (
+                torch.randn(
+                    *shape, dtype=torch.float32, device="cpu", generator=g
+                )
+                .to(dtype)
+                .to(cfg.device)
+            )
+        weight = (
+            (
+                0.5
+                * torch.randn(
+                    n, dtype=torch.float32, device="cpu", generator=g
+                )
+            )
+            .to(dtype)
+            .to(cfg.device)
+        )
+        return dict(x=x, weight=weight, eps=_EPS, check=assert_close)
     if strided:
         # A qkv.split-style view: rows are strided, the last dim contiguous.
         base = torch.randn(

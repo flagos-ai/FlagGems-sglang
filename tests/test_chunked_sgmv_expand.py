@@ -21,6 +21,7 @@ import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference._lora_batch_utils import make_batch_info
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -67,7 +68,7 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
     s = sum(seg_lens)
     n_slices = len(slice_sizes)
     output_dim = sum(slice_sizes)
@@ -80,28 +81,25 @@ def _case(
         offsets, dtype=torch.int32, device=flaggems_sglang.device
     )
 
-    x = torch.randn(
-        s,
-        n_slices * r,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
-    weights = torch.randn(
-        num_lora,
-        output_dim,
-        r,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
-    base_output = torch.randn(
-        s,
-        output_dim,
-        generator=g,
-        device=flaggems_sglang.device,
-        dtype=torch.float32,
-    ).to(dtype)
+    def _randn(*shape):
+        if flaggems_sglang.vendor_name == "enflame":
+            # enflame device RNG rejects the CPU generator from create_generator.
+            return torch.randn(
+                *shape,
+                generator=g,
+                device="cpu",
+                dtype=torch.float32,
+            ).to(flaggems_sglang.device)
+        return torch.randn(
+            *shape,
+            generator=g,
+            device=flaggems_sglang.device,
+            dtype=torch.float32,
+        )
+
+    x = _randn(s, n_slices * r).to(dtype)
+    weights = _randn(num_lora, output_dim, r).to(dtype)
+    base_output = _randn(s, output_dim).to(dtype)
     weight_indices = [i % num_lora for i in range(len(seg_lens))]
     scalings = [0.5 + 0.25 * i for i in range(num_lora)]
     batch_info = make_batch_info(

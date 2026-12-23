@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -59,10 +61,16 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _rand(*shape, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    return torch.randn(
-        *shape, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(torch.bfloat16)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame rejects a CPU generator in device randn; draw on CPU then move.
+    src = "cpu" if enflame else cfg.device
+    g = create_generator(src, seed=seed)
+    x = torch.randn(*shape, dtype=torch.float32, device=src, generator=g).to(
+        torch.bfloat16
+    )
+    if enflame:
+        x = x.to(cfg.device)
+    return x
 
 
 def _case(num_tokens, hidden, seed=0):

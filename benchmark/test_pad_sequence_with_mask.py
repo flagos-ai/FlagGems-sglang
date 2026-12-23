@@ -19,30 +19,51 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
 _MAX_LEN = 64
-# (batch_size, hidden) — max_len fixed at 64, which sets the kernel's tile.
+# (batch_size, hidden) - max_len fixed at 64, which sets the kernel's tile.
 SHAPES = [(bs, 4096) for bs in (1, 8, 64, 256)]
 MORE_SHAPES = [(1, 512), (9, 1024), (64, 2048)]
 
 
 def _input_fn(shape, cur_dtype, device):
     bs, hidden = shape
-    g = torch.Generator(device=device).manual_seed(0)
-    lengths = torch.randint(
-        1,
-        _MAX_LEN + 1,
-        (bs,),
-        dtype=torch.int32,
-        device=device,
-        generator=g,
-    )
+    g = create_generator(device, seed=0)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        lengths = torch.randint(
+            1,
+            _MAX_LEN + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=g.device,
+            generator=g,
+        ).to(device)
+    else:
+        lengths = torch.randint(
+            1,
+            _MAX_LEN + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=device,
+            generator=g,
+        )
     offsets = torch.zeros(bs, dtype=torch.int32, device=device)
     offsets[1:] = torch.cumsum(lengths, dim=0)[:-1]
     total = int(lengths.sum())
-    emb = torch.randn(total, hidden, device=device, generator=g).to(cur_dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        emb = (
+            torch.randn(total, hidden, device=g.device, generator=g)
+            .to(device)
+            .to(cur_dtype)
+        )
+    else:
+        emb = torch.randn(total, hidden, device=device, generator=g).to(
+            cur_dtype
+        )
     yield dict(
         input_emb=emb,
         offsets=offsets,

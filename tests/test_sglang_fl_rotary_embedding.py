@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -74,19 +76,25 @@ def _case(
     seed=0,
 ):
     rotary_dim = head_size if rotary_dim is None else rotary_dim
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    positions = torch.randint(
-        0, max_position, (nnz,), device=cfg.device, generator=g
-    )
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device RNG rejects the CPU generator from create_generator.
+    src = "cpu" if enflame else cfg.device
+    g = create_generator(src, seed=seed)
+    positions = torch.randint(0, max_position, (nnz,), device=src, generator=g)
     query = torch.randn(
-        nnz, num_q_heads * head_size, device=cfg.device, generator=g
+        nnz, num_q_heads * head_size, device=src, generator=g
     ).to(torch.bfloat16)
     key = torch.randn(
-        nnz, num_kv_heads * head_size, device=cfg.device, generator=g
+        nnz, num_kv_heads * head_size, device=src, generator=g
     ).to(torch.bfloat16)
     cos_sin_cache = torch.randn(
-        max_position, rotary_dim, device=cfg.device, generator=g
+        max_position, rotary_dim, device=src, generator=g
     )
+    if enflame:
+        positions = positions.to(cfg.device)
+        query = query.to(cfg.device)
+        key = key.to(cfg.device)
+        cos_sin_cache = cos_sin_cache.to(cfg.device)
     return dict(
         positions=positions,
         query=query,

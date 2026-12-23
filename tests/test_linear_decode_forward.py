@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -72,16 +74,21 @@ def _case(
     seed=0,
     pad=False,
 ):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     # randperm is generated on CPU and moved: some vendor backends have
     # no on-device kernel for it.
-    perm_g = torch.Generator(device="cpu").manual_seed(seed)
+    perm_g = create_generator("cpu", seed=seed)
     num_slots = num_slots or b + 2
 
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+
     def _t(*shape):
-        return torch.randn(
-            *shape, dtype=torch.float32, device=cfg.device, generator=g
+        x = torch.randn(
+            *shape, dtype=torch.float32, device=src, generator=g
         ).to(dtype)
+        if src != cfg.device:
+            x = x.to(cfg.device)
+        return x
 
     slots = torch.randperm(num_slots, device="cpu", generator=perm_g)[:b].to(
         device=cfg.device, dtype=torch.int32
@@ -94,8 +101,8 @@ def _case(
         v=_t(b, h, 1, d).contiguous(),
         kv_caches=_t(num_slots, h, d, d).contiguous(),
         slope_rate=torch.rand(
-            h, dtype=torch.float32, device=cfg.device, generator=g
-        ),
+            h, dtype=torch.float32, device=src, generator=g
+        ).to(cfg.device),
         slot_idx=slots,
         BLOCK_SIZE=block,
         check=_check,

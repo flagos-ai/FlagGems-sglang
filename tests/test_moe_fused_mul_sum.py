@@ -14,12 +14,19 @@
 
 """Correctness test for moe/moe_fused_mul_sum."""
 
+from importlib import import_module
+from unittest.mock import patch
+
 import pytest
 import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
-from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.reference_candidate import (
+    get_candidate,
+    reference_mode_enabled,
+)
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -67,20 +74,26 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame rejects device generators; draw on CPU then move to device.
+    rng_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     inputs = torch.randn(
         num_tokens,
         top_k,
         size,
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.float32,
     ).to(dtype)
     topk_weights = torch.rand(
         num_tokens,
         top_k,
         generator=g,
-        device=flaggems_sglang.device,
+        device=rng_device,
         dtype=torch.float32,
     ).to(dtype)
 
@@ -92,7 +105,7 @@ def _case(
             num_experts,
             (num_tokens, top_k),
             generator=g,
-            device=flaggems_sglang.device,
+            device=rng_device,
             dtype=torch.int32,
         )
         if is_ep and not use_expert_map:
@@ -103,7 +116,7 @@ def _case(
                     num_tokens,
                     top_k,
                     generator=g,
-                    device=flaggems_sglang.device,
+                    device=rng_device,
                 )
                 < 0.3
             )
@@ -118,6 +131,12 @@ def _case(
             num_experts, device=flaggems_sglang.device, dtype=torch.int32
         )
         expert_map[num_experts // 2 :] = -1
+
+    if flaggems_sglang.vendor_name == "enflame":
+        inputs = inputs.to(flaggems_sglang.device)
+        topk_weights = topk_weights.to(flaggems_sglang.device)
+        if topk_ids is not None:
+            topk_ids = topk_ids.to(flaggems_sglang.device)
 
     return dict(
         inputs=inputs,
@@ -190,3 +209,47 @@ def test_moe_fused_mul_sum(case_idx):
     # Restore check for reuse
     if check is not None:
         case["check"] = check
+
+
+@pytest.mark.moe_fused_mul_sum
+@pytest.mark.skipif(
+    flaggems_sglang.vendor_name != "metax"
+    or not torch.cuda.is_available()
+    or "C588" not in torch.cuda.get_device_name(),
+    reason="MetaX C588 unmasked expert reduction",
+)
+@pytest.mark.parametrize(
+    "mode",
+    ["unmasked", "scaled", "ep", "map", "strided_weights", "fp32"],
+)
+def test_c588_weighted_expert_dispatch(mode):
+    dtype = torch.float32 if mode == "fp32" else torch.bfloat16
+    case = _case(
+        17,
+        8,
+        4096,
+        is_ep=mode == "ep",
+        use_expert_map=mode == "map",
+        routed_scaling_factor=0.75 if mode == "scaled" else None,
+        dtype=dtype,
+    )
+    case.pop("check", None)
+    weights = case["topk_weights"] - 0.5
+    weights[:, 1] = 0
+    if mode == "strided_weights":
+        weights = weights.T.contiguous().T
+    case["topk_weights"] = weights
+    reference = get_reference("moe_fused_mul_sum")
+    op = get_candidate("moe_fused_mul_sum", reference=reference)
+    expected = reference(**case)
+    if reference_mode_enabled():
+        assert_close(op(**case), expected)
+        return
+    assert op.__module__.endswith("._metax.ops.moe_fused_mul_sum")
+    backend = import_module(op.__module__)
+    upstream = backend._generic(**case)
+    with patch.object(backend, "_generic", wraps=backend._generic) as fallback:
+        actual = op(**case)
+    assert fallback.call_count == int(mode != "unmasked")
+    torch.testing.assert_close(actual, upstream, atol=0, rtol=0)
+    assert_close(actual, expected)

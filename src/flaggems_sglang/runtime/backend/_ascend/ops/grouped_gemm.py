@@ -15,15 +15,11 @@
 import torch
 import triton
 import triton.language as tl
+from triton.language import int32 as i32
 
 
-@triton.jit(do_not_specialize=["A", "B", "C", "OFFS", "SCHED"])
-def _gemm(A, B, C, OFFS, SCHED, META: tl.constexpr):
-    A = A.to(tl.pointer_type(tl.bfloat16))
-    B = B.to(tl.pointer_type(tl.bfloat16))
-    C = C.to(tl.pointer_type(tl.bfloat16))
-    OFFS = OFFS.to(tl.pointer_type(tl.int32))
-    SCHED = SCHED.to(tl.pointer_type(tl.int32))
+@triton.jit(do_not_specialize=["OFFS", "SCHED"])
+def _gemm(A, B, C, OFFS: "*i32", SCHED: "*i32", META: tl.constexpr):
     M: tl.constexpr = META[0]
     E: tl.constexpr = META[1]
     NS: tl.constexpr = META[2]
@@ -60,34 +56,6 @@ def _gemm(A, B, C, OFFS, SCHED, META: tl.constexpr):
                 0.0,
                 (r < hi)[:, None] & (n < N)[None, :],
             )
-
-
-def grouped_gemm(
-    a,
-    b,
-    num_experts,
-    num_tokens_per_expert,
-    expert_token_offs,
-    expert_block_offs,
-    expert_block_schedule,
-):
-    m, k = a.shape
-    n = b.shape[1]
-    out = torch.empty((m, n), device=a.device, dtype=a.dtype)
-    ns = expert_block_schedule.numel()
-    _gemm.run(
-        a.data_ptr(),
-        b.data_ptr(),
-        out.data_ptr(),
-        expert_token_offs.data_ptr(),
-        expert_block_schedule.data_ptr(),
-        (m, num_experts, ns, n, k),
-        num_warps=4,
-        num_stages=3,
-        grid=(ns + 2, (n + 256 - 1) // 256),
-        warmup=False,
-    )
-    return out
 
 
 @triton.jit
@@ -132,6 +100,34 @@ def _rows(
             ap += BK
             bp += BK
         tl.store(C + r[:, None] * N + n[None, :], acc, ok[:, None])
+
+
+def grouped_gemm(
+    a,
+    b,
+    num_experts,
+    num_tokens_per_expert,
+    expert_token_offs,
+    expert_block_offs,
+    expert_block_schedule,
+):
+    m, k = a.shape
+    n = b.shape[1]
+    out = torch.empty((m, n), device=a.device, dtype=a.dtype)
+    ns = expert_block_schedule.numel()
+    _gemm.run(
+        a,
+        b,
+        out,
+        expert_token_offs.data_ptr(),
+        expert_block_schedule.data_ptr(),
+        (m, num_experts, ns, n, k),
+        num_warps=4,
+        num_stages=3,
+        grid=(ns + 2, (n + 256 - 1) // 256),
+        warmup=False,
+    )
+    return out
 
 
 __all__ = ["grouped_gemm"]

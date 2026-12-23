@@ -1587,8 +1587,13 @@ def _hw_strided_pair_v606_mx664(
     BLOCK: tl.constexpr,
 ):
     PAIRS: tl.constexpr = TOTAL // 2
-    SPAN: tl.constexpr = triton.next_power_of_2(
-        (BLOCK * 2 - 1) // N * PITCH + (BLOCK * 2 - 1) % N + 1
+    SPAN: tl.constexpr = (
+        1
+        << (
+            (BLOCK * 2 - 1) // N * PITCH + (BLOCK * 2 - 1) % N + 1 - 1
+        ).bit_length()
+        if (BLOCK * 2 - 1) // N * PITCH + (BLOCK * 2 - 1) % N + 1 > 0
+        else 0
     )
     LAST: tl.constexpr = (TOTAL - 1) // N * PITCH + (TOTAL - 1) % N + 1
     tile = tl.program_id(0)

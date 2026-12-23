@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference._lora_batch_utils import make_batch_info
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -29,23 +30,28 @@ MORE_SHAPES = [((256,) * 4, 2, 128, 16, 64, 128)]
 
 def _input_fn(shape, cur_dtype, device):
     seg_lens, num_lora, h, rank, qk_nope_head_dim, v_head_dim = shape
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     s = sum(seg_lens)
     full_k = qk_nope_head_dim + v_head_dim
     attn_lora_a = torch.randn(
-        s, h, rank, generator=g, device=device, dtype=torch.float32
+        s, h, rank, generator=g, device=src, dtype=torch.float32
     ).to(cur_dtype)
     b_buf = torch.randn(
         num_lora,
         h * full_k,
         rank,
         generator=g,
-        device=device,
+        device=src,
         dtype=torch.float32,
     ).to(cur_dtype)
     base_output = torch.randn(
-        s, h, v_head_dim, generator=g, device=device, dtype=torch.float32
+        s, h, v_head_dim, generator=g, device=src, dtype=torch.float32
     ).to(cur_dtype)
+    if src != device:
+        attn_lora_a = attn_lora_a.to(device)
+        b_buf = b_buf.to(device)
+        base_output = base_output.to(device)
     batch_info = make_batch_info(
         list(seg_lens),
         [i % num_lora for i in range(len(seg_lens))],

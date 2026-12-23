@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -59,7 +61,10 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(num_tokens, num_heads=128, nope_dim=128, rope_dim=64, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame device randn rejects a CPU generator; draw on CPU then move.
+    src = "cpu" if enflame else cfg.device
+    g = create_generator(src, seed=seed)
     k = torch.zeros(
         num_tokens,
         num_heads,
@@ -68,11 +73,14 @@ def _case(num_tokens, num_heads=128, nope_dim=128, rope_dim=64, seed=0):
         device=cfg.device,
     )
     k_nope = torch.randn(
-        num_tokens, num_heads, nope_dim, device=cfg.device, generator=g
+        num_tokens, num_heads, nope_dim, device=src, generator=g
     ).to(torch.bfloat16)
-    k_rope = torch.randn(
-        num_tokens, 1, rope_dim, device=cfg.device, generator=g
-    ).to(torch.bfloat16)
+    k_rope = torch.randn(num_tokens, 1, rope_dim, device=src, generator=g).to(
+        torch.bfloat16
+    )
+    if enflame:
+        k_nope = k_nope.to(cfg.device)
+        k_rope = k_rope.to(cfg.device)
     return dict(k=k, k_nope=k_nope, k_rope=k_rope, check=assert_close)
 
 

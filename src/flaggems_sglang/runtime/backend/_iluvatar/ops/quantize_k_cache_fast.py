@@ -55,8 +55,10 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
         NG: tl.constexpr = D // G
         END: tl.constexpr = D + NG * 4
         WIDTH: tl.constexpr = END + DR * 2
-        BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-        BC: tl.constexpr = tr.next_power_of_2(G // P)
+        BG: tl.constexpr = (
+            1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+        )
+        BC: tl.constexpr = 1 << (G // P - 1).bit_length() if G // P > 0 else 0
         groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
         rows = groups // NG
         tiles = groups % NG
@@ -179,7 +181,7 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
             (groups < N * NG) & (tl.arange(0, BG) < BR * NG),
         )
         rr = tl.program_id(0) * BR + tl.arange(0, BR)
-        rc = tl.arange(0, tr.next_power_of_2(DR))
+        rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
         rmask = (rr[:, None] < N) & (rc[None, :] < DR)
         rope = tl.load(
             R.to(tl.pointer_type(tl.int16))
@@ -226,8 +228,13 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
             0,
         )
         if False:
-            oc = tl.arange(0, tr.next_power_of_2(WIDTH))
-            oi = tl.broadcast_to(oc[None, :], (BR, tr.next_power_of_2(WIDTH)))
+            oc = tl.arange(
+                0, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0)
+            )
+            oi = tl.broadcast_to(
+                oc[None, :],
+                (BR, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0)),
+            )
             q = tl.gather(quant, oi % D, 1)
             s = tl.gather(
                 scale.to(tl.uint32, bitcast=True), (oi - D) // 4 % NG, 1
@@ -275,8 +282,10 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
         NG: tl.constexpr = D // G
         END: tl.constexpr = D + NG * 4
         WIDTH: tl.constexpr = END + DR * 2
-        BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-        BC: tl.constexpr = tr.next_power_of_2(G // P)
+        BG: tl.constexpr = (
+            1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+        )
+        BC: tl.constexpr = 1 << (G // P - 1).bit_length() if G // P > 0 else 0
         groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
         rows = groups // NG
         tiles = groups % NG
@@ -354,7 +363,7 @@ def _pack(X, R, output_ptr, M: tl.constexpr, BR: tl.constexpr):
             (groups < N * NG) & (tl.arange(0, BG) < BR * NG),
         )
         rr = tl.program_id(0) * BR + tl.arange(0, BR)
-        rc = tl.arange(0, tr.next_power_of_2(DR))
+        rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
         rmask = (rr[:, None] < N) & (rc[None, :] < DR)
         rope = tl.load(
             R.to(tl.pointer_type(tl.int16))
@@ -407,8 +416,10 @@ def _pack_contiguous(X, R, output_ptr, N: tl.constexpr):
         NG: tl.constexpr = D // G
         END: tl.constexpr = D + NG * 4
         WIDTH: tl.constexpr = END + DR * 2
-        BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-        BC: tl.constexpr = tr.next_power_of_2(G // P)
+        BG: tl.constexpr = (
+            1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+        )
+        BC: tl.constexpr = 1 << (G // P - 1).bit_length() if G // P > 0 else 0
         groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
         rows = groups // NG
         tiles = groups % NG
@@ -531,7 +542,7 @@ def _pack_contiguous(X, R, output_ptr, N: tl.constexpr):
             (groups < N * NG) & (tl.arange(0, BG) < BR * NG),
         )
         rr = tl.program_id(0) * BR + tl.arange(0, BR)
-        rc = tl.arange(0, tr.next_power_of_2(DR))
+        rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
         rmask = (rr[:, None] < N) & (rc[None, :] < DR)
         rope = tl.load(
             R.to(tl.pointer_type(tl.int16))
@@ -577,8 +588,13 @@ def _pack_contiguous(X, R, output_ptr, N: tl.constexpr):
             0,
         )
         if False:
-            oc = tl.arange(0, tr.next_power_of_2(WIDTH))
-            oi = tl.broadcast_to(oc[None, :], (BR, tr.next_power_of_2(WIDTH)))
+            oc = tl.arange(
+                0, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0)
+            )
+            oi = tl.broadcast_to(
+                oc[None, :],
+                (BR, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0)),
+            )
             q = tl.gather(quant, oi % D, 1)
             s = tl.gather(
                 scale.to(tl.uint32, bitcast=True), (oi - D) // 4 % NG, 1
@@ -625,8 +641,10 @@ def _pack_contiguous(X, R, output_ptr, N: tl.constexpr):
         NG: tl.constexpr = D // G
         END: tl.constexpr = D + NG * 4
         WIDTH: tl.constexpr = END + DR * 2
-        BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-        BC: tl.constexpr = tr.next_power_of_2(G // P)
+        BG: tl.constexpr = (
+            1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+        )
+        BC: tl.constexpr = 1 << (G // P - 1).bit_length() if G // P > 0 else 0
         groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
         rows = groups // NG
         tiles = groups % NG
@@ -704,7 +722,7 @@ def _pack_contiguous(X, R, output_ptr, N: tl.constexpr):
             (groups < N * NG) & (tl.arange(0, BG) < BR * NG),
         )
         rr = tl.program_id(0) * BR + tl.arange(0, BR)
-        rc = tl.arange(0, tr.next_power_of_2(DR))
+        rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
         rmask = (rr[:, None] < N) & (rc[None, :] < DR)
         rope = tl.load(
             R.to(tl.pointer_type(tl.int16))
@@ -752,8 +770,11 @@ def _pack_contiguous_small1(X, R, output_ptr):
         0,
     )
     if False:
-        oc = tl.arange(0, tr.next_power_of_2(WIDTH))
-        oi = tl.broadcast_to(oc[None, :], (BR, tr.next_power_of_2(WIDTH)))
+        oc = tl.arange(0, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0))
+        oi = tl.broadcast_to(
+            oc[None, :],
+            (BR, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0)),
+        )
         q = tl.gather(quant, oi % D, 1)
         s = tl.gather(scale.to(tl.uint32, bitcast=True), (oi - D) // 4 % NG, 1)
         sb = (s >> oi % 4 * 8).to(tl.uint8)
@@ -814,8 +835,11 @@ def _pack_contiguous_small4(X, R, output_ptr):
         0,
     )
     if False:
-        oc = tl.arange(0, tr.next_power_of_2(WIDTH))
-        oi = tl.broadcast_to(oc[None, :], (BR, tr.next_power_of_2(WIDTH)))
+        oc = tl.arange(0, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0))
+        oi = tl.broadcast_to(
+            oc[None, :],
+            (BR, (1 << (WIDTH - 1).bit_length() if WIDTH > 0 else 0)),
+        )
         q = tl.gather(quant, oi % D, 1)
         s = tl.gather(scale.to(tl.uint32, bitcast=True), (oi - D) // 4 % NG, 1)
         sb = (s >> oi % 4 * 8).to(tl.uint8)
@@ -860,8 +884,8 @@ def _pack_contiguous_large4(X, R, output_ptr):
     NG: tl.constexpr = D // G
     END: tl.constexpr = D + NG * 4
     WIDTH: tl.constexpr = END + DR * 2
-    BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-    BC: tl.constexpr = tr.next_power_of_2(G // P)
+    BG: tl.constexpr = 1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+    BC: tl.constexpr = 1 << (G // P - 1).bit_length() if G // P > 0 else 0
     groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
     rows = groups // NG
     tiles = groups % NG
@@ -976,7 +1000,7 @@ def _pack_contiguous_large4(X, R, output_ptr):
         True & (tl.arange(0, BG) < BR * NG),
     )
     rr = tl.program_id(0) * BR + tl.arange(0, BR)
-    rc = tl.arange(0, tr.next_power_of_2(DR))
+    rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
     rmask = True & (rc[None, :] < DR)
     rope = tl.load(
         R.to(tl.pointer_type(tl.int16)) + rr[:, None] * RS + rc[None, :] * RC,
@@ -1003,7 +1027,9 @@ def _split376(X, R, output_ptr):
         NG: tl.constexpr = D // G
         END: tl.constexpr = D + NG * 4
         WIDTH: tl.constexpr = END + DR * 2
-        BG: tl.constexpr = tr.next_power_of_2(BR * NG)
+        BG: tl.constexpr = (
+            1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+        )
         BC: tl.constexpr = 32
         groups = tl.program_id(0) * BR * NG + tl.arange(0, BG)
         rows = groups // NG

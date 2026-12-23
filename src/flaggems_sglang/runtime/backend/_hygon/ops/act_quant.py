@@ -139,7 +139,7 @@ def _all_address_kernel(X, Q, S, META: tl.constexpr):
     KERNEL_META: tl.constexpr = (
         GROUP,
         META[2][1],
-        triton.next_power_of_2(GROUP),
+        (1 << (GROUP - 1).bit_length() if GROUP > 0 else 0),
         META[2][2],
         META[2][3],
     )

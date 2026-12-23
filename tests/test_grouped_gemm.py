@@ -17,7 +17,9 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -79,9 +81,17 @@ def _grouped_gemm_metadata(sorted_topk_ids, num_experts, block_size_m=128):
     )
     expert_token_offs[0] = 0
     expert_ids = torch.arange(num_experts, device=device, dtype=torch.int32)
-    expert_token_offs[1:] = torch.searchsorted(
-        sorted_topk_ids, expert_ids, side="right"
-    ).to(torch.int32)
+    if flaggems_sglang.vendor_name == "enflame":
+        # searchsorted(side="right") aborts on GCU; compare-and-sum is equivalent.
+        expert_token_offs[1:] = (
+            (sorted_topk_ids[:, None] <= expert_ids[None, :])
+            .sum(0)
+            .to(torch.int32)
+        )
+    else:
+        expert_token_offs[1:] = torch.searchsorted(
+            sorted_topk_ids, expert_ids, side="right"
+        ).to(torch.int32)
 
     num_tokens_per_expert = (
         expert_token_offs[1:] - expert_token_offs[:-1]
@@ -127,29 +137,50 @@ def _grouped_gemm_metadata(sorted_topk_ids, num_experts, block_size_m=128):
 def _case(m, n, k, num_experts, dtype=torch.bfloat16, seed=0):
     """Rows are already expert-sorted, so every row of the output belongs to
     exactly one expert and is written by exactly one block."""
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    a = torch.randn(
-        m, k, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(dtype)
-    b = (
-        0.1
-        * torch.randn(
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects a CPU generator on device draws; draw on CPU then move.
+        a = (
+            torch.randn(m, k, dtype=torch.float32, generator=g)
+            .to(dtype)
+            .to(cfg.device)
+        )
+        b = (
+            (
+                0.1
+                * torch.randn(
+                    num_experts, n, k, dtype=torch.float32, generator=g
+                )
+            )
+            .to(dtype)
+            .to(cfg.device)
+        )
+        ids = torch.randint(
+            0, num_experts, (m,), generator=g, dtype=torch.int32
+        ).to(cfg.device)
+    else:
+        a = torch.randn(
+            m, k, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(dtype)
+        b = (
+            0.1
+            * torch.randn(
+                num_experts,
+                n,
+                k,
+                dtype=torch.float32,
+                device=cfg.device,
+                generator=g,
+            )
+        ).to(dtype)
+        ids = torch.randint(
+            0,
             num_experts,
-            n,
-            k,
-            dtype=torch.float32,
+            (m,),
             device=cfg.device,
             generator=g,
+            dtype=torch.int32,
         )
-    ).to(dtype)
-    ids = torch.randint(
-        0,
-        num_experts,
-        (m,),
-        device=cfg.device,
-        generator=g,
-        dtype=torch.int32,
-    )
     sorted_ids = torch.sort(ids)[0].contiguous()
     (
         num_tokens_per_expert,

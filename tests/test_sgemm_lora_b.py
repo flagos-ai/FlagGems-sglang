@@ -21,6 +21,7 @@ import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference._lora_batch_utils import make_batch_info
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -62,22 +63,29 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(
     seg_lens, num_lora, r, n, permutation="none", dtype=torch.bfloat16, seed=0
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    enflame = flaggems_sglang.vendor_name == "enflame"
+    # enflame create_generator yields a CPU generator; draw on CPU then move.
+    src = "cpu" if enflame else flaggems_sglang.device
+    g = create_generator(flaggems_sglang.device, seed=seed)
     s = sum(seg_lens)
-    x = torch.randn(
-        s, r, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
+    x = torch.randn(s, r, generator=g, device=src, dtype=torch.float32).to(
+        dtype
+    )
     weights = torch.randn(
         num_lora,
         n,
         r,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
     base_output = torch.randn(
-        s, n, generator=g, device=flaggems_sglang.device, dtype=torch.float32
+        s, n, generator=g, device=src, dtype=torch.float32
     ).to(dtype)
+    if enflame:
+        x = x.to(flaggems_sglang.device)
+        weights = weights.to(flaggems_sglang.device)
+        base_output = base_output.to(flaggems_sglang.device)
     weight_indices = [i % num_lora for i in range(len(seg_lens))]
     scalings = [0.5 + 0.25 * i for i in range(num_lora)]
     batch_info = make_batch_info(

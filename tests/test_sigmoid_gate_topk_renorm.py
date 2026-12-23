@@ -20,6 +20,7 @@ import torch
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -75,14 +76,25 @@ def _case(
     seed=0,
 ):
     device = flaggems_sglang.device
-    g = torch.Generator(device=device).manual_seed(seed)
+    g = create_generator(device, seed=seed)
     n = n_routed + n_shared
-    logits = torch.randn(
-        m, n, generator=g, device=device, dtype=torch.float32
-    ).to(dtype)
-    bias = 0.1 * torch.randn(
-        n_routed, generator=g, device=device, dtype=torch.float32
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device draws reject the CPU generator from create_generator.
+        logits = (
+            torch.randn(m, n, generator=g, device="cpu", dtype=torch.float32)
+            .to(dtype)
+            .to(device)
+        )
+        bias = 0.1 * torch.randn(
+            n_routed, generator=g, device="cpu", dtype=torch.float32
+        ).to(device)
+    else:
+        logits = torch.randn(
+            m, n, generator=g, device=device, dtype=torch.float32
+        ).to(dtype)
+        bias = 0.1 * torch.randn(
+            n_routed, generator=g, device=device, dtype=torch.float32
+        )
     global_scale_t = torch.tensor(
         global_scale, device=device, dtype=torch.float32
     )

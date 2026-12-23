@@ -19,6 +19,18 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.testing.device_utils import narrow_cast
+from flaggems_sglang.utils.rng_utils import create_generator
+
+from . import conftest as cfg
+
+# torch_gcu aborts the whole process when casting to these dtypes
+# on-device (backend CHECK failure); skip every test in this module.
+if flaggems_sglang.vendor_name == "enflame":
+    pytestmark = []
+else:
+    pytestmark = cfg.cast_skip_mark(torch.float8_e4m3fn)
+
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -50,14 +62,20 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(
     m, k, n, in_dtype, out_dtype=torch.float16, seed=0, *, scale_range=None
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame pairs a CPU generator with CPU draws and stages fp8 casts on CPU.
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     if in_dtype == torch.int8:
         a = torch.randint(
             -8,
             8,
             (m, k),
             dtype=in_dtype,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         )
         b = torch.randint(
@@ -65,47 +83,65 @@ def _case(
             8,
             (k, n),
             dtype=in_dtype,
-            device=flaggems_sglang.device,
+            device=src,
             generator=g,
         )
         rtol, atol = 0.15, 0.1
     else:
-        a = torch.clamp(
-            0.1
-            * torch.randn(
-                m,
-                k,
-                dtype=torch.float16,
-                device=flaggems_sglang.device,
-                generator=g,
+        # aclnnInplaceCopy has no fp8e4m3fn kernel on Ascend, so the final
+        # narrow cast runs on CPU and the bytes move back intact.
+        a = narrow_cast(
+            torch.clamp(
+                0.1
+                * torch.randn(
+                    m,
+                    k,
+                    dtype=torch.float16,
+                    device=src,
+                    generator=g,
+                ),
+                -0.3,
+                0.3,
             ),
-            -0.3,
-            0.3,
-        ).to(in_dtype)
-        b = torch.clamp(
-            0.1
-            * torch.randn(
-                k,
-                n,
-                dtype=torch.float16,
-                device=flaggems_sglang.device,
-                generator=g,
+            in_dtype,
+        )
+        b = narrow_cast(
+            torch.clamp(
+                0.1
+                * torch.randn(
+                    k,
+                    n,
+                    dtype=torch.float16,
+                    device=src,
+                    generator=g,
+                ),
+                -0.3,
+                0.3,
             ),
-            -0.3,
-            0.3,
-        ).to(in_dtype)
+            in_dtype,
+        )
         rtol, atol = 0.25, 0.15
+    if src != flaggems_sglang.device:
+        if in_dtype == torch.float8_e4m3fn:
+            a = a.view(torch.uint8).to(flaggems_sglang.device).view(in_dtype)
+            b = b.view(torch.uint8).to(flaggems_sglang.device).view(in_dtype)
+        else:
+            a = a.to(flaggems_sglang.device)
+            b = b.to(flaggems_sglang.device)
     if scale_range is None:
         scale_min, scale_width = 0.1, 0.05
     else:
         scale_min, scale_max = scale_range
         scale_width = scale_max - scale_min
     scale_a = scale_min + scale_width * torch.rand(
-        m, 1, dtype=torch.float32, device=flaggems_sglang.device, generator=g
+        m, 1, dtype=torch.float32, device=src, generator=g
     )
     scale_b = scale_min + scale_width * torch.rand(
-        n, 1, dtype=torch.float32, device=flaggems_sglang.device, generator=g
+        n, 1, dtype=torch.float32, device=src, generator=g
     )
+    if src != flaggems_sglang.device:
+        scale_a = scale_a.to(flaggems_sglang.device)
+        scale_b = scale_b.to(flaggems_sglang.device)
     return dict(
         input=a,
         weight=b,
@@ -172,9 +208,10 @@ def test_triton_scaled_mm(case_idx):
 
     expected = get_reference("triton_scaled_mm")(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.triton_scaled_mm import triton_scaled_mm
-    except (ImportError, ModuleNotFoundError):
+    # The vendor backend shadows the generic module; importing
+    # flaggems_sglang.ops.* directly would bypass that dispatch.
+    triton_scaled_mm = flaggems_sglang.get_op("triton_scaled_mm")
+    if triton_scaled_mm is None:
         pytest.skip("quantization/triton_scaled_mm ops module not found")
         return
 

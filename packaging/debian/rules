@@ -46,3 +46,20 @@ override_dh_auto_test:
 	    exit 1; \
 	fi; \
 	echo "OK: all package __init__.py files from src/ present in build tree"
+
+# Ensure all vendor reference subdirectories are regular Python packages so
+# installed directory-completeness verification passes across all suites.
+execute_after_dh_python3:
+	set -e; pkg_root=debian/python3-flaggems-sglang/usr/lib/python3/dist-packages/flaggems_sglang; \
+	[ -d "$$pkg_root" ] || { echo "ERROR: $$pkg_root not found" >&2; exit 1; }; \
+	if [ -d "$$pkg_root/reference/vendors" ]; then \
+		find "$$pkg_root/reference/vendors" -type d | while read -r dir; do \
+			[ -e "$$dir/__init__.py" ] || touch "$$dir/__init__.py"; \
+		done; \
+	fi; \
+	missing_pkg_dirs="$$(find "$$pkg_root" -name '*.py' -exec dirname {} \; | sort -u | while read -r d; do [ -f "$$d/__init__.py" ] || echo "$$d"; done)"; \
+	if [ -n "$$missing_pkg_dirs" ]; then \
+		echo "ERROR: installed Python directories missing __init__.py:"; \
+		echo "$$missing_pkg_dirs"; \
+		exit 1; \
+	fi

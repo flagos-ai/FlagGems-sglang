@@ -66,8 +66,8 @@ def _pack_addr(
     NG: tl.constexpr = D // G
     END: tl.constexpr = D + NG * 4
     WIDTH: tl.constexpr = END + DR * 2
-    BG: tl.constexpr = tr.next_power_of_2(BR * NG)
-    BC: tl.constexpr = tr.next_power_of_2(G // P)
+    BG: tl.constexpr = 1 << (BR * NG - 1).bit_length() if BR * NG > 0 else 0
+    BC: tl.constexpr = 1 << (G // P - 1).bit_length() if G // P > 0 else 0
     FAST: tl.constexpr = (
         N % BR == 0
         and BR == 16
@@ -196,7 +196,7 @@ def _pack_addr(
         )
     if not FAST:
         rr = tl.program_id(0) * BR + tl.arange(0, BR)
-        rc = tl.arange(0, tr.next_power_of_2(DR))
+        rc = tl.arange(0, (1 << (DR - 1).bit_length() if DR > 0 else 0))
         rmask = (rr[:, None] < N) & (rc[None, :] < DR)
         rope = tl.load(
             R.to(tl.pointer_type(tl.int16))

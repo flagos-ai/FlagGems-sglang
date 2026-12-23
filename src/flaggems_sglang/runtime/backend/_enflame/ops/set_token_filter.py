@@ -30,74 +30,51 @@ def _set_token_filter_kernel(
     RESET: tl.constexpr,
     RESET_VAL: tl.constexpr,
     IS_ALLOWED: tl.constexpr,
-    HAS_TOKENS: tl.constexpr,
     BLOCK: tl.constexpr,
+    SHIFT: tl.constexpr,
     TID_BLOCK: tl.constexpr,
 ):
-    # Zero-atomic presence design (2026-11-13): each program exclusively owns
-    # the word range [pid*BLOCK, (pid+1)*BLOCK), so cross-program RMW conflicts
-    # cannot exist and the old atomic_or/and only served duplicate token ids
-    # inside one vector op. Instead scatter presence=1 into a per-program
-    # scratch region (duplicate tids rewrite the same value, benign) and fold
-    # the [BLOCK, 32] presence tile back into per-word bits with a plain
-    # sum (0/1 presence shifted by distinct bit positions cannot collide).
-    # The barriers are required: the scatter addresses (p_ptr + tid) alias
-    # the later read (p_ptr + slot_base + slots) but the compiler cannot see
-    # that; without the barrier the load is hoisted above the scatter
-    # (measured silent wrong results on the flat-read variant).
+    # Bit-major int8 presence scratch per program; the scatter aliases the
+    # later load, so both debug_barriers are required.
     pid = tl.program_id(0)
     offs = pid * BLOCK + tl.arange(0, BLOCK)
     m = offs < n_words
     base = batch_idx * n_words
-
-    if HAS_TOKENS:
-        w_lo = pid * BLOCK
-        w_hi = w_lo + BLOCK
-        slot_base = w_lo * 32
-        slots = tl.arange(0, BLOCK * 32)
-        smask = (slot_base + slots) < n_words * 32
-        tl.store(
-            p_ptr + slot_base + slots,
-            tl.zeros([BLOCK * 32], tl.int32),
-            mask=smask,
-        )
-        tl.debug_barrier()
-        for i in range(0, n_tokens, TID_BLOCK):
-            toffs = i + tl.arange(0, TID_BLOCK)
-            tmask = toffs < n_tokens
-            tid = tl.load(ids_ptr + toffs, mask=tmask, other=0)
-            word = tid >> 5
-            in_tile = tmask & (word >= w_lo) & (word < w_hi) & (word < n_words)
-            ones = tl.full([TID_BLOCK], 1, tl.int32)
-            tl.store(p_ptr + tid, ones, mask=in_tile)
-        tl.debug_barrier()
-        # Flat load + reshape: the strided 2-D load lowering is pathologically
-        # slow here (measured 3.7-6.6x slower than flat+reshape).
-        pf = tl.load(p_ptr + slot_base + slots, mask=smask, other=0)
-        p2 = tl.reshape(pf, (BLOCK, 32))
-        shifts = tl.arange(0, 32)
-        wb = tl.sum(p2 << shifts[None, :], axis=1)
-        if IS_ALLOWED:
-            if RESET:
-                val = tl.full([BLOCK], RESET_VAL, tl.int32) | wb
-                tl.store(mask_ptr + base + offs, val, mask=m)
-            else:
-                orig = tl.load(mask_ptr + base + offs, mask=m, other=0)
-                tl.store(mask_ptr + base + offs, orig | wb, mask=m)
+    w_lo = pid * BLOCK
+    w_hi = w_lo + BLOCK
+    slot_base = w_lo * 32
+    adj = slot_base - w_lo
+    slots = tl.arange(0, BLOCK * 32)
+    tl.store(p_ptr + slot_base + slots, tl.zeros([BLOCK * 32], tl.int8))
+    tl.debug_barrier()
+    for i in range(0, n_tokens, TID_BLOCK):
+        toffs = i + tl.arange(0, TID_BLOCK)
+        tmask = toffs < n_tokens
+        tid = tl.load(ids_ptr + toffs, mask=tmask, other=0)
+        word = tid >> 5
+        in_tile = tmask & (word >= w_lo) & (word < w_hi) & (word < n_words)
+        slot = ((tid & 31) << SHIFT) + (tid >> 5)
+        ones = tl.full([TID_BLOCK], 1, tl.int8)
+        tl.store(p_ptr + adj + slot, ones, mask=in_tile)
+    tl.debug_barrier()
+    pf = tl.load(p_ptr + slot_base + slots).to(tl.int32)
+    p2 = tl.reshape(pf, (32, BLOCK))
+    shifts = tl.arange(0, 32)
+    wb = tl.sum(p2 << shifts[:, None], axis=0)
+    if IS_ALLOWED:
+        if RESET:
+            val = tl.full([BLOCK], RESET_VAL, tl.int32) | wb
+            tl.store(mask_ptr + base + offs, val, mask=m)
         else:
-            if RESET:
-                val = tl.full([BLOCK], RESET_VAL, tl.int32) & ~wb
-                tl.store(mask_ptr + base + offs, val, mask=m)
-            else:
-                orig = tl.load(mask_ptr + base + offs, mask=m, other=0)
-                tl.store(mask_ptr + base + offs, orig & ~wb, mask=m)
+            orig = tl.load(mask_ptr + base + offs, mask=m, other=0)
+            tl.store(mask_ptr + base + offs, orig | wb, mask=m)
     else:
         if RESET:
-            tl.store(
-                mask_ptr + base + offs,
-                tl.full([BLOCK], RESET_VAL, tl.int32),
-                mask=m,
-            )
+            val = tl.full([BLOCK], RESET_VAL, tl.int32) & ~wb
+            tl.store(mask_ptr + base + offs, val, mask=m)
+        else:
+            orig = tl.load(mask_ptr + base + offs, mask=m, other=0)
+            tl.store(mask_ptr + base + offs, orig & ~wb, mask=m)
 
 
 @triton.jit(
@@ -154,60 +131,65 @@ def _set_token_filter_small_kernel(
     offs = pid * BLOCK + tl.arange(0, BLOCK)
     m = offs < n_words
     base = batch_idx * n_words
-
-    if RESET:
-        tl.store(
-            mask_ptr + base + offs,
-            tl.full([BLOCK], RESET_VAL, tl.int32),
-            mask=m,
-        )
-
-    r = tl.arange(0, 16)
-    tid = tl.zeros([16], dtype=tl.int32)
+    wb = tl.zeros([BLOCK], tl.int32)
     if NTOK > 0:
-        tid = tl.where(r == 0, t0, tid)
+        wb = wb | tl.where(offs == (t0 >> 5), (1 << (t0 & 31)).to(tl.int32), 0)
     if NTOK > 1:
-        tid = tl.where(r == 1, t1, tid)
+        wb = wb | tl.where(offs == (t1 >> 5), (1 << (t1 & 31)).to(tl.int32), 0)
     if NTOK > 2:
-        tid = tl.where(r == 2, t2, tid)
+        wb = wb | tl.where(offs == (t2 >> 5), (1 << (t2 & 31)).to(tl.int32), 0)
     if NTOK > 3:
-        tid = tl.where(r == 3, t3, tid)
+        wb = wb | tl.where(offs == (t3 >> 5), (1 << (t3 & 31)).to(tl.int32), 0)
     if NTOK > 4:
-        tid = tl.where(r == 4, t4, tid)
+        wb = wb | tl.where(offs == (t4 >> 5), (1 << (t4 & 31)).to(tl.int32), 0)
     if NTOK > 5:
-        tid = tl.where(r == 5, t5, tid)
+        wb = wb | tl.where(offs == (t5 >> 5), (1 << (t5 & 31)).to(tl.int32), 0)
     if NTOK > 6:
-        tid = tl.where(r == 6, t6, tid)
+        wb = wb | tl.where(offs == (t6 >> 5), (1 << (t6 & 31)).to(tl.int32), 0)
     if NTOK > 7:
-        tid = tl.where(r == 7, t7, tid)
+        wb = wb | tl.where(offs == (t7 >> 5), (1 << (t7 & 31)).to(tl.int32), 0)
     if NTOK > 8:
-        tid = tl.where(r == 8, t8, tid)
+        wb = wb | tl.where(offs == (t8 >> 5), (1 << (t8 & 31)).to(tl.int32), 0)
     if NTOK > 9:
-        tid = tl.where(r == 9, t9, tid)
+        wb = wb | tl.where(offs == (t9 >> 5), (1 << (t9 & 31)).to(tl.int32), 0)
     if NTOK > 10:
-        tid = tl.where(r == 10, t10, tid)
+        wb = wb | tl.where(
+            offs == (t10 >> 5), (1 << (t10 & 31)).to(tl.int32), 0
+        )
     if NTOK > 11:
-        tid = tl.where(r == 11, t11, tid)
+        wb = wb | tl.where(
+            offs == (t11 >> 5), (1 << (t11 & 31)).to(tl.int32), 0
+        )
     if NTOK > 12:
-        tid = tl.where(r == 12, t12, tid)
+        wb = wb | tl.where(
+            offs == (t12 >> 5), (1 << (t12 & 31)).to(tl.int32), 0
+        )
     if NTOK > 13:
-        tid = tl.where(r == 13, t13, tid)
+        wb = wb | tl.where(
+            offs == (t13 >> 5), (1 << (t13 & 31)).to(tl.int32), 0
+        )
     if NTOK > 14:
-        tid = tl.where(r == 14, t14, tid)
+        wb = wb | tl.where(
+            offs == (t14 >> 5), (1 << (t14 & 31)).to(tl.int32), 0
+        )
     if NTOK > 15:
-        tid = tl.where(r == 15, t15, tid)
-
-    tmask = r < NTOK
-    word = tid >> 5
-    bit = tl.where(tmask, (1 << (tid & 31)).to(tl.int32), 0)
-    w_lo = pid * BLOCK
-    w_hi = w_lo + BLOCK
-    in_tile = tmask & (word >= w_lo) & (word < w_hi)
-    ptrs = mask_ptr + base + word
+        wb = wb | tl.where(
+            offs == (t15 >> 5), (1 << (t15 & 31)).to(tl.int32), 0
+        )
     if IS_ALLOWED:
-        tl.atomic_or(ptrs, bit, mask=in_tile)
+        if RESET:
+            val = tl.full([BLOCK], RESET_VAL, tl.int32) | wb
+            tl.store(mask_ptr + base + offs, val, mask=m)
+        else:
+            orig = tl.load(mask_ptr + base + offs, mask=m, other=0)
+            tl.store(mask_ptr + base + offs, orig | wb, mask=m)
     else:
-        tl.atomic_and(ptrs, ~bit, mask=in_tile)
+        if RESET:
+            val = tl.full([BLOCK], RESET_VAL, tl.int32) & ~wb
+            tl.store(mask_ptr + base + offs, val, mask=m)
+        else:
+            orig = tl.load(mask_ptr + base + offs, mask=m, other=0)
+            tl.store(mask_ptr + base + offs, orig & ~wb, mask=m)
 
 
 def _stage_ids(token_ids, device):
@@ -252,10 +234,13 @@ def set_token_filter(
     reset_val = 0 if is_allowed else -1
     allowed = bool(is_allowed)
 
-    block = _pick_block(n_words)
-    grid = (triton.cdiv(n_words, block),)
-
-    if 0 < n_tokens <= 16:
+    if n_tokens <= 16:
+        if n_tokens == 0 and not reset:
+            return vocab_mask
+        block = 256
+        if n_words > block * 65535:
+            block = triton.next_power_of_2(triton.cdiv(n_words, 65535))
+        grid = (triton.cdiv(n_words, block),)
         toks = list(token_ids) + [0] * (16 - n_tokens)
         _set_token_filter_small_kernel[grid](
             vocab_mask,
@@ -267,26 +252,19 @@ def set_token_filter(
             IS_ALLOWED=allowed,
             BLOCK=block,
             NTOK=n_tokens,
-            num_warps=4,
+            num_warps=1,
         )
         return vocab_mask
 
-    ids_dev = (
-        _stage_ids(token_ids, vocab_mask.device) if n_tokens > 0 else None
-    )
-    # Presence scratch, one int32 slot per vocab id; uninitialized is fine
-    # because each program zeroes its own region before scattering. Unused
-    # when there are no tokens (dummy pointer, never dereferenced).
-    presence = (
-        torch.empty(n_words * 32, dtype=torch.int32, device=vocab_mask.device)
-        if n_tokens > 0
-        else vocab_mask
+    block = _pick_block(n_words)
+    grid = (triton.cdiv(n_words, block),)
+    ids_dev = _stage_ids(token_ids, vocab_mask.device)
+    presence = torch.empty(
+        grid[0] * block * 32, dtype=torch.int8, device=vocab_mask.device
     )
 
     tid_block = 1024
-    if n_tokens <= 16:
-        tid_block = 16
-    elif n_tokens <= 32:
+    if n_tokens <= 32:
         tid_block = 32
     elif n_tokens <= 64:
         tid_block = 64
@@ -303,8 +281,8 @@ def set_token_filter(
         RESET=reset,
         RESET_VAL=reset_val,
         IS_ALLOWED=allowed,
-        HAS_TOKENS=n_tokens > 0,
         BLOCK=block,
+        SHIFT=block.bit_length() - 1,
         TID_BLOCK=tid_block,
         num_warps=1,
     )

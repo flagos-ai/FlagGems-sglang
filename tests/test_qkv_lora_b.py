@@ -21,6 +21,7 @@ import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference._lora_batch_utils import make_batch_info
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -69,7 +70,13 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    # enflame create_generator yields a CPU generator, which device RNG rejects.
+    draw_device = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     s = sum(seg_lens)
     output_dim = dq + 2 * dkv
     max_qkv_out_dim = max(dq, dkv)
@@ -78,7 +85,7 @@ def _case(
         s,
         3 * r,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     qkv_lora_b = torch.randn(
@@ -86,16 +93,20 @@ def _case(
         output_dim,
         r,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
     base_output = torch.randn(
         s,
         output_dim,
         generator=g,
-        device=flaggems_sglang.device,
+        device=draw_device,
         dtype=torch.float32,
     ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        x = x.to(flaggems_sglang.device)
+        qkv_lora_b = qkv_lora_b.to(flaggems_sglang.device)
+        base_output = base_output.to(flaggems_sglang.device)
     output_offset = torch.tensor(
         [0, dq, dq + dkv, dq + 2 * dkv],
         dtype=torch.int32,

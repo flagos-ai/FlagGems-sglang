@@ -17,7 +17,9 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -66,22 +68,59 @@ def _case(seqlens, hv, kdim, scale=0.125, seed=0):
     The six outputs come from torch.empty_like, so rows a chunk masks off are
     never written; keeping every chunk full means every row is defined.
     """
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
     t = sum(seqlens)
-    q = torch.randn(
-        t, hv, kdim, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(torch.bfloat16)
-    k = torch.randn(
-        t, hv, kdim, dtype=torch.float32, device=cfg.device, generator=g
-    ).to(torch.bfloat16)
     # KDA gates are log-space decays (<= 0). Keep them small in magnitude so
     # exp(g_cu - g_last) stays inside bf16 range over a 64-row chunk.
-    g_act = (
-        -0.02
-        * torch.rand(
-            t, hv, kdim, dtype=torch.float32, device=cfg.device, generator=g
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator; draw on CPU then move.
+        q = (
+            torch.randn(
+                t, hv, kdim, dtype=torch.float32, device=g.device, generator=g
+            )
+            .to(cfg.device)
+            .to(torch.bfloat16)
         )
-    ).to(torch.bfloat16)
+        k = (
+            torch.randn(
+                t, hv, kdim, dtype=torch.float32, device=g.device, generator=g
+            )
+            .to(cfg.device)
+            .to(torch.bfloat16)
+        )
+        g_act = (
+            (
+                -0.02
+                * torch.rand(
+                    t,
+                    hv,
+                    kdim,
+                    dtype=torch.float32,
+                    device=g.device,
+                    generator=g,
+                )
+            )
+            .to(cfg.device)
+            .to(torch.bfloat16)
+        )
+    else:
+        q = torch.randn(
+            t, hv, kdim, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(torch.bfloat16)
+        k = torch.randn(
+            t, hv, kdim, dtype=torch.float32, device=cfg.device, generator=g
+        ).to(torch.bfloat16)
+        g_act = (
+            -0.02
+            * torch.rand(
+                t,
+                hv,
+                kdim,
+                dtype=torch.float32,
+                device=cfg.device,
+                generator=g,
+            )
+        ).to(torch.bfloat16)
 
     cu = torch.tensor(
         [0] + list(torch.tensor(seqlens).cumsum(0)),

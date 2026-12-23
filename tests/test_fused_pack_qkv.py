@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -64,20 +66,25 @@ def _check(actual, expected):
 
 
 def _case(bs, seq, num_heads=16, head_dim=128, keep=0.6, seed=0):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    # GCU randn rejects a CPU generator on device tensors; draw on CPU.
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
 
     def r():
-        return torch.randn(
-            bs, seq, num_heads, head_dim, device=cfg.device, generator=g
+        x = torch.randn(
+            bs, seq, num_heads, head_dim, device=src, generator=g
         ).to(torch.bfloat16)
+        if src != cfg.device:
+            x = x.to(cfg.device)
+        return x
 
     total = bs * seq
     n_valid = max(1, int(total * keep))
     # torch_gcu randperm hangs on-device; generate on CPU then move.
     indices = (
-        torch.randperm(
-            total, generator=torch.Generator(device="cpu").manual_seed(seed)
-        )[:n_valid]
+        torch.randperm(total, generator=create_generator("cpu", seed=seed))[
+            :n_valid
+        ]
         .to(torch.int64)
         .to(cfg.device)
     )

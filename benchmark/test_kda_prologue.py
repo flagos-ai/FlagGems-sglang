@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -30,24 +31,66 @@ _BT = 64
 
 def _input_fn(shape, cur_dtype, device):
     seqlen, hv, kdim = shape
-    g = torch.Generator(device=device).manual_seed(9)
-    q = torch.randn(
-        seqlen, hv, kdim, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
-    k = torch.randn(
-        seqlen, hv, kdim, dtype=torch.float32, device=device, generator=g
-    ).to(cur_dtype)
-    g_act = (
-        -0.02
-        * torch.rand(
-            seqlen,
-            hv,
-            kdim,
-            dtype=torch.float32,
-            device=device,
-            generator=g,
+    g = create_generator(device, seed=9)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device randn rejects a CPU generator; draw on CPU then move.
+        q = (
+            torch.randn(
+                seqlen,
+                hv,
+                kdim,
+                dtype=torch.float32,
+                device=g.device,
+                generator=g,
+            )
+            .to(device)
+            .to(cur_dtype)
         )
-    ).to(cur_dtype)
+        k = (
+            torch.randn(
+                seqlen,
+                hv,
+                kdim,
+                dtype=torch.float32,
+                device=g.device,
+                generator=g,
+            )
+            .to(device)
+            .to(cur_dtype)
+        )
+        g_act = (
+            (
+                -0.02
+                * torch.rand(
+                    seqlen,
+                    hv,
+                    kdim,
+                    dtype=torch.float32,
+                    device=g.device,
+                    generator=g,
+                )
+            )
+            .to(device)
+            .to(cur_dtype)
+        )
+    else:
+        q = torch.randn(
+            seqlen, hv, kdim, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
+        k = torch.randn(
+            seqlen, hv, kdim, dtype=torch.float32, device=device, generator=g
+        ).to(cur_dtype)
+        g_act = (
+            -0.02
+            * torch.rand(
+                seqlen,
+                hv,
+                kdim,
+                dtype=torch.float32,
+                device=device,
+                generator=g,
+            )
+        ).to(cur_dtype)
     cu = torch.tensor([0, seqlen], dtype=torch.int32, device=device)
     num_chunks = seqlen // _BT
     chunk_indices = torch.stack(

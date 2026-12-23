@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -60,13 +62,17 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(batch, seqlen, heads, head_dim, seed=0, dtype=torch.bfloat16):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
+    g = create_generator(cfg.device, seed=seed)
+    # enflame device RNG rejects the CPU generator returned by create_generator.
+    rng_device = (
+        "cpu" if flaggems_sglang.vendor_name == "enflame" else cfg.device
+    )
     # Ragged lengths: each sequence keeps a prefix, the rest is padding.
     lens = torch.randint(
         1,
         seqlen + 1,
         (batch,),
-        device=cfg.device,
+        device=rng_device,
         generator=g,
         dtype=torch.int64,
     )
@@ -86,9 +92,11 @@ def _case(batch, seqlen, heads, head_dim, seed=0, dtype=torch.bfloat16):
         heads,
         head_dim,
         dtype=torch.float32,
-        device=cfg.device,
+        device=rng_device,
         generator=g,
     ).to(dtype)
+    if flaggems_sglang.vendor_name == "enflame":
+        out_unpad = out_unpad.to(cfg.device)
     return dict(
         out_unpad=out_unpad.contiguous(),
         inv_indices=inv,

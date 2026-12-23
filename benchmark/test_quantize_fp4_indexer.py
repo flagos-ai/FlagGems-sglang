@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from .op_benchmark import OpBenchmark
 
@@ -28,12 +29,15 @@ MORE_SHAPES = [(7,), (333,), (256,)]
 
 def _input_fn(shape, cur_dtype, device):
     (n,) = shape
-    g = torch.Generator(device=device).manual_seed(0)
+    g = create_generator(device, seed=0)
+    src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
     x = (
-        torch.randn(n, 128, dtype=torch.float32, device=device, generator=g)
+        torch.randn(n, 128, dtype=torch.float32, device=src, generator=g)
         .to(cur_dtype)
         .contiguous()
     )
+    if src != device:
+        x = x.to(device)
     yield dict(x=x)
 
 

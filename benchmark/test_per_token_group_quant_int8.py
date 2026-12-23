@@ -27,6 +27,15 @@ from .op_benchmark import OpBenchmark, is_case_listing
 
 def _build_inputs(plan, cur_dtype, device):
     m, k, group_size = plan.builder_args[0]
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame rejects device generators; draw on CPU then move.
+        args, _ = workload.build_inputs(
+            {"m": m, "k": k, "group_size": group_size}, cur_dtype, "cpu"
+        )
+        moved = tuple(
+            t.to(device) if isinstance(t, torch.Tensor) else t for t in args
+        )
+        return (*moved, torch.int8)
     args, _ = workload.build_inputs(
         {"m": m, "k": k, "group_size": group_size}, cur_dtype, device
     )

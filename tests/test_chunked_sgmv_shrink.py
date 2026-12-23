@@ -21,6 +21,7 @@ import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference._lora_batch_utils import make_batch_info
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 # ---------------------------------------------------------------------------
 # Tolerance helper (from kernel-comp-baseline/harness/correctness.py)
@@ -68,19 +69,27 @@ def _case(
     dtype=torch.bfloat16,
     seed=0,
 ):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
+    g = create_generator(flaggems_sglang.device, seed=seed)
+    src = (
+        "cpu"
+        if flaggems_sglang.vendor_name == "enflame"
+        else flaggems_sglang.device
+    )
     s = sum(seg_lens)
-    x = torch.randn(
-        s, k, generator=g, device=flaggems_sglang.device, dtype=torch.float32
-    ).to(dtype)
+    x = torch.randn(s, k, generator=g, device=src, dtype=torch.float32).to(
+        dtype
+    )
     weights = torch.randn(
         num_lora,
         num_slices * r,
         k,
         generator=g,
-        device=flaggems_sglang.device,
+        device=src,
         dtype=torch.float32,
     ).to(dtype)
+    if src != flaggems_sglang.device:
+        x = x.to(flaggems_sglang.device)
+        weights = weights.to(flaggems_sglang.device)
     weight_indices = [i % num_lora for i in range(len(seg_lens))]
     batch_info = make_batch_info(
         seg_lens,

@@ -17,8 +17,10 @@
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import get_candidate
+from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
@@ -58,13 +60,27 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(n, max_q=8, seed=0, include_short_kv=True):
-    g = torch.Generator(device=cfg.device).manual_seed(seed)
-    qo = torch.randint(
-        1, max_q + 1, (n,), dtype=torch.int32, device=cfg.device, generator=g
-    )
-    kv = torch.randint(
-        1, 8192, (n,), dtype=torch.int32, device=cfg.device, generator=g
-    )
+    g = create_generator(cfg.device, seed=seed)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        qo = torch.randint(
+            1, max_q + 1, (n,), dtype=torch.int32, device=g.device, generator=g
+        ).to(cfg.device)
+        kv = torch.randint(
+            1, 8192, (n,), dtype=torch.int32, device=g.device, generator=g
+        ).to(cfg.device)
+    else:
+        qo = torch.randint(
+            1,
+            max_q + 1,
+            (n,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
+        )
+        kv = torch.randint(
+            1, 8192, (n,), dtype=torch.int32, device=cfg.device, generator=g
+        )
     if include_short_kv:
         kv[:: max(n // 4, 1)] = 0
     return dict(

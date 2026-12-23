@@ -70,6 +70,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: apply_rotary_emb
+    description: |
+      Interleaved-complex RoPE over the last dim, for both 2-D [tokens, rope_dim] and 3-D [tokens, heads, rope_dim] inputs.
+      Also supports the inverse (un-rotate) direction, applying the conjugate frequency with the same fused pass.
+    for:
+      - apply_rotary_emb
+    labels:
+      - fused
+      - sglang
+      - RoPE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: apply_token_bitmask
     description: |
       Applies a packed bitmask to logits for grammar-constrained decoding.
@@ -140,6 +154,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: bias_gelu_tanh
+    description: |
+      Broadcasts a bias along the last dim and applies the tanh-approximated GELU.
+      The bias sum is rounded back to the input dtype before the activation, so the intermediate rounding is part of the contract.
+    for:
+      - bias_gelu_tanh
+    labels:
+      - fused
+      - pointwise
+      - sglang
+      - Activation
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: bmm_chunk
     description: |
       Chunked batched matrix multiplication for the Mamba2 SSD scan.
@@ -164,6 +193,20 @@ ops:
       - fused
       - sglang
       - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: cat_pad_channels_last_3d
+    description: |
+      WAN VAE causal-conv input prep: cat the cache frames, zero-pad, and emit channels-last-3d in one pass.
+      Optionally also returns the next chunk's compact feature cache, so the eager chain's separate contiguous() copy disappears.
+    for:
+      - cat_pad_channels_last_3d
+    labels:
+      - fused
+      - sglang
+      - diffusion
     kind:
       - NeuralNetwork
     stages:
@@ -403,6 +446,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: compute_position_triton
+    description: |
+      Packs token positions for SGLang extend (chunked-prefill) batches.
+      Returns int64 positions by adding each request's prefix length to its local token offsets.
+      Returns int32 request starts as the exclusive prefix sum of the extend lengths.
+    for:
+      - compute_position_triton
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: compute_src2dst
     description: |
       Inverts the Mixture-of-Experts routing permutation.
@@ -484,6 +542,19 @@ ops:
       - sglang
       - Mamba
       - Speculative
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: copy_q_and_pad_indices
+    description: |
+      Make query tensors contiguous and right-pad each index row with -1.
+    for:
+      - copy_q_and_pad_indices
+    labels:
+      - fused
+      - sglang
+      - Attention
     kind:
       - NeuralNetwork
     stages:
@@ -651,6 +722,20 @@ ops:
     labels:
       - fused
       - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: dsv3_router_gemm
+    description: |
+      DeepSeek-V3 MoE router projection specialised for the skinny-M decode case, num_tokens <= 16.
+      At that size a cuBLAS GEMM is entirely launch and wave-quantization overhead, so the kernel streams the weights in a hand-written reduction.
+    for:
+      - dsv3_router_gemm
+    labels:
+      - fused
+      - sglang
+      - MoE
     kind:
       - NeuralNetwork
     stages:
@@ -897,6 +982,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: fused_mamba_state_scatter_with_mask
+    description: |
+      Commits accepted Mamba draft states to the destination cache in place across all layers.
+      Skips out-of-range requests, draft steps and cache slots.
+    for:
+      - fused_mamba_state_scatter_with_mask
+    labels:
+      - fused
+      - sglang
+      - Mamba
+      - Speculative
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: fused_moe
     description: |
       Fused MoE experts (unquantized path), SGLang fused_experts semantics.
@@ -967,6 +1067,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: fused_norm_rope_inplace
+    description: |
+      DeepSeek-V4 KV prologue: RMSNorm over the whole head dim fused with RoPE on its trailing segment.
+      Equivalent to normalize-then-rotate, but the rope segment never round-trips through memory.
+    for:
+      - fused_norm_rope_inplace
+    labels:
+      - fused
+      - sglang
+      - RoPE
+      - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: fused_norm_rope_stacked
     description: |
       Fused per-layer K RMS norm and Rotary Positional Embedding over a stacked KV tensor.
@@ -992,6 +1107,20 @@ ops:
       - fused
       - sglang
       - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: fused_qk_complex_rope
+    description: |
+      Vision-attention RoPE as a complex multiply over interleaved (real, imag) pairs, rotating Q and K in one launch.
+      Outputs stay contiguous even when q and k are strided views of an interleaved QKV projection.
+    for:
+      - fused_qk_complex_rope
+    labels:
+      - fused
+      - sglang
+      - RoPE
     kind:
       - NeuralNetwork
     stages:
@@ -1059,6 +1188,20 @@ ops:
       One recurrence step into the paged SSM state, indexed per request with padding-slot handling.
     for:
       - fused_recurrent_gated_delta_rule_packed_decode
+    labels:
+      - fused
+      - sglang
+      - LinearAttention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: fused_recurrent_kda
+    description: |
+      Kimi Delta Attention recurrent forward: one token at a time, with the gated delta-rule state update and query read-out.
+      This is the decode-path kernel, so T is small and the whole [V, K] state stays in registers, accumulating in fp32.
+    for:
+      - fused_recurrent_kda
     labels:
       - fused
       - sglang
@@ -1153,6 +1296,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: gather_index_k_scale_prefix_into
+    description: |
+      Gathers a logical prefix from a paged Index K pool into contiguous key and scale outputs.
+      Each page stores slots_per_page rows of 128 key bytes followed by FP32 scale values.
+      Copies exactly seq_len rows in place and preserves the remaining output capacity.
+    for:
+      - gather_index_k_scale_prefix_into
+    labels:
+      - memory
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: gather_spec_extras
     description: |
       Gathers four speculative-decoding side buffers with a shared row index in one fused launch.
@@ -1193,6 +1351,20 @@ ops:
       - pointwise
       - sglang
       - Activation
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: gemma4_fused_routing
+    description: |
+      The whole Gemma4 MoE router in one launch: top-k over the logits, softmax over only the kept logits, then the per-expert scale.
+      Ties break toward the lower expert id, and the outputs follow SGLang's TopK contract of fp32 weights and int32 ids.
+    for:
+      - gemma4_fused_routing
+    labels:
+      - fused
+      - sglang
+      - MoE
     kind:
       - NeuralNetwork
     stages:
@@ -1267,6 +1439,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: get_last_loc_triton_safe
+    description: |
+      Looks up the last cached token location for each request in a batch.
+      Returns req_to_token[request, prefix_length - 1] for positive prefixes and -1 otherwise.
+      Preserves signed int32 table values and returns the prefix tensor's integer dtype.
+    for:
+      - get_last_loc_triton_safe
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: get_mla_kv_buffer
     description: |
       Gather counterpart of set_mla_kv_buffer.
@@ -1295,6 +1482,28 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_mhc_pre_epilogue_norm
+    description: Fuse mHC pre gates, Sinkhorn, residual mixing and RMS normalization from projected inputs.
+    for:
+      - glm53_mhc_pre_epilogue_norm
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: glm53_swiglu_fp8_quant
+    description: Fuse flat-route clamped BF16 SwiGLU and row-major FP8 group quantization.
+    for:
+      - glm53_swiglu_fp8_quant
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: group_norm_silu
     description: |
       Fused GroupNorm plus SiLU for diffusion U-Net and VAE blocks.
@@ -1319,6 +1528,20 @@ ops:
       - fused
       - sglang
       - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: grouped_gemma_rmsnorm
+    description: |
+      Gemma RMSNorm with the last dim split into groups, each normalized against its own mean square.
+      The group's weight slice is applied as a plain (1 + weight) multiplier, and nothing is reduced across groups.
+    for:
+      - grouped_gemma_rmsnorm
+    labels:
+      - fused
+      - sglang
+      - Normalization
     kind:
       - NeuralNetwork
     stages:
@@ -1419,6 +1642,35 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: kpool_assemble_softmax_rotate_write_cache
+    description: |
+      Assemble DSA K-pools from ring-buffer tail and prefill chunk tokens.
+      Apply per-channel softmax pooling and normalized Hadamard rotation,
+      then write signed INT8 keys and per-token FP32 scales into the paged index cache.
+    for:
+      - kpool_assemble_softmax_rotate_write_cache
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: kpool_build_ragged_layout
+    description: |
+      Concatenates each ragged row's valid page IDs into a flat K-pool page table.
+      Expands page-prefix offsets into per-query key starts and adds pooled KV lengths to form key ends.
+    for:
+      - kpool_build_ragged_layout
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: l2norm
     description: |
       Row-wise L2 normalization. Scales each row by the reciprocal of its L2 norm with an epsilon floor.
@@ -1428,6 +1680,21 @@ ops:
       - fused
       - sglang
       - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: layer_norm_gated_fwd
+    description: |
+      SGLang fused gated LayerNorm/RMSNorm forward with optional residual.
+      Returns output, mean, reciprocal standard deviation, and residual output.
+    for:
+      - layer_norm_gated_fwd
+    labels:
+      - fused
+      - normalization
+      - sglang
+      - FLA
     kind:
       - NeuralNetwork
     stages:
@@ -1644,16 +1911,29 @@ ops:
       - Reduction
     stages:
       - stable: '1.0'
-  - id: mrope_fused
+  - id: triton_mrope_fused
     description: |
       Multi-dimensional Rotary Positional Embedding (mRoPE) for query and key tensors.
       Applies position-dependent rotation across temporal, height, and width dimensions.
     for:
-      - mrope_fused
+      - triton_mrope_fused
     labels:
       - fused
       - sglang
       - RoPE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: murmur_hash32
+    description: |
+      Applies the MurmurHash3 32-bit finalizer over the outer product of (seed, position) rows and column indices.
+      Used on device to derive n-gram and speculative-decoding bucket ids; pure integer arithmetic, so it is bit-identical everywhere.
+    for:
+      - murmur_hash32
+    labels:
+      - fused
+      - sglang
     kind:
       - NeuralNetwork
     stages:
@@ -1681,6 +1961,20 @@ ops:
     labels:
       - fused
       - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: nsa_cp_round_robin_split_q_seqs
+    description: |
+      Split query sequence lengths across Context Parallel ranks using round-robin
+      token assignment, returning non-empty local counts and request indices on CPU and device.
+    for:
+      - nsa_cp_round_robin_split_q_seqs
+    labels:
+      - fused
+      - sglang
+      - Attention
     kind:
       - NeuralNetwork
     stages:
@@ -1953,6 +2247,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: prepare_decode_metadata
+    description: |
+      Builds NSA decode lengths, prefix offsets and token-slot page tables in preallocated buffers.
+      Samples physical page IDs and clears invalid tails when persistent request buffers are reused.
+    for:
+      - prepare_decode_metadata
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: qk_gemma_rmsnorm_rope
     description: |
       MiniMax-M3 Q/K prologue: per-head GemmaRMSNorm plus RoPE in one kernel.
@@ -2049,6 +2357,22 @@ ops:
       - fused
       - sglang
       - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: quantize_k_cache_direct_store
+    description: |
+      Quantizes each 512-element BF16 NoPE key to FP8 E4M3FN in four 128-element groups.
+      Writes the 512 FP8 bytes and four FP32 scales in place to the cache slot indexed by loc.
+      Supports the NSA cache layout with an empty RoPE key.
+    for:
+      - quantize_k_cache_direct_store
+    labels:
+      - fused
+      - sglang
+      - quantization
+      - Attention
     kind:
       - NeuralNetwork
     stages:
@@ -2235,6 +2559,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: seqlens_expand_triton
+    description: |
+      Expands per-request query and KV lengths into per-query-token KV lengths.
+      Clamps negative values to zero.
+    for:
+      - seqlens_expand_triton
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: set_mla_kv_buffer
     description: |
       Scatter-write into the paged MLA KV cache.
@@ -2393,6 +2731,40 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: silu_and_mul_masked_post_per_tensor_quant
+    description: |
+      Masked SiLU-and-mul fused with per-tensor fp8 quantization, using a scale the caller already computed.
+      No absmax reduction runs inside the operator; only rows below each expert's masked_m are touched.
+    for:
+      - silu_and_mul_masked_post_per_tensor_quant
+    labels:
+      - fused
+      - pointwise
+      - sglang
+      - Activation
+      - MoE
+      - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: silu_and_mul_masked_post_quant
+    description: |
+      Masked SiLU-and-mul fused with per-token-group fp8 quantization, for the DeepGEMM grouped MoE path.
+      Quantizing inside the op avoids writing the bf16 intermediate the unfused pair would need.
+    for:
+      - silu_and_mul_masked_post_quant
+    labels:
+      - fused
+      - pointwise
+      - sglang
+      - Activation
+      - MoE
+      - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: silu_and_mul_routed
     description: |
       SiLU gate-and-multiply fused with the per-token routing weight for Mixture-of-Experts activations.
@@ -2405,6 +2777,40 @@ ops:
       - sglang
       - Activation
       - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: silu_mul_dynamic_tensorwise_quant
+    description: |
+      SwiGLU followed by dynamic per-tensor fp8 quantization for the CUTLASS MoE epilogue.
+      Pass one reduces the global absmax of the activation, pass two quantizes with it; the live token count is read from device memory.
+    for:
+      - silu_mul_dynamic_tensorwise_quant
+    labels:
+      - fused
+      - pointwise
+      - sglang
+      - Activation
+      - MoE
+      - quantization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+  - id: silu_mul_static_tensorwise_quant
+    description: |
+      SwiGLU fused with per-tensor fp8 quantization using a precomputed scale, for the CUTLASS MoE path.
+      The token count is read from a device tensor while the grid is sized from the static maximum, which keeps it CUDA-graph safe.
+    for:
+      - silu_mul_static_tensorwise_quant
+    labels:
+      - fused
+      - pointwise
+      - sglang
+      - Activation
+      - MoE
+      - quantization
     kind:
       - NeuralNetwork
     stages:
@@ -2585,6 +2991,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: timestep_embedding
+    description: |
+      Sinusoidal diffusion timestep embedding (diffusers' get_timestep_embedding) in a single pass.
+      Emits [sin, cos] or [cos, sin] half-planes as float32, whatever the input timestep dtype.
+    for:
+      - timestep_embedding
+    labels:
+      - fused
+      - sglang
+      - diffusion
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: tiny_k_gemm
     description: |
       Small-K, large-N GEMM: out = x @ w.T with m <= 16 and k in {128, 256}.
@@ -2640,6 +3060,20 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: top_k_renorm
+    description: |
+      Per-row top-k renormalization of a probability vector, with the threshold taken from the k-th largest value.
+      Every value at or above the pivot is kept, so ties can leave more than k non-zeros; unlike top-p, the cut is by rank.
+    for:
+      - top_k_renorm
+    labels:
+      - fused
+      - sglang
+      - Sampling
+    kind:
+      - Reduction
+    stages:
+      - stable: '1.0'
   - id: top_p_renorm
     description: |
       Exact top-p (nucleus) thresholding and renormalization of a probability distribution.
@@ -2680,6 +3114,20 @@ ops:
       - MoE
     kind:
       - Reduction
+    stages:
+      - stable: '1.0'
+  - id: triton_add_rmsnorm_
+    description: |
+      Adds the input and residual in FP32, then applies row-wise RMS normalization and a learned weight.
+      Stores the residual sum and normalized input in place.
+    for:
+      - triton_add_rmsnorm_
+    labels:
+      - fused
+      - sglang
+      - Normalization
+    kind:
+      - NeuralNetwork
     stages:
       - stable: '1.0'
   - id: triton_scaled_mm
@@ -2767,6 +3215,22 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: wan_rmsnorm_silu
+    description: |
+      WAN VAE fusion of channel-axis normalization, affine scale and bias, and SiLU on a channels_last_3d tensor.
+      Channels are the contiguous axis in that layout, so each program owns one (b, t, h, w) voxel and the strides are preserved.
+    for:
+      - wan_rmsnorm_silu
+    labels:
+      - fused
+      - sglang
+      - diffusion
+      - Normalization
+      - Activation
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: wide_row_softmax
     description: |
       Column-parallel softmax over very wide fp32 rows with an optional per-row temperature.
@@ -2806,6 +3270,21 @@ ops:
       - sglang
       - diffusion
       - Normalization
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
+
+  - id: write_cache_indices
+    description: |
+      Writes cached prefix indices and concatenated extension indices into request-token rows.
+      Preserves unselected rows and the trailing capacity of every selected row.
+    for:
+      - write_cache_indices
+    labels:
+      - memory
+      - sglang
+      - Attention
     kind:
       - NeuralNetwork
     stages:

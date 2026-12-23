@@ -220,8 +220,9 @@ def zimage_qk_rmsnorm(x, weight, eps):
                         num_warps=num_warps,
                     )
                     return out
-            # Row count not tile-aligned (e.g. S = 4360): row mask only,
-            # tiles inside the kernel keep the grid within launch limits.
+            # Row count not tile-aligned (e.g. S = 4360), or one tile per
+            # program would still overflow the launch limit: loop tiles
+            # inside the kernel to keep grid within rtKernelLaunch bounds.
             tiles_total = (n_rows + block_s - 1) // block_s
             tiles = (tiles_total + _MAX_GRID - 1) // _MAX_GRID
             grid = (tiles_total + tiles - 1) // tiles

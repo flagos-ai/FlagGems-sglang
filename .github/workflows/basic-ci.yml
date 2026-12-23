@@ -214,18 +214,25 @@ jobs:
         shell: bash
         run: echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
 
-      # setup-ci-env creates and populates the environment itself; the
-      # runner's own venv is only read, as the source of the vendor runtime.
+      # setup-ci-env creates and populates the environment itself, including
+      # the pinned torch wheel. Nothing is taken from the runner's own venv.
       - name: prepare ci environment
         uses: ./.github/actions/setup-ci-env
         with:
-          # setup-python is off on purpose: the vendor torch and Triton build
-          # that this environment layers on top of belongs to the runner, and
-          # a freshly installed interpreter would not see it.
-          setup-python: "0"
-          # The runner provides torch, so require it. Without this the job
-          # would get all the way to the first test before failing, once per
-          # selected file.
+          # Install Python rather than reusing the base image's interpreter.
+          # The pinned torch wheel supports cp310-cp315, and a stock
+          # actions/setup-python interpreter gives the widest wheel choice.
+          setup-python: "1"
+          # Install torch from the CUDA wheel index instead of inheriting
+          # whatever build the runner has. A CPU-only torch left behind in
+          # /tmp/tf was previously picked up and failed at import with
+          # "Torch not compiled with CUDA enabled".
+          install-torch: "1"
+          torch-version: "2.13.0+cu130"
+          torch-index-url: "https://download.pytorch.org/whl/cu130"
+          # The environment installs torch itself, so require it to import:
+          # without this the job would get all the way to the first test
+          # before failing, once per selected file.
           require-torch: "1"
           # The job runs the real suite right after, so the collection smoke
           # check would only repeat work.

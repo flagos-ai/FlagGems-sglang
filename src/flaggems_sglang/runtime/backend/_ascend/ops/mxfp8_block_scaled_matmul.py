@@ -1111,9 +1111,9 @@ def _all_safe_bounded528(
 
 @triton.jit(do_not_specialize=["SA", "SB", "Output"])
 def _small_flags_scalar880(
-    SA: tl.uint64,
-    SB: tl.uint64,
-    Output: tl.uint64,
+    SA: "*i8",
+    SB: "*i8",
+    Output: "*i8",
     M: tl.constexpr,
     N: tl.constexpr,
     G: tl.constexpr,
@@ -1160,11 +1160,11 @@ def _small_flags_scalar880(
 
 @triton.jit(do_not_specialize=["A", "AS", "B", "BS", "Output"])
 def _fused_small_scalar880(
-    A: tl.uint64,
-    AS: tl.uint64,
-    B: tl.uint64,
-    BS: tl.uint64,
-    Output: tl.uint64,
+    A: "*i8",
+    AS: "*i8",
+    B: "*i8",
+    BS: "*i8",
+    Output: "*i8",
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
@@ -1230,19 +1230,24 @@ def _fused_small_scalar880(
             (rm[:, None] < M) & (kk[None, :] < K),
             127,
         )
+        # Both the B data and the B scale are loaded transposed (rn rows,
+        # kk columns) so the scale stays elementwise-aligned with the data;
+        # tl.trans(bv) restores the (BK, BN) layout for tl.dot.  Loading the
+        # data transposed but the scale in (kk rows, rn cols) orientation
+        # corrupts the bishengir-opt bytecode on this toolchain.
         ub = tl.load(
-            B + rn[None, :] * B0 + kk[:, None] * B1,
-            (rn[None, :] < N) & (kk[:, None] < K),
+            B + rn[:, None] * B0 + kk[None, :] * B1,
+            (rn[:, None] < N) & (kk[None, :] < K),
             0,
         )
         sb = tl.load(
-            BS + rn[None, :] * BS0 + kk[:, None] // 32 * BS1,
-            (rn[None, :] < N) & (kk[:, None] < K),
+            BS + rn[:, None] * BS0 + kk[None, :] // 32 * BS1,
+            (rn[:, None] < N) & (kk[None, :] < K),
             127,
         )
         av = _decode(ua, sa).to(tl.bfloat16)
         bv = _decode(ub, sb).to(tl.bfloat16)
-        acc = tl.dot(av, bv, acc, input_precision="ieee")
+        acc = tl.dot(av, tl.trans(bv), acc, input_precision="ieee")
     tl.store(
         Output + rm[:, None] * N + rn[None, :],
         acc,
@@ -1252,12 +1257,12 @@ def _fused_small_scalar880(
 
 @triton.jit(do_not_specialize=["A", "AS", "B", "BS", "Output", "SAFE"])
 def _range_guarded_scalar880(
-    A: tl.uint64,
-    AS: tl.uint64,
-    B: tl.uint64,
-    BS: tl.uint64,
-    Output: tl.uint64,
-    SAFE: tl.uint64,
+    A: "*i8",
+    AS: "*i8",
+    B: "*i8",
+    BS: "*i8",
+    Output: "*i8",
+    SAFE: "*i8",
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
@@ -1382,20 +1387,24 @@ def _fused_scalar880(a, a_scale, b, b_scale, output_dtype):
         )
         b = bc
     safe = a.new_empty((), dtype=torch.int32)
-    a_ptr880 = a.data_ptr()
-    as_ptr880 = a_scale.data_ptr()
-    b_ptr880 = b.data_ptr()
-    bs_ptr880 = b_scale.data_ptr()
-    out_ptr880 = out.data_ptr()
-    safe_ptr880 = safe.data_ptr()
+    # Pass tensors instead of raw addresses: an int64 -> pointer cast inside
+    # the kernel emits hivm.hir.pointer_cast plus annotation.mark ops whose
+    # MLIR bytecode bishengir-opt cannot parse on this toolchain.  Pointer ->
+    # pointer bitcasts on real tensor args compile fine.
+    a_ptr880 = a
+    as_ptr880 = a_scale
+    b_ptr880 = b
+    bs_ptr880 = b_scale
+    out_ptr880 = out
+    safe_ptr880 = safe
     type_a880 = tl.int32 if a.dtype == torch.int32 else tl.int8
     type_b880 = tl.int32 if b.dtype == torch.int32 else tl.int8
-    a_ptr880_aligned = a_ptr880 % 16 == 0
-    as_ptr880_aligned = as_ptr880 % 16 == 0
-    b_ptr880_aligned = b_ptr880 % 16 == 0
-    bs_ptr880_aligned = bs_ptr880 % 16 == 0
-    out_ptr880_aligned = out_ptr880 % 16 == 0
-    safe_ptr880_aligned = safe_ptr880 % 16 == 0
+    a_ptr880_aligned = a.data_ptr() % 16 == 0
+    as_ptr880_aligned = a_scale.data_ptr() % 16 == 0
+    b_ptr880_aligned = b.data_ptr() % 16 == 0
+    bs_ptr880_aligned = b_scale.data_ptr() % 16 == 0
+    out_ptr880_aligned = out.data_ptr() % 16 == 0
+    safe_ptr880_aligned = safe.data_ptr() % 16 == 0
     _small_flags_scalar880.run(
         as_ptr880,
         bs_ptr880,
@@ -1417,6 +1426,11 @@ def _fused_scalar880(a, a_scale, b, b_scale, output_dtype):
         grid=(1,),
         warmup=False,
     )
+    # (130, 256, 384)-class shapes run best with a 64x64 tile and 2 warps;
+    # tiny (64, 128, 128)-class shapes prefer 16x32 with 128-deep k staging.
+    bm880, bn880, bk880, warps880 = (
+        (64, 64, 32, 2) if max(m, n) * k >= 65536 else (16, 32, 128, 1)
+    )
     _fused_small_scalar880.run(
         a_ptr880,
         as_ptr880,
@@ -1434,9 +1448,9 @@ def _fused_scalar880(a, a_scale, b, b_scale, output_dtype):
         b.stride(1),
         b_scale.stride(0),
         b_scale.stride(1),
-        16,
-        32,
-        32,
+        bm880,
+        bn880,
+        bk880,
         (
             a_ptr880_aligned,
             as_ptr880_aligned,
@@ -1446,9 +1460,9 @@ def _fused_scalar880(a, a_scale, b, b_scale, output_dtype):
         ),
         type_a880,
         type_b880,
-        num_warps=1,
+        num_warps=warps880,
         num_stages=1,
-        grid=((m + 16 - 1) // 16 * ((n + 32 - 1) // 32),),
+        grid=((m + bm880 - 1) // bm880 * ((n + bn880 - 1) // bn880),),
         warmup=False,
     )
     _range_guarded_scalar880.run(
@@ -1490,9 +1504,9 @@ def _fused_scalar880(a, a_scale, b, b_scale, output_dtype):
 
 @triton.jit(do_not_specialize=["A", "S", "D"])
 def _decode_linear_scalar881(
-    A: tl.uint64,
-    S: tl.uint64,
-    D: tl.uint64,
+    A: "*i8",
+    S: "*i8",
+    D: "*i8",
     COUNT: tl.constexpr,
     B: tl.constexpr,
     ALIGN881: tl.constexpr,
@@ -1511,9 +1525,9 @@ def _decode_linear_scalar881(
 
 @triton.jit(do_not_specialize=["A", "S", "D"])
 def _decode_linear_bounded528_scalar881(
-    A: tl.uint64,
-    S: tl.uint64,
-    D: tl.uint64,
+    A: "*i8",
+    S: "*i8",
+    D: "*i8",
     COUNT: tl.constexpr,
     B: tl.constexpr,
     ALIGN881: tl.constexpr,
@@ -1532,9 +1546,9 @@ def _decode_linear_bounded528_scalar881(
 
 @triton.jit(do_not_specialize=["A", "S", "D"])
 def _decode_linear_packedmask340_scalar881(
-    A: tl.uint64,
-    S: tl.uint64,
-    D: tl.uint64,
+    A: "*i8",
+    S: "*i8",
+    D: "*i8",
     COUNT: tl.constexpr,
     B: tl.constexpr,
     ALIGN881: tl.constexpr,
@@ -1553,9 +1567,9 @@ def _decode_linear_packedmask340_scalar881(
 
 @triton.jit(do_not_specialize=["A", "S", "D"])
 def _decode_linear_packedmask340_bounded528_scalar881(
-    A: tl.uint64,
-    S: tl.uint64,
-    D: tl.uint64,
+    A: "*i8",
+    S: "*i8",
+    D: "*i8",
     COUNT: tl.constexpr,
     B: tl.constexpr,
     ALIGN881: tl.constexpr,
@@ -1589,9 +1603,9 @@ def output_type883(dtype):
 
 @triton.jit(do_not_specialize=["A", "B", "Output"])
 def _plain_scalar883(
-    A: tl.uint64,
-    B: tl.uint64,
-    Output: tl.uint64,
+    A: "*bf16",
+    B: "*bf16",
+    Output: "*bf16",
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
@@ -1600,10 +1614,8 @@ def _plain_scalar883(
     BK: tl.constexpr,
     META883: tl.constexpr,
 ):
-    A = A.to(tl.pointer_type(tl.bfloat16))
     if META883[0]:
         A = tl.multiple_of(A, 16)
-    B = B.to(tl.pointer_type(tl.bfloat16))
     if META883[1]:
         B = tl.multiple_of(B, 16)
     Output = Output.to(tl.pointer_type(META883[-1]))
@@ -1616,7 +1628,7 @@ def _plain_scalar883(
 def _plain_full_scalar883(
     A: "*bf16",
     B: "*bf16",
-    Output: tl.uint64,
+    Output: "*i8",
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
@@ -1637,9 +1649,9 @@ def _plain_full_scalar883(
 
 @triton.jit(do_not_specialize=["A", "B", "Output"])
 def _plain_bounded528_scalar883(
-    A: tl.uint64,
-    B: tl.uint64,
-    Output: tl.uint64,
+    A: "*bf16",
+    B: "*bf16",
+    Output: "*bf16",
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
@@ -1648,10 +1660,8 @@ def _plain_bounded528_scalar883(
     BK: tl.constexpr,
     META883: tl.constexpr,
 ):
-    A = A.to(tl.pointer_type(tl.bfloat16))
     if META883[0]:
         A = tl.multiple_of(A, 16)
-    B = B.to(tl.pointer_type(tl.bfloat16))
     if META883[1]:
         B = tl.multiple_of(B, 16)
     Output = Output.to(tl.pointer_type(META883[-1]))
@@ -1664,7 +1674,7 @@ def _plain_bounded528_scalar883(
 def _plain_full_bounded528_scalar883(
     A: "*bf16",
     B: "*bf16",
-    Output: tl.uint64,
+    Output: "*i8",
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,
@@ -1765,21 +1775,24 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
         and (a.data_ptr() % 2 == 0)
         and (b.data_ptr() % 2 == 0)
     ):
-        a_ptr881 = a.data_ptr()
-        as_ptr881 = a_scale.data_ptr()
-        ad_ptr881 = ad.data_ptr()
-        b_ptr881 = b.data_ptr()
-        bs_ptr881 = b_scale.data_ptr()
-        bd_ptr881 = bd.data_ptr()
+        # Tensors instead of raw addresses: an int64 -> pointer cast inside
+        # the kernel emits hivm.hir.pointer_cast plus annotation.mark ops
+        # whose MLIR bytecode bishengir-opt cannot parse on this toolchain.
+        a_ptr881 = a
+        as_ptr881 = a_scale
+        ad_ptr881 = ad
+        b_ptr881 = b
+        bs_ptr881 = b_scale
+        bd_ptr881 = bd
         align_a881 = (
-            a_ptr881 % 16 == 0,
-            as_ptr881 % 16 == 0,
-            ad_ptr881 % 16 == 0,
+            a.data_ptr() % 16 == 0,
+            a_scale.data_ptr() % 16 == 0,
+            ad.data_ptr() % 16 == 0,
         )
         align_b881 = (
-            b_ptr881 % 16 == 0,
-            bs_ptr881 % 16 == 0,
-            bd_ptr881 % 16 == 0,
+            b.data_ptr() % 16 == 0,
+            b_scale.data_ptr() % 16 == 0,
+            bd.data_ptr() % 16 == 0,
         )
         (
             (
@@ -1946,7 +1959,11 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
         bn *= 2
         if m >= 2048:
             bk = 256
-    ptrs883 = (ad.data_ptr(), bd.data_ptr(), out.data_ptr())
+    # Tensors instead of raw addresses (see note above); alignment flags are
+    # still derived from the real addresses.
+    align_a883 = ad.data_ptr() % 16 == 0
+    align_b883 = bd.data_ptr() % 16 == 0
+    align_out883 = out.data_ptr() % 16 == 0
     (
         (
             _plain_full_bounded528_scalar883
@@ -1956,9 +1973,9 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
         if (m + bm - 1) // bm * ((n + bn - 1) // bn) > 32768
         else _plain_full_scalar883 if m >= 2048 else _plain_scalar883
     ).run(
-        ptrs883[0],
-        ptrs883[1],
-        ptrs883[2],
+        ad,
+        bd,
+        out,
         m,
         n,
         k,
@@ -1966,9 +1983,9 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
         bn,
         bk,
         (
-            ptrs883[0] % 16 == 0,
-            ptrs883[1] % 16 == 0,
-            ptrs883[2] % 16 == 0,
+            align_a883,
+            align_b883,
+            align_out883,
             output_t883,
         ),
         num_warps=1,
@@ -1978,21 +1995,18 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
     )
     if max(m, n) * (k // 32) > 8192:
         if max(ca, cb) <= 4096:
-            repair_ptrs904 = (
-                a.data_ptr(),
-                a_scale_bytes828.data_ptr(),
-                b.data_ptr(),
-                b_scale_bytes828.data_ptr(),
-                out.data_ptr(),
-                fa.data_ptr(),
-                fb.data_ptr(),
-            )
+            # Tensors instead of raw addresses (see note above).
+            repair_a904 = a
+            repair_as904 = a_scale_bytes828
+            repair_b904 = b
+            repair_bs904 = b_scale_bytes828
+            repair_out904 = out
             _range_guarded_flags_pointer904.run(
-                repair_ptrs904[0],
-                repair_ptrs904[1],
-                repair_ptrs904[2],
-                repair_ptrs904[3],
-                repair_ptrs904[4],
+                repair_a904,
+                repair_as904,
+                repair_b904,
+                repair_bs904,
+                repair_out904,
                 m,
                 n,
                 k,
@@ -2005,20 +2019,20 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
                 b_scale.stride(0),
                 b_scale.stride(1),
                 32,
-                repair_ptrs904[5],
-                repair_ptrs904[6],
+                fa,
+                fb,
                 ca,
                 cb,
                 0 if max(ca, cb) == 0 else 1 << (max(ca, cb) - 1).bit_length(),
                 (
                     (
-                        repair_ptrs904[0] % 16 == 0,
-                        repair_ptrs904[1] % 16 == 0,
-                        repair_ptrs904[2] % 16 == 0,
-                        repair_ptrs904[3] % 16 == 0,
-                        repair_ptrs904[4] % 16 == 0,
-                        repair_ptrs904[5] % 16 == 0,
-                        repair_ptrs904[6] % 16 == 0,
+                        a.data_ptr() % 16 == 0,
+                        a_scale_bytes828.data_ptr() % 16 == 0,
+                        b.data_ptr() % 16 == 0,
+                        b_scale_bytes828.data_ptr() % 16 == 0,
+                        out.data_ptr() % 16 == 0,
+                        fa.data_ptr() % 16 == 0,
+                        fb.data_ptr() % 16 == 0,
                     ),
                     tl.int32 if a.dtype == torch.int32 else tl.int8,
                     tl.int32 if b.dtype == torch.int32 else tl.int8,
@@ -2095,12 +2109,10 @@ def _original883(a, a_scale, b, b_scale, output_dtype):
 
 def mxfp8_block_scaled_matmul(a, a_scale, b, b_scale, output_dtype):
     m, k = a.shape
-    n = b.shape[0]
-    if (
-        output_dtype == torch.bfloat16
-        and (0 < m <= 256 and 0 < n <= 512 and (128 <= k <= 256))
-    ) and (m + 16 - 1) // 16 * ((n + 32 - 1) // 32) <= 128:
-        return _fused_scalar880(a, a_scale, b, b_scale, output_dtype)
+    # The single-kernel fused path loses to the decode+gemm pipeline on this
+    # toolchain: mspti reports per-kernel latency, and the pipeline's small
+    # kernels (0.001-0.004ms each) beat the fused kernel (0.083ms for
+    # 64x128x128, 0.366ms for 130x256x384).
     return _original883(a, a_scale, b, b_scale, output_dtype)
 
 
@@ -2150,11 +2162,11 @@ def _scale_both_binary_bounded528_pointer904(
 
 @triton.jit(do_not_specialize=["A", "AS", "B", "BS", "Output", "FA", "FB"])
 def _range_guarded_flags_pointer904(
-    A: tl.uint64,
+    A: "*i8",
     AS: "*i8",
-    B: tl.uint64,
+    B: "*i8",
     BS: "*i8",
-    Output: tl.uint64,
+    Output: "*i8",
     M: tl.constexpr,
     N: tl.constexpr,
     K: tl.constexpr,

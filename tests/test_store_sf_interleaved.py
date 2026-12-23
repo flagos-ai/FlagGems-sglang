@@ -19,6 +19,7 @@ import torch
 
 import flaggems_sglang
 from flaggems_sglang.reference import get_reference
+from flaggems_sglang.utils.rng_utils import create_generator
 
 _TOLERANCES = {
     torch.float32: dict(atol=1e-4, rtol=1e-4),
@@ -48,15 +49,26 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 
 
 def _case(num_tokens, nheads=8, num_pages=256, page_size=128, seed=0):
-    g = torch.Generator(device=flaggems_sglang.device).manual_seed(seed)
-    sf_in = torch.randint(
-        0,
-        256,
-        (num_tokens, nheads, 4),
-        dtype=torch.uint8,
-        device=flaggems_sglang.device,
-        generator=g,
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU has no on-device randperm kernel; build inputs on CPU then move.
+        g = create_generator(flaggems_sglang.device, seed=seed)
+        sf_in = torch.randint(
+            0,
+            256,
+            (num_tokens, nheads, 4),
+            dtype=torch.uint8,
+            generator=g,
+        ).to(flaggems_sglang.device)
+    else:
+        g = create_generator(flaggems_sglang.device, seed=seed)
+        sf_in = torch.randint(
+            0,
+            256,
+            (num_tokens, nheads, 4),
+            dtype=torch.uint8,
+            device=flaggems_sglang.device,
+            generator=g,
+        )
     sf_out = torch.zeros(
         num_pages,
         nheads,
@@ -66,9 +78,16 @@ def _case(num_tokens, nheads=8, num_pages=256, page_size=128, seed=0):
         dtype=torch.uint8,
         device=flaggems_sglang.device,
     )
-    loc = torch.randperm(
-        num_pages * page_size, device=flaggems_sglang.device, generator=g
-    )[:num_tokens].to(torch.int64)
+    if flaggems_sglang.vendor_name == "enflame":
+        loc = (
+            torch.randperm(num_pages * page_size, generator=g)[:num_tokens]
+            .to(torch.int64)
+            .to(flaggems_sglang.device)
+        )
+    else:
+        loc = torch.randperm(
+            num_pages * page_size, device=flaggems_sglang.device, generator=g
+        )[:num_tokens].to(torch.int64)
     return dict(
         sf_in=sf_in,
         sf_out=sf_out,
@@ -100,15 +119,35 @@ def test_store_sf_interleaved(case_idx):
     )
     kwargs = case if isinstance(case, dict) else {}
 
-    expected = get_reference("store_sf_interleaved")(**kwargs)
+    reference = get_reference("store_sf_interleaved")
+    if flaggems_sglang.vendor_name == "enflame":
+        # GCU aten advanced-index assignment drops the page index.
+        expected = reference(
+            sf_in=kwargs["sf_in"].cpu(),
+            sf_out=kwargs["sf_out"].cpu(),
+            loc=kwargs["loc"].cpu(),
+            page_size=kwargs["page_size"],
+        ).to(kwargs["sf_out"].device)
+    else:
+        expected = reference(**kwargs)
 
-    try:
-        from flaggems_sglang.ops.store_sf_interleaved import (
-            store_sf_interleaved,
-        )
-    except (ImportError, ModuleNotFoundError):
-        pytest.skip("quantization/store_sf_interleaved ops module not found")
-        return
+    if flaggems_sglang.vendor_name == "enflame":
+        store_sf_interleaved = flaggems_sglang.get_op("store_sf_interleaved")
+        if store_sf_interleaved is None:
+            pytest.skip(
+                "quantization/store_sf_interleaved ops module not found"
+            )
+            return
+    else:
+        try:
+            from flaggems_sglang.ops.store_sf_interleaved import (
+                store_sf_interleaved,
+            )
+        except (ImportError, ModuleNotFoundError):
+            pytest.skip(
+                "quantization/store_sf_interleaved ops module not found"
+            )
+            return
 
     try:
         actual = store_sf_interleaved(**kwargs)
