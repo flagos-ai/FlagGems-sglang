@@ -61,7 +61,7 @@ pytest -q benchmark/test_silu_and_mul.py --level core --iter 1 --warmup 1
 
 ### Cross-machine performance
 
-See the [operator benchmark results](./FlagGems-sglang.md) in the repository root.
+See the [operator benchmark results](./FlagGems-sglang-performance.md) in the repository root.
 
 Use [FlagOS optest](https://github.com/flagos-ai/optest) for H800 native
 baseline collection and target-device benchmark scheduling. See
