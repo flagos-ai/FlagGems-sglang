@@ -122,7 +122,7 @@ def _gdn_packed_decode_kernel(
 
     # ---- paged state slot -----------------------------------------------
     slot = tl.load(ssm_idx_ptr + i_n).to(tl.int32)
-    valid = slot > 0
+    valid = slot >= 0
     slot_eff = tl.where(valid, slot, 0)
     sbase = (
         initial_state_ptr

@@ -18,8 +18,9 @@ One decode step straight from the packed QKV projection into the paged SSM
 state. ``mixed_qkv`` is ``[B, H*K + H*K + HV*V]`` holding q || k || v; ``a`` and
 ``b`` are ``[B, HV]``; ``A_log`` and ``dt_bias`` are ``[HV]``. ``initial_state``
 is the paged state ``[num_slots, HV, V, K]``, indexed per batch row by
-``ssm_state_indices``; a slot ``<= 0`` is a padding row (zero the output, leave
-the state untouched).
+``ssm_state_indices``; a negative slot (``PAD_SLOT_ID``) is a padding row (zero
+the output, leave the state untouched), while slot ``0`` is a normal state
+slot that is read, updated and written back.
 
 Per value head ``hv`` (reading query/key head ``hv // (HV // H)``)::
 
@@ -67,7 +68,7 @@ def reference(
 
     for n in range(B):
         slot = int(ssm_state_indices[n])
-        if slot <= 0:
+        if slot < 0:
             continue
         row = mixed_qkv[n]
         for hv in range(HV):
