@@ -29,17 +29,11 @@ def _build_inputs(plan, cur_dtype, device):
     if flaggems_sglang.vendor_name == "enflame":
         result = workload.build_case(shape, cur_dtype, "cpu")
         args, kwargs = result[:-1], result[-1]
-        return (
-            tuple(
-                (
-                    t.to(device)
-                    if isinstance(t, __import__("torch").Tensor)
-                    else t
-                )
-                for t in args
-            ),
-            kwargs,
+        moved = tuple(
+            t.to(device) if isinstance(t, __import__("torch").Tensor) else t
+            for t in args
         )
+        return (*moved, kwargs)
     *args, kwargs = workload.build_case(shape, cur_dtype, device)
     return tuple(args), kwargs
 
