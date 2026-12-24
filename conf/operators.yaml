@@ -3103,6 +3103,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: topk
+    description: |
+      SGLang biased_topk_impl routing path: sigmoid gating, optional correction bias,
+      iterative top-K selection and optional renormalization.
+      Returns (topk_weights [T,K] fp32, topk_ids [T,K] int32, scores [T,E] fp32).
+    for:
+      - topk
+    labels:
+      - fused
+      - sglang
+      - MoE
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: topk_sigmoid
     description: |
       Fused sigmoid MoE gate: sigmoid over the router logits, top-k expert selection and an optional renormalize.
