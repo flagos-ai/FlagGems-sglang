@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+import flaggems_sglang
 from flaggems_sglang.reference import get_reference
 from flaggems_sglang.reference_candidate import (
     get_candidate,
@@ -219,6 +220,9 @@ def _check(before, actual, expected):
         torch.testing.assert_close(s_got, s_want, atol=1e-8, rtol=1e-2)
         assert torch.all((q_got - q_want).abs() <= 1.0)
         x_got, x_want = q_got * s_got[:, None], q_want * s_want[:, None]
+        if flaggems_sglang.vendor_name == "enflame":
+            # fp32 squaring overflows at extreme quantization scales.
+            x_got, x_want = x_got.double(), x_want.double()
         rmse = (
             x_got - x_want
         ).square().mean().sqrt() / x_want.square().mean().sqrt().clamp_min(

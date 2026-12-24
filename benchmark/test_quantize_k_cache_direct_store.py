@@ -61,13 +61,29 @@ def _case_fn(case, cur_dtype, version):
     )
 
 
+def _run_initial_store(cache, locations, keys_nope, keys_rope):
+    # GCU caps grid.x at 65535; split long token ranges.
+    if flaggems_sglang.vendor_name == "enflame" and locations.numel() > 65535:
+        token_count = locations.numel()
+        for start in range(0, token_count, 65535):
+            end = min(start + 65535, token_count)
+            triton_baseline(
+                cache,
+                locations[start:end],
+                keys_nope[start:end],
+                keys_rope[start:end],
+            )
+        return None
+    return triton_baseline(cache, locations, keys_nope, keys_rope)
+
+
 @pytest.mark.quantize_k_cache_direct_store
 @pytest.mark.parametrize("version", ("v0", "v1", "v2"))
 def test_perf_quantize_k_cache_direct_store(version, monkeypatch):
     monkeypatch.setenv("GET_FLAGGEMS_VERSION", version)
     bench = _DirectStoreBenchmark(
         op_name=OP_NAME,
-        torch_op=triton_baseline,
+        torch_op=_run_initial_store,
         case_fn=partial(_case_fn, version=version),
         build_inputs_fn=single_input_builder(_input_fn),
         dtypes=[torch.bfloat16],
