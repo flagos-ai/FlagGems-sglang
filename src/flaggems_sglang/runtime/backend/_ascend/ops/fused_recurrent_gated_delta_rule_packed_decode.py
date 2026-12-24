@@ -74,7 +74,7 @@ def _gdn_packed_decode_kernel(
     )
 
     slot = tl.load(ssm_idx_ptr + n).to(tl.int64)
-    if slot <= 0:
+    if slot < 0:
         tl.store(
             o_ptrs,
             tl.zeros([BLOCK_V], dtype=out_ptr.dtype.element_ty),

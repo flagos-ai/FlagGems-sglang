@@ -97,8 +97,8 @@ def _gdn_packed_decode_kernel(
     o_dt = o_ptr.dtype.element_ty
     m_out = o_v < V
 
-    if slot <= 0:
-        # NULL_BLOCK_ID / PAD_SLOT_ID: zero this row of out, leave state alone.
+    if slot < 0:
+        # PAD_SLOT_ID (< 0): zero this row of out, leave state alone.
         if EVEN_V:
             tl.store(o_ptrs, tl.zeros((BV,), dtype=o_dt))
         else:
