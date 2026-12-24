@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-v1 uses TLE for cached plan reads and the final two Hadamard stages.
+v1 (default) uses TLE for cached plan reads and the final two Hadamard stages.
 """
 
 import os
@@ -23,7 +23,7 @@ import torch
 import triton
 import triton.language as tl
 
-_selected_version = os.environ.get("GET_FLAGGEMS_VERSION", "v0")
+_selected_version = os.environ.get("GET_FLAGGEMS_VERSION", "v1")
 if _selected_version not in ("v0", "v1"):
     raise ValueError(
         "GET_FLAGGEMS_VERSION must be 'v0' or 'v1', got "

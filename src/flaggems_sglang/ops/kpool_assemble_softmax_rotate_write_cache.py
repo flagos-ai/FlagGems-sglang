@@ -114,24 +114,14 @@ def _log_kpool_wrapper_call(function_name: str, **kwargs) -> None:
 
 
 @triton.jit
-def _hadamard128_stage(x, GROUPS: tl.constexpr, STRIDE: tl.constexpr):
-    x3 = tl.reshape(x, (GROUPS, 2, STRIDE))
-    x3 = tl.trans(x3, 0, 2, 1)
-    a, b = tl.split(x3)
-    x3 = tl.join(a + b, a - b)
-    x3 = tl.trans(x3, 0, 2, 1)
-    return tl.reshape(x3, (128,))
-
-
-@triton.jit
 def _hadamard128(x):
-    x = _hadamard128_stage(x, 64, 1)
-    x = _hadamard128_stage(x, 32, 2)
-    x = _hadamard128_stage(x, 16, 4)
-    x = _hadamard128_stage(x, 8, 8)
-    x = _hadamard128_stage(x, 4, 16)
-    x = _hadamard128_stage(x, 2, 32)
-    x = _hadamard128_stage(x, 1, 64)
+    # XOR butterflies avoid the split/join lowering issue on Ascend.
+    cols = tl.arange(0, 128)
+    for stage in tl.static_range(7):
+        stride = 1 << stage
+        other = tl.gather(x, cols ^ stride, axis=0)
+        sign = tl.where((cols & stride) == 0, 1.0, -1.0)
+        x = x * sign + other
     return x * 0.08838834764831845
 
 

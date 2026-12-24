@@ -305,6 +305,8 @@ def gather_index_k_scale_prefix_into(
     version = _get_version()
     _check_contiguous(buf, page_indices, k_out, scale_out)
     slots_per_page = pool.slots_per_page
+    tile_tokens = triton.next_power_of_2(slots_per_page)
+    grid_limit = 40 if seq_len <= 4096 else 80
     if version == "v0":
         return _launch_page_tiles(
             pool,
@@ -313,13 +315,13 @@ def gather_index_k_scale_prefix_into(
             seq_len,
             k_out,
             scale_out,
-            tile_tokens=triton.next_power_of_2(slots_per_page),
-            specialize=False,
+            tile_tokens=tile_tokens,
+            grid_limit=grid_limit,
+            specialize=True,
             use_tle=False,
         )
     if seq_len == 1:
         return _launch_single(pool, buf, page_indices, k_out, scale_out)
-    grid_limit = 40 if seq_len <= 4096 else 80
     return _launch_page_tiles(
         pool,
         buf,
@@ -327,10 +329,10 @@ def gather_index_k_scale_prefix_into(
         seq_len,
         k_out,
         scale_out,
-        tile_tokens=triton.next_power_of_2(slots_per_page),
+        tile_tokens=tile_tokens,
         grid_limit=grid_limit,
         specialize=True,
-        use_tle=True,
+        use_tle=slots_per_page != tile_tokens,
     )
 
 

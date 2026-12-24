@@ -12,26 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Ascend gated LayerNorm/RMSNorm with weighted RMS, general resident and streaming kernels.
+"""Ascend gated LayerNorm/RMSNorm (weighted RMS, resident, and streaming).
 
-GET_FLAGGEMS_VERSION selects the implementation once at import time:
-The default v1 enables the TLE async pipeline. Set v0 to use Triton only.
-Set the variable before importing FlagGems and restart to switch versions.
+GET_FLAGGEMS_VERSION selects the implementation at import time:
+default v1 enables the TLE async pipeline; set v0 to use plain Triton.
 """
 
 import os
-from math import isqrt
 
 import torch
 import triton
 import triton.language as tl
 
-_IMPLEMENTATION_VERSION = os.environ.get("GET_FLAGGEMS_VERSION", "v1")
-if _IMPLEMENTATION_VERSION not in ("v0", "v1"):
+_IMPL_VERSION = os.environ.get("GET_FLAGGEMS_VERSION", "v1")
+if _IMPL_VERSION not in ("v0", "v1"):
     raise ValueError(
-        f"GET_FLAGGEMS_VERSION must be 'v0' or 'v1', got {_IMPLEMENTATION_VERSION!r}"
+        f"GET_FLAGGEMS_VERSION must be 'v0' or 'v1', got {_IMPL_VERSION!r}"
     )
-if _IMPLEMENTATION_VERSION == "v1":
+if _IMPL_VERSION == "v1":
     try:
         import triton.experimental.tle.language as tle
     except ImportError as error:
@@ -41,469 +39,279 @@ if _IMPLEMENTATION_VERSION == "v1":
 else:
     tle = None
 
-_UNIFIED_BUFFER_BYTES = 192 * 1024
+_UB_BYTES = 192 * 1024
+_FAST_PTRS = ("x_ptr", "g_ptr", "w_ptr", "out_ptr", "rstd_ptr", "res_out_ptr")
+_FULL_PTRS = _FAST_PTRS + ("b_ptr", "res_ptr", "mean_ptr")
+_STREAM_SCALARS = ("eps", "n_rows", "n_progs", "neg_one")
+_FAST_SCALARS = ("n_rows", "n_tiles", "n_progs", "eps", "neg_one")
+_TILE_SCALARS = ("n_rows", "n_cols", "n_waves", "n_progs", "eps", "neg_one")
 
 
 @triton.jit
-def _load_tile(tensor_ptr, tile_mask, masked_value, USE_TLE: tl.constexpr):
+def _load_tile(ptr, mask, other, USE_TLE: tl.constexpr):
     if USE_TLE:
-        return tle.load(
-            tensor_ptr, tile_mask, other=masked_value, is_async=True
-        ).to(tl.float32)
-    return tl.load(tensor_ptr, tile_mask, other=masked_value).to(tl.float32)
+        return tle.load(ptr, mask, other=other, is_async=True).to(tl.float32)
+    return tl.load(ptr, mask, other=other).to(tl.float32)
 
 
 @triton.jit
-def _apply_gate(normalized, gate, ACTIVATION: tl.constexpr, negative_one):
-    IS_SILU: tl.constexpr = ACTIVATION == "silu"
+def _apply_gate(norm, gate, ACT: tl.constexpr, neg_one):
+    IS_SILU: tl.constexpr = ACT == "silu"
     if IS_SILU:
-        normalized = normalized * gate
-    if IS_SILU or ACTIVATION == "sigmoid":
+        norm = norm * gate
+    if IS_SILU or ACT == "sigmoid":
         # Runtime -1.0 avoids an extra vector add in Ascend SIMD negation.
-        normalized = normalized * (1.0 / (1.0 + tl.exp(gate * negative_one)))
-    return normalized
+        norm = norm * (1.0 / (1.0 + tl.exp(gate * neg_one)))
+    return norm
 
 
 @triton.jit
-def _load_input_chunk(
-    input_ptr,
-    residual_ptr,
-    row_offset,
-    columns,
-    feature_mask,
-    HAS_RESIDUAL: tl.constexpr,
-):
-    values = tl.load(
-        input_ptr + row_offset + columns, feature_mask, other=0.0
-    ).to(tl.float32)
-    if HAS_RESIDUAL:
-        values += tl.load(
-            residual_ptr + row_offset + columns, feature_mask, other=0.0
-        ).to(tl.float32)
-    return values
+def _load_chunk(x_ptr, res_ptr, off, mask, HAS_RES: tl.constexpr):
+    vals = tl.load(x_ptr + off, mask, other=0.0).to(tl.float32)
+    if HAS_RES:
+        vals += tl.load(res_ptr + off, mask, other=0.0).to(tl.float32)
+    return vals
 
 
-@triton.jit
+@triton.jit(
+    do_not_specialize=_STREAM_SCALARS,
+    do_not_specialize_on_alignment=_FULL_PTRS,
+)
 def _stream_row_kernel(
-    input_ptr,
-    gate_ptr,
-    weight_ptr,
-    bias_ptr,
-    residual_ptr,
-    output_ptr,
-    residual_out_ptr,
+    x_ptr,
+    g_ptr,
+    w_ptr,
+    b_ptr,
+    res_ptr,
+    out_ptr,
+    res_out_ptr,
     mean_ptr,
     rstd_ptr,
     eps,
-    NUM_ROWS: tl.constexpr,
-    NUM_FEATURES: tl.constexpr,
-    CHUNK_FEATURES: tl.constexpr,
-    NUM_PROGRAMS: tl.constexpr,
-    IS_RMS_NORM: tl.constexpr,
-    ACTIVATION: tl.constexpr,
-    HAS_WEIGHT: tl.constexpr,
-    HAS_BIAS: tl.constexpr,
-    HAS_RESIDUAL: tl.constexpr,
-    SAVE_RESIDUAL: tl.constexpr,
-    GATE_HEADS: tl.constexpr,
-    GATE_TOKEN_STRIDE: tl.constexpr,
-    GATE_HEAD_STRIDE: tl.constexpr,
+    n_rows,
+    n_progs,
+    neg_one,
+    N_COLS: tl.constexpr,
+    CHUNK_C: tl.constexpr,
+    IS_RMS: tl.constexpr,
+    ACT: tl.constexpr,
+    HAS_W: tl.constexpr,
+    HAS_B: tl.constexpr,
+    HAS_RES: tl.constexpr,
+    SAVE_RES: tl.constexpr,
+    INT64_IDX: tl.constexpr,
     NUM_STAGES: tl.constexpr,
-    negative_one,
 ):
     """Two-pass streaming kernel for rows wider than UB capacity."""
-    chunk_offsets = tl.arange(0, CHUNK_FEATURES)
-    program_id = tl.program_id(0)
-    num_chunks: tl.constexpr = tl.cdiv(NUM_FEATURES, CHUNK_FEATURES)
+    c_offs = tl.arange(0, CHUNK_C)
+    pid = tl.program_id(0)
+    n_chunks: tl.constexpr = tl.cdiv(N_COLS, CHUNK_C)
 
-    for assigned_row in range(program_id, NUM_ROWS, NUM_PROGRAMS):
-        row_index = (
-            assigned_row.to(tl.int64)
-            if NUM_ROWS * NUM_FEATURES >= 2**31 or GATE_HEADS
-            else assigned_row
-        )
-        row_offset = row_index * NUM_FEATURES
-        gate_row_offset = (
-            (row_index // GATE_HEADS) * GATE_TOKEN_STRIDE
-            + (row_index % GATE_HEADS) * GATE_HEAD_STRIDE
-            if GATE_HEADS
-            else row_offset
-        )
-
-        # Pass 1: accumulate row statistics (and save residual sum) before any
-        # in-place write to the output.
+    for row in range(pid, n_rows, n_progs):
+        r_idx = row.to(tl.int64) if INT64_IDX else row
+        r_off = r_idx * N_COLS
         mean = 0.0
-        sum_squares = 0.0
-        feature_count = 0.0
-        squares_by_lane = tl.full((CHUNK_FEATURES,), 0.0, tl.float32)
+        sum_sq = 0.0
+        count = 0.0
+        sq_acc = tl.full((CHUNK_C,), 0.0, tl.float32)
 
-        for chunk_index in tl.range(0, num_chunks, 1, num_stages=NUM_STAGES):
-            columns = chunk_index * CHUNK_FEATURES + chunk_offsets
-            feature_mask = columns < NUM_FEATURES
-            chunk = _load_input_chunk(
-                input_ptr,
-                residual_ptr,
-                row_offset,
-                columns,
-                feature_mask,
-                HAS_RESIDUAL,
-            )
-            if SAVE_RESIDUAL:
-                tl.store(
-                    residual_out_ptr + row_offset + columns,
-                    chunk,
-                    feature_mask,
-                )
-            if IS_RMS_NORM:
-                squares_by_lane += chunk * chunk
+        for ci in tl.range(0, n_chunks, 1, num_stages=NUM_STAGES):
+            cols = ci * CHUNK_C + c_offs
+            mask = cols < N_COLS
+            chunk = _load_chunk(x_ptr, res_ptr, r_off + cols, mask, HAS_RES)
+            if SAVE_RES:
+                tl.store(res_out_ptr + r_off + cols, chunk, mask)
+            if IS_RMS:
+                sq_acc += chunk * chunk
             else:
-                chunk_count = tl.minimum(
-                    CHUNK_FEATURES, NUM_FEATURES - chunk_index * CHUNK_FEATURES
-                ).to(tl.float32)
-                chunk_mean = tl.sum(chunk, 0) / chunk_count
-                centered = tl.where(feature_mask, chunk - chunk_mean, 0.0)
-                chunk_sum_squares = tl.sum(centered * centered, 0)
-                if chunk_index == 0:
-                    # Avoid squaring a large finite mean only to multiply it by zero.
-                    mean = chunk_mean
-                    sum_squares = chunk_sum_squares
-                    feature_count = chunk_count
+                cnt = tl.minimum(CHUNK_C, N_COLS - ci * CHUNK_C).to(tl.float32)
+                c_mean = tl.sum(chunk, 0) / cnt
+                centered = tl.where(mask, chunk - c_mean, 0.0)
+                c_sq = tl.sum(centered * centered, 0)
+                if ci == 0:
+                    mean, sum_sq, count = c_mean, c_sq, cnt
                 else:
-                    combined_count = feature_count + chunk_count
-                    mean_delta = chunk_mean - mean
-                    mean += mean_delta * (chunk_count / combined_count)
-                    sum_squares += (
-                        chunk_sum_squares
-                        + mean_delta
-                        * mean_delta
-                        * (feature_count * chunk_count / combined_count)
-                    )
-                    feature_count = combined_count
+                    total = count + cnt
+                    delta = c_mean - mean
+                    mean += delta * (cnt / total)
+                    sum_sq += c_sq + delta * delta * (count * cnt / total)
+                    count = total
 
-        if IS_RMS_NORM:
-            sum_squares = tl.sum(squares_by_lane, 0)
+        if IS_RMS:
+            sum_sq = tl.sum(sq_acc, 0)
         else:
-            tl.store(mean_ptr + row_index, mean)
-        rstd = 1.0 / tl.sqrt(sum_squares / NUM_FEATURES + eps)
-        tl.store(rstd_ptr + row_index, rstd)
+            tl.store(mean_ptr + r_idx, mean)
+        rstd = 1.0 / tl.sqrt(sum_sq / N_COLS + eps)
+        tl.store(rstd_ptr + r_idx, rstd)
 
-        # Pass 2: normalize, apply affine transform and gate, store output.
-        for chunk_index in tl.range(0, num_chunks, 1, num_stages=NUM_STAGES):
-            columns = chunk_index * CHUNK_FEATURES + chunk_offsets
-            feature_mask = columns < NUM_FEATURES
-            values = _load_input_chunk(
-                input_ptr,
-                residual_ptr,
-                row_offset,
-                columns,
-                feature_mask,
-                HAS_RESIDUAL,
-            )
-            normalized = (
-                values * rstd if IS_RMS_NORM else (values - mean) * rstd
-            )
-            if HAS_WEIGHT:
-                normalized *= tl.load(weight_ptr + columns, feature_mask).to(
-                    tl.float32
-                )
-            if HAS_BIAS:
-                normalized += tl.load(bias_ptr + columns, feature_mask).to(
-                    tl.float32
-                )
-            gate = tl.load(
-                gate_ptr + gate_row_offset + columns, feature_mask, other=0.0
-            ).to(tl.float32)
-            normalized = _apply_gate(
-                normalized, gate, ACTIVATION, negative_one
-            )
-            tl.store(
-                output_ptr + row_offset + columns, normalized, feature_mask
-            )
-
-
-@triton.jit
-def _fast_rms_kernel(
-    input_ptr,
-    gate_ptr,
-    weight_ptr,
-    output_ptr,
-    rstd_ptr,
-    residual_out_ptr,
-    NUM_ROWS: tl.constexpr,
-    NUM_FEATURES: tl.constexpr,
-    EPSILON: tl.constexpr,
-    BLOCK_ROWS: tl.constexpr,
-    BLOCK_FEATURES: tl.constexpr,
-    NUM_PROGRAMS: tl.constexpr,
-    ACTIVATION: tl.constexpr,
-    BALANCE_ROWS: tl.constexpr,
-    USE_TLE: tl.constexpr,
-    NUM_STAGES: tl.constexpr,
-    negative_one,
-):
-    """Dense weighted RMSNorm. Keep the weight across tiles owned by one core."""
-    program_id = tl.program_id(0)
-    columns = tl.arange(0, BLOCK_FEATURES)
-    if USE_TLE or BALANCE_ROWS:
-        weight = tl.load(
-            weight_ptr + columns, columns < NUM_FEATURES, other=0.0
-        ).to(tl.float32)
-    if NUM_ROWS * NUM_FEATURES >= 2**31:
-        program_id = program_id.to(tl.int64)
-    if BALANCE_ROWS:
-        rows_per_program = NUM_ROWS // NUM_PROGRAMS
-        extra_rows = NUM_ROWS % NUM_PROGRAMS
-        first_row = program_id * rows_per_program + tl.minimum(
-            program_id, extra_rows
-        )
-        row_end = (
-            first_row
-            + rows_per_program
-            + (program_id < extra_rows).to(tl.int32)
-        )
-        first_tile, tile_end, tile_step = (
-            0,
-            tl.cdiv(tl.cdiv(NUM_ROWS, NUM_PROGRAMS), BLOCK_ROWS),
-            1,
-        )
-    elif tl.cdiv(NUM_ROWS, BLOCK_ROWS) <= NUM_PROGRAMS:
-        first_row, row_end = program_id * BLOCK_ROWS, NUM_ROWS
-        first_tile, tile_end, tile_step = 0, 1, 1
-    else:
-        first_row, row_end = 0, NUM_ROWS
-        first_tile, tile_end, tile_step = (
-            program_id,
-            tl.cdiv(NUM_ROWS, BLOCK_ROWS),
-            NUM_PROGRAMS,
-        )
-
-    for tile_id in tl.range(
-        first_tile, tile_end, tile_step, num_stages=NUM_STAGES
-    ):
-        tile_index = tile_id.to(tl.int64) if NUM_ROWS >= 2**31 else tile_id
-        rows = first_row + tile_index * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)
-        offsets = rows[:, None] * NUM_FEATURES + columns[None, :]
-        row_mask = (
-            rows < row_end if BALANCE_ROWS or NUM_ROWS % BLOCK_ROWS else True
-        )
-        tile_mask = (rows[:, None] < row_end) & (
-            columns[None, :] < NUM_FEATURES
-        )
-        if (
-            not BALANCE_ROWS
-            and NUM_ROWS % BLOCK_ROWS == 0
-            and BLOCK_FEATURES == NUM_FEATURES
-        ):
-            tile_mask = True
-        masked_value: tl.constexpr = (
-            None if BLOCK_FEATURES == NUM_FEATURES and not USE_TLE else 0.0
-        )
-        values = _load_tile(
-            input_ptr + offsets, tile_mask, masked_value, USE_TLE
-        )
-        if residual_out_ptr is not None:
-            tl.store(residual_out_ptr + offsets, values, tile_mask)
-        sum_of_squares = tl.sum(values * values, 1)
-        if USE_TLE or (
-            not BALANCE_ROWS and tl.cdiv(NUM_ROWS, BLOCK_ROWS) <= NUM_PROGRAMS
-        ):
-            rstd = tl.rsqrt(sum_of_squares * (1.0 / NUM_FEATURES) + EPSILON)
-        else:
-            rstd = 1.0 / tl.sqrt(sum_of_squares / NUM_FEATURES + EPSILON)
-        tl.store(rstd_ptr + rows, rstd, row_mask)
-        if BALANCE_ROWS:
-            gate = _load_tile(
-                gate_ptr + offsets, tile_mask, masked_value, USE_TLE
-            )
-        normalized = values * rstd[:, None]
-        if not (BALANCE_ROWS or USE_TLE):
-            weight = tl.load(
-                weight_ptr + columns, columns < NUM_FEATURES, other=0.0
-            ).to(tl.float32)
-        normalized *= weight[None, :]
-        if not BALANCE_ROWS:
-            gate = _load_tile(gate_ptr + offsets, tile_mask, 0.0, USE_TLE)
-        gated_output = _apply_gate(normalized, gate, ACTIVATION, negative_one)
-        tl.store(output_ptr + offsets, gated_output, tile_mask)
-
-
-@triton.jit
-def _row_tile_kernel(
-    input_ptr,
-    gate_ptr,
-    weight_ptr,
-    bias_ptr,
-    residual_ptr,
-    output_ptr,
-    residual_out_ptr,
-    mean_ptr,
-    rstd_ptr,
-    NUM_ROWS: tl.constexpr,
-    NUM_FEATURES: tl.constexpr,
-    EPSILON: tl.constexpr,
-    BLOCK_ROWS: tl.constexpr,
-    BLOCK_FEATURES: tl.constexpr,
-    NUM_PROGRAMS: tl.constexpr,
-    IS_RMS_NORM: tl.constexpr,
-    ACTIVATION: tl.constexpr,
-    HAS_WEIGHT: tl.constexpr,
-    HAS_BIAS: tl.constexpr,
-    HAS_RESIDUAL: tl.constexpr,
-    SAVE_RESIDUAL: tl.constexpr,
-    GATE_HEADS: tl.constexpr,
-    GATE_TOKEN_STRIDE: tl.constexpr,
-    GATE_HEAD_STRIDE: tl.constexpr,
-    negative_one,
-):
-    """Normalize a full row in UB, including optional residual and affine terms."""
-    program_id = tl.program_id(0)
-    columns = tl.arange(0, BLOCK_FEATURES)
-    if NUM_ROWS * NUM_FEATURES >= 2**31 or GATE_HEADS:
-        program_id = program_id.to(tl.int64)
-    for wave in range(tl.cdiv(NUM_ROWS, BLOCK_ROWS * NUM_PROGRAMS)):
-        wave_index = wave.to(tl.int64) if NUM_ROWS >= 2**31 else wave
-        rows = (
-            program_id + wave_index * NUM_PROGRAMS
-        ) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS)
-        offsets = rows[:, None] * NUM_FEATURES + columns[None, :]
-        tile_mask = (rows[:, None] < NUM_ROWS) & (
-            columns[None, :] < NUM_FEATURES
-        )
-        if (
-            NUM_ROWS % (BLOCK_ROWS * NUM_PROGRAMS) == 0
-            and BLOCK_FEATURES == NUM_FEATURES
-        ):
-            tile_mask = True
-        values = tl.load(input_ptr + offsets, tile_mask, other=0.0).to(
-            tl.float32
-        )
-        if HAS_RESIDUAL:
-            values += tl.load(residual_ptr + offsets, tile_mask, other=0.0).to(
+        for ci in tl.range(0, n_chunks, 1, num_stages=NUM_STAGES):
+            cols = ci * CHUNK_C + c_offs
+            mask = cols < N_COLS
+            vals = _load_chunk(x_ptr, res_ptr, r_off + cols, mask, HAS_RES)
+            norm = vals * rstd if IS_RMS else (vals - mean) * rstd
+            if HAS_W:
+                norm *= tl.load(w_ptr + cols, mask).to(tl.float32)
+            if HAS_B:
+                norm += tl.load(b_ptr + cols, mask).to(tl.float32)
+            gate = tl.load(g_ptr + r_off + cols, mask, other=0.0).to(
                 tl.float32
             )
-        if SAVE_RESIDUAL:
-            tl.store(residual_out_ptr + offsets, values, tile_mask)
-
-        if not IS_RMS_NORM:
-            mean = tl.sum(values, 1) / NUM_FEATURES
-            tl.store(mean_ptr + rows, mean, rows < NUM_ROWS)
-            values = tl.where(
-                columns[None, :] < NUM_FEATURES, values - mean[:, None], 0.0
+            tl.store(
+                out_ptr + r_off + cols,
+                _apply_gate(norm, gate, ACT, neg_one),
+                mask,
             )
-        rstd = 1.0 / tl.sqrt(
-            tl.sum(values * values, 1) / NUM_FEATURES + EPSILON
-        )
-        tl.store(rstd_ptr + rows, rstd, rows < NUM_ROWS)
-        normalized = values * rstd[:, None]
-        if HAS_WEIGHT:
-            weight = tl.load(
-                weight_ptr + columns, columns < NUM_FEATURES, other=0.0
-            )
-            normalized *= weight.to(tl.float32)[None, :]
-        if HAS_BIAS:
-            bias = tl.load(
-                bias_ptr + columns, columns < NUM_FEATURES, other=0.0
-            )
-            normalized += bias.to(tl.float32)[None, :]
-        gate_offsets = offsets
-        if GATE_HEADS:
-            gate_row_offsets = (rows // GATE_HEADS) * GATE_TOKEN_STRIDE + (
-                rows % GATE_HEADS
-            ) * GATE_HEAD_STRIDE
-            gate_offsets = gate_row_offsets[:, None] + columns[None, :]
-        gate = tl.load(gate_ptr + gate_offsets, tile_mask, other=0.0).to(
-            tl.float32
-        )
-        gated_output = _apply_gate(normalized, gate, ACTIVATION, negative_one)
-        tl.store(output_ptr + offsets, gated_output, tile_mask)
 
 
-def _resident_tile_rows(num_rows, block_features, weighted_rms, num_cores):
-    # Align each FP32 vector to a DMA block. Weighted RMS holds three vectors
-    # in UB, while the fused residual/centering/affine path can hold six.
-    vector_bytes = triton.cdiv(block_features * 4, 32) * 32
-    bytes_per_row = vector_bytes * (3 if weighted_rms else 6)
-    max_resident_rows = max(1, _UNIFIED_BUFFER_BYTES // bytes_per_row)
-    rows_per_core = triton.cdiv(num_rows, num_cores)
-
-    target_rows = isqrt(
-        num_rows * max_resident_rows // triton.next_power_of_2(num_cores)
-    )
-    transfer_rows = max(
-        8, max_resident_rows // 4, min(32, max_resident_rows // 2)
-    )
-    target_rows = min(
-        num_rows, max(rows_per_core, min(transfer_rows, max(8, target_rows)))
-    )
-    # Round up the target, while keeping the tile within UB capacity.
-    max_block_rows = 1 << (max_resident_rows.bit_length() - 1)
-    block_rows = min(max_block_rows, triton.next_power_of_2(target_rows))
-    return block_rows, max_resident_rows, rows_per_core
-
-
-def _launch_weighted_rms(
-    x,
-    gate,
-    weight,
-    output,
-    rstd,
-    residual_out,
-    activation,
+@triton.jit(
+    do_not_specialize=_FAST_SCALARS,
+    do_not_specialize_on_alignment=_FAST_PTRS,
+)
+def _fast_rms_kernel(
+    x_ptr,
+    g_ptr,
+    w_ptr,
+    out_ptr,
+    rstd_ptr,
+    res_out_ptr,
+    n_rows,
+    n_tiles,
+    n_progs,
     eps,
-    block_features,
-    num_cores,
+    neg_one,
+    N_COLS: tl.constexpr,
+    BLOCK_R: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+    ACT: tl.constexpr,
+    USE_TLE: tl.constexpr,
+    NUM_STAGES: tl.constexpr,
+    INT64_IDX: tl.constexpr,
 ):
-    num_rows, num_features = x.shape
-    block_rows, max_resident_rows, rows_per_core = _resident_tile_rows(
-        num_rows, block_features, weighted_rms=True, num_cores=num_cores
-    )
-    num_programs = min(triton.cdiv(num_rows, block_rows), num_cores)
-    tiles_per_core = triton.cdiv(rows_per_core, block_rows)
-    # Redistribute narrow tiles if the last wave leaves too many rows idle.
-    balance_rows = (
-        2 * rows_per_core >= max_resident_rows
-        and block_rows >= 16
-        and (
-            4 * rows_per_core <= 3 * tiles_per_core * block_rows
-            or (tiles_per_core == 2 and rows_per_core % block_rows != 0)
+    """Dense weighted RMSNorm reusing weights across tiles per core."""
+    pid = tl.program_id(0)
+    cols = tl.arange(0, BLOCK_C)
+    if USE_TLE:
+        w = tl.load(w_ptr + cols, cols < N_COLS, other=0.0).to(tl.float32)
+
+    for tid in tl.range(pid, n_tiles, n_progs, num_stages=NUM_STAGES):
+        t_idx = tid.to(tl.int64) if INT64_IDX else tid
+        rows = t_idx * BLOCK_R + tl.arange(0, BLOCK_R)
+        offs = rows[:, None] * N_COLS + cols[None, :]
+        other: tl.constexpr = 0.0 if USE_TLE or BLOCK_C != N_COLS else None
+        if USE_TLE:
+            r_mask, t_mask = True, True
+        else:
+            r_mask = rows < n_rows
+            t_mask = r_mask[:, None] & (cols[None, :] < N_COLS)
+        vals = _load_tile(x_ptr + offs, t_mask, other, USE_TLE)
+        if USE_TLE and NUM_STAGES > 1:
+            gate = _load_tile(g_ptr + offs, t_mask, 0.0, USE_TLE)
+        if res_out_ptr is not None:
+            tl.store(res_out_ptr + offs, vals, t_mask)
+        rstd = tl.rsqrt(tl.sum(vals * vals, 1) * (1.0 / N_COLS) + eps)
+        tl.store(rstd_ptr + rows, rstd, r_mask)
+        if not USE_TLE:
+            w = tl.load(w_ptr + cols, cols < N_COLS, other=0.0).to(tl.float32)
+        norm = vals * rstd[:, None] * w[None, :]
+        if not (USE_TLE and NUM_STAGES > 1):
+            gate = _load_tile(g_ptr + offs, t_mask, 0.0, USE_TLE)
+        tl.store(out_ptr + offs, _apply_gate(norm, gate, ACT, neg_one), t_mask)
+
+
+@triton.jit(
+    do_not_specialize=_TILE_SCALARS,
+    do_not_specialize_on_alignment=_FULL_PTRS,
+)
+def _row_tile_kernel(
+    x_ptr,
+    g_ptr,
+    w_ptr,
+    b_ptr,
+    res_ptr,
+    out_ptr,
+    res_out_ptr,
+    mean_ptr,
+    rstd_ptr,
+    n_rows,
+    n_cols,
+    n_waves,
+    n_progs,
+    eps,
+    neg_one,
+    BLOCK_R: tl.constexpr,
+    BLOCK_C: tl.constexpr,
+    IS_RMS: tl.constexpr,
+    ACT: tl.constexpr,
+    HAS_W: tl.constexpr,
+    HAS_B: tl.constexpr,
+    HAS_RES: tl.constexpr,
+    SAVE_RES: tl.constexpr,
+    INT64_IDX: tl.constexpr,
+):
+    """General full-row resident kernel supporting residual, bias, and LN."""
+    pid = tl.program_id(0)
+    cols = tl.arange(0, BLOCK_C)
+    c_mask = cols < n_cols
+    base_pid = pid.to(tl.int64) if INT64_IDX else pid
+    for wave in range(n_waves):
+        w_idx = wave.to(tl.int64) if INT64_IDX else wave
+        rows = (base_pid + w_idx * n_progs) * BLOCK_R + tl.arange(0, BLOCK_R)
+        offs = rows[:, None] * n_cols + cols[None, :]
+        r_mask = rows < n_rows
+        t_mask = r_mask[:, None] & c_mask[None, :]
+        vals = tl.load(x_ptr + offs, t_mask, other=0.0).to(tl.float32)
+        if HAS_RES:
+            vals += tl.load(res_ptr + offs, t_mask, other=0.0).to(tl.float32)
+        if SAVE_RES:
+            tl.store(res_out_ptr + offs, vals, t_mask)
+        if not IS_RMS:
+            mean = tl.sum(vals, 1) / n_cols
+            tl.store(mean_ptr + rows, mean, r_mask)
+            vals = tl.where(c_mask[None, :], vals - mean[:, None], 0.0)
+        rstd = 1.0 / tl.sqrt(tl.sum(vals * vals, 1) / n_cols + eps)
+        tl.store(rstd_ptr + rows, rstd, r_mask)
+        norm = vals * rstd[:, None]
+        if HAS_W:
+            norm *= tl.load(w_ptr + cols, c_mask, other=0.0).to(tl.float32)[
+                None, :
+            ]
+        if HAS_B:
+            norm += tl.load(b_ptr + cols, c_mask, other=0.0).to(tl.float32)[
+                None, :
+            ]
+        gate = tl.load(g_ptr + offs, t_mask, other=0.0).to(tl.float32)
+        tl.store(out_ptr + offs, _apply_gate(norm, gate, ACT, neg_one), t_mask)
+
+
+def _ub_row_budget(block_c, weighted_rms):
+    vec_bytes = triton.cdiv(block_c * 4, 32) * 32
+    max_res = max(1, _UB_BYTES // (vec_bytes * (3 if weighted_rms else 6)))
+    return max_res, 1 << (max_res.bit_length() - 1)
+
+
+def _validate_inputs(x, g, weight, bias, residual):
+    n_rows, n_cols = x.shape
+    if g.shape != x.shape:
+        raise ValueError("g.shape must match x.shape")
+    for name, tensor in (
+        ("x", x),
+        ("g", g),
+        ("weight", weight),
+        ("bias", bias),
+        ("residual", residual),
+    ):
+        if tensor is not None and not tensor.is_contiguous():
+            raise ValueError(f"{name} must be contiguous")
+    if weight is not None:
+        assert weight.shape == (n_cols,)
+    if bias is not None:
+        assert bias.shape == (n_cols,)
+    if residual is not None:
+        assert residual.shape == (n_rows, n_cols)
+    if n_cols > 65536 // x.element_size():
+        raise RuntimeError(
+            "This layer norm doesn't support feature dim >= 64KB."
         )
-    )
-    if balance_rows:
-        block_rows = triton.cdiv(rows_per_core, tiles_per_core)
-        num_programs = min(num_rows, num_cores)
-    use_tle = (
-        _IMPLEMENTATION_VERSION == "v1"
-        and not balance_rows
-        and num_features == triton.next_power_of_2(max(1, num_features))
-        and num_rows % block_rows == 0
-        and num_rows * num_features < 2**31
-        and triton.cdiv(num_rows, block_rows) > num_cores
-    )
-    # Keep the full contiguous transfer if eight half-precision rows fill UB.
-    single_buffer = x.dtype != torch.float32 and max_resident_rows // 8 == 1
-    num_stages = 2 if use_tle and block_rows >= 2 and not single_buffer else 1
-    _fast_rms_kernel[(num_programs,)](
-        x,
-        gate,
-        weight,
-        output,
-        rstd,
-        residual_out,
-        NUM_ROWS=num_rows,
-        NUM_FEATURES=num_features,
-        EPSILON=eps,
-        BLOCK_ROWS=block_rows // num_stages,
-        BLOCK_FEATURES=block_features,
-        NUM_PROGRAMS=num_programs,
-        ACTIVATION=activation,
-        BALANCE_ROWS=balance_rows,
-        USE_TLE=use_tle,
-        NUM_STAGES=num_stages,
-        negative_one=-1.0,
-        num_warps=4,
-        num_stages=num_stages,
-        multibuffer=num_stages > 1,
-    )
 
 
 def layer_norm_gated_fwd(
@@ -517,163 +325,161 @@ def layer_norm_gated_fwd(
     out_dtype: torch.dtype = None,
     residual_dtype: torch.dtype = None,
     is_rms_norm: bool = False,
-    g_strided: tuple[int, int, int] | None = None,
 ):
-    num_rows, num_features = x.shape
-    if g_strided is None and g.shape != x.shape:
-        raise ValueError("g.shape must match x.shape")
-    if not x.is_contiguous():
-        raise ValueError("x must be contiguous")
-    if g_strided is None and not g.is_contiguous():
-        raise ValueError("g must be contiguous")
-    for name, tensor in (("weight", weight), ("bias", bias)):
-        if tensor is not None:
-            if not tensor.is_contiguous():
-                raise ValueError(f"{name} must be contiguous")
-            assert tensor.shape == (num_features,)
+    _validate_inputs(x, g, weight, bias, residual)
+    n_rows, n_cols = x.shape
     if residual is not None:
-        if not residual.is_contiguous():
-            raise ValueError("residual must be contiguous")
-        assert residual.shape == x.shape
         residual_dtype = residual.dtype
-    if num_features > 65536 // x.element_size():
-        raise RuntimeError(
-            "This layer norm doesn't support feature dim >= 64KB."
-        )
 
     output = x if out_dtype is None else torch.empty_like(x, dtype=out_dtype)
-    save_residual = residual is not None or residual_dtype not in (
-        None,
-        x.dtype,
-    )
-    residual_out = (
-        torch.empty_like(x, dtype=residual_dtype) if save_residual else None
-    )
-    rstd = torch.empty((num_rows,), device=x.device, dtype=torch.float32)
+    save_res = residual is not None or residual_dtype not in (None, x.dtype)
+    res_out = torch.empty_like(x, dtype=residual_dtype) if save_res else None
+    rstd = torch.empty((n_rows,), device=x.device, dtype=torch.float32)
     mean = None if is_rms_norm else torch.empty_like(rstd)
-    outputs = (output, mean, rstd, residual_out if save_residual else x)
-    if num_rows == 0:
+    outputs = (output, mean, rstd, res_out if save_res else x)
+    if n_rows == 0:
         return outputs
 
-    activation = "silu" if activation == "swish" else activation
-    num_cores = triton.runtime.driver.active.utils.get_device_properties(
+    act = "silu" if activation == "swish" else activation
+    n_cores = triton.runtime.driver.active.utils.get_device_properties(
         x.device.index
     )["num_vectorcore"]
-    gate_heads, gate_token_stride, gate_head_stride = g_strided or (0, 0, 0)
-    # Same-dtype affine/output and FP32 or input-dtype residuals use the
-    # single-row UB budget with 12 KiB reserved for reduction scratch.
-    standard_dtypes = (
+    int64_idx = n_rows * n_cols >= 2**31
+    std_dtypes = (
         output.dtype == x.dtype
         and (weight is None or weight.dtype == x.dtype)
         and (bias is None or bias.dtype == x.dtype)
         and residual_dtype in (None, x.dtype, torch.float32)
     )
-    max_resident_features = (
-        (_UNIFIED_BUFFER_BYTES - 12 * 1024) // 10
-        if standard_dtypes
-        else _UNIFIED_BUFFER_BYTES // 24
+    max_res_cols = (
+        (_UB_BYTES - 12 * 1024) // 10 if std_dtypes else _UB_BYTES // 24
     )
-    if num_features > max_resident_features:
-        if standard_dtypes and is_rms_norm:
-            chunk_features, num_stages = 4096, 2
-        else:
-            chunk_features, num_stages = (8192 if standard_dtypes else 1024), 1
-        num_programs = min(num_rows, num_cores)
-        _stream_row_kernel[(num_programs,)](
+    if n_cols > max_res_cols:
+        chunk_c, stages = (
+            (4096, 2)
+            if std_dtypes and is_rms_norm
+            else (8192 if std_dtypes else 1024, 1)
+        )
+        n_progs = min(n_rows, n_cores)
+        _stream_row_kernel[(n_progs,)](
             x,
             g,
             weight,
             bias,
             residual,
             output,
-            residual_out,
+            res_out,
             mean,
             rstd,
-            eps,
-            NUM_ROWS=num_rows,
-            NUM_FEATURES=num_features,
-            CHUNK_FEATURES=chunk_features,
-            NUM_PROGRAMS=num_programs,
-            IS_RMS_NORM=is_rms_norm,
-            ACTIVATION=activation,
-            HAS_WEIGHT=weight is not None,
-            HAS_BIAS=bias is not None,
-            HAS_RESIDUAL=residual is not None,
-            SAVE_RESIDUAL=save_residual,
-            GATE_HEADS=gate_heads,
-            GATE_TOKEN_STRIDE=gate_token_stride,
-            GATE_HEAD_STRIDE=gate_head_stride,
-            NUM_STAGES=num_stages,
-            negative_one=-1.0,
+            float(eps),
+            n_rows,
+            n_progs,
+            -1.0,
+            N_COLS=n_cols,
+            CHUNK_C=chunk_c,
+            IS_RMS=is_rms_norm,
+            ACT=act,
+            HAS_W=weight is not None,
+            HAS_B=bias is not None,
+            HAS_RES=residual is not None,
+            SAVE_RES=save_res,
+            INT64_IDX=int64_idx,
+            NUM_STAGES=stages,
             num_warps=4,
-            num_stages=num_stages,
-            multibuffer=num_stages > 1,
+            num_stages=stages,
+            multibuffer=stages > 1,
         )
         return outputs
 
-    padded_features = triton.next_power_of_2(max(1, num_features))
-    avoid_padding = (
-        num_features > _UNIFIED_BUFFER_BYTES // 24
-        or 2 * (padded_features - num_features) >= num_features
-    )
-    block_features = (
-        num_features if num_features and avoid_padding else padded_features
-    )
+    padded = triton.next_power_of_2(max(1, n_cols))
+    avoid_pad = n_cols > _UB_BYTES // 24 or 2 * (padded - n_cols) >= n_cols
+    block_c = n_cols if n_cols and avoid_pad else padded
     weighted_rms = (
         is_rms_norm
-        and standard_dtypes
+        and std_dtypes
         and weight is not None
         and weight.dtype == g.dtype == x.dtype
         and bias is None
         and residual is None
-        and g_strided is None
-        # This kernel can hoist weight loads across in-place output stores.
         and (out_dtype is not None or not torch._C._overlaps(x, weight))
     )
-    if weighted_rms and block_features * 12 <= _UNIFIED_BUFFER_BYTES:
-        _launch_weighted_rms(
+    if weighted_rms and block_c * 12 <= _UB_BYTES:
+        max_res, max_br = _ub_row_budget(block_c, True)
+        if n_rows == 1:
+            block_r = 1
+        elif n_rows <= 4 * n_cores and block_c >= 512:
+            block_r = min(max_br, 8)
+        elif n_rows <= 32 * n_cores:
+            block_r = min(max_br, 32)
+        else:
+            block_r = min(max_br, 128)
+        single_buf = x.dtype != torch.float32 and max_res // 8 == 1
+        tle_stages = 2 if block_r >= 2 and not single_buf else 1
+        tle_r = block_r // tle_stages
+        use_tle = (
+            _IMPL_VERSION == "v1"
+            and n_cols == padded
+            and n_rows % tle_r == 0
+            and not int64_idx
+            and triton.cdiv(n_rows, block_r) > n_cores
+        )
+        stages, tile_r = (tle_stages, tle_r) if use_tle else (1, block_r)
+        n_tiles = triton.cdiv(n_rows, tile_r)
+        n_progs = min(n_tiles, n_cores)
+        _fast_rms_kernel[(n_progs,)](
             x,
             g,
             weight,
             output,
             rstd,
-            residual_out,
-            activation,
-            eps,
-            block_features,
-            num_cores,
+            res_out,
+            n_rows,
+            n_tiles,
+            n_progs,
+            float(eps),
+            -1.0,
+            N_COLS=n_cols,
+            BLOCK_R=tile_r,
+            BLOCK_C=block_c,
+            ACT=act,
+            USE_TLE=use_tle,
+            NUM_STAGES=stages,
+            INT64_IDX=int64_idx,
+            num_warps=4,
+            num_stages=stages,
+            multibuffer=stages > 1,
         )
     else:
-        block_rows, _, _ = _resident_tile_rows(
-            num_rows, block_features, weighted_rms, num_cores
-        )
-        num_programs = min(triton.cdiv(num_rows, block_rows), num_cores)
-        _row_tile_kernel[(num_programs,)](
+        tile_c = min(padded, triton.cdiv(block_c, 32) * 32)
+        _, max_br = _ub_row_budget(tile_c, False)
+        block_r = min(max_br, 8)
+        n_progs = min(triton.cdiv(n_rows, block_r), n_cores)
+        n_waves = triton.cdiv(n_rows, block_r * n_progs)
+        _row_tile_kernel[(n_progs,)](
             x,
             g,
             weight,
             bias,
             residual,
             output,
-            residual_out,
+            res_out,
             mean,
             rstd,
-            NUM_ROWS=num_rows,
-            NUM_FEATURES=num_features,
-            EPSILON=eps,
-            BLOCK_ROWS=block_rows,
-            BLOCK_FEATURES=block_features,
-            NUM_PROGRAMS=num_programs,
-            IS_RMS_NORM=is_rms_norm,
-            ACTIVATION=activation,
-            HAS_WEIGHT=weight is not None,
-            HAS_BIAS=bias is not None,
-            HAS_RESIDUAL=residual is not None,
-            SAVE_RESIDUAL=save_residual,
-            GATE_HEADS=gate_heads,
-            GATE_TOKEN_STRIDE=gate_token_stride,
-            GATE_HEAD_STRIDE=gate_head_stride,
-            negative_one=-1.0,
+            n_rows,
+            n_cols,
+            n_waves,
+            n_progs,
+            float(eps),
+            -1.0,
+            BLOCK_R=block_r,
+            BLOCK_C=tile_c,
+            IS_RMS=is_rms_norm,
+            ACT=act,
+            HAS_W=weight is not None,
+            HAS_B=bias is not None,
+            HAS_RES=residual is not None,
+            SAVE_RES=save_res,
+            INT64_IDX=int64_idx,
             num_warps=4,
             num_stages=1,
             multibuffer=False,

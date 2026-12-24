@@ -105,7 +105,7 @@ def nsa_cp_round_robin_split_q_seqs(
     cp_size, cp_rank = _resolve_cp_size_and_rank(cp_size, rank)
     ret_q_lens_cpu, bs_idx_cpu = _split_cpu(extend_seqs_cpu, cp_size, cp_rank)
 
-    if not extend_seqs.is_cuda:
+    if extend_seqs.device.type in ("cpu", "meta"):
         # Mirror the host split; Triton cannot launch on CPU tensors.
         lengths, ids = _split_cpu(extend_seqs.tolist(), cp_size, cp_rank)
         return (
