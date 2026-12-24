@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Set GET_FLAGGEMS_VERSION before importing FlagGems. The default v0 uses
-Triton layouts and Hadamard stages. v1 uses TLE on the supported gfx936 path.
+Set GET_FLAGGEMS_VERSION before importing FlagGems. The default v1 uses TLE on
+the supported gfx936 path. Set v0 to use Triton layouts and Hadamard stages.
 """
 
 import os
@@ -39,7 +39,7 @@ _assemble_online = triton.jit(
     do_not_specialize_on_alignment=_ROW_POINTERS,
 )
 
-_selected_version = os.environ.get("GET_FLAGGEMS_VERSION", "v0")
+_selected_version = os.environ.get("GET_FLAGGEMS_VERSION", "v1")
 if _selected_version not in ("v0", "v1"):
     raise ValueError(
         "GET_FLAGGEMS_VERSION must be 'v0' or 'v1', "
