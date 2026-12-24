@@ -138,21 +138,44 @@ def _put_and_acquire(
 ):
     if thread_idx_x() == 0:
         if tl.load(OK) > 0:
-            dst = tle.remote(
-                (D.to(tl.uint64), C.to(tl.uint64)),
-                space="node",
-                shard_id=target,
-                dtype=tl.int64,
-                coopkind="thread",
-                signal_slot=1,
-                local_mem=S.to(tl.uint64),
-            )
             ep = tl.load(EPOCH)
-            # SRC: only the verified registered source pointer; previous launch finished every CTA.
-            a = tl.arange(0, B)
-            tl.store(dst + a, tl.load(SRC + a, mask=a < N + 4), mask=a < N + 4)
-            comm = C.to(tl.uint64).to(tl.pointer_type(tl.int8, address_space=0))
+            ptr = tl.pointer_type(tl.int8, address_space=0)
+            comm = C.to(tl.uint64).to(ptr)
             net = get_net(comm, 0)
+            if B > 1048576:
+                # A full FP32 return can exceed the maximum TLE vector.
+                # Use the same registered, signaled PUT with a scalar byte count.
+                zero = tl.full((), 0, tl.uint64)
+                size = tl.full((), (N + 4) * 8, tl.uint64)
+                flagcx_effect(
+                    "flagcxDevNetPutS_RSigInc",
+                    (
+                        net,
+                        comm,
+                        2,
+                        target,
+                        D.to(tl.uint64).to(ptr),
+                        zero,
+                        S.to(tl.uint64).to(ptr),
+                        zero,
+                        size,
+                        0,
+                        1,
+                    ),
+                )
+            else:
+                dst = tle.remote(
+                    (D.to(tl.uint64), C.to(tl.uint64)),
+                    space="node",
+                    shard_id=target,
+                    dtype=tl.int64,
+                    coopkind="thread",
+                    signal_slot=1,
+                    local_mem=S.to(tl.uint64),
+                )
+                # SRC: only the verified registered source pointer; previous launch finished every CTA.
+                a = tl.arange(0, B)
+                tl.store(dst + a, tl.load(SRC + a, mask=a < N + 4), mask=a < N + 4)
             v = _read64(net, 1).to(tl.int64)
             it = 0
             while (v < ep) & (it < limit):

@@ -35,7 +35,17 @@ parser.add_argument(
     "--rails", required=True, help="Eight ordered HCA:port entries separated by commas"
 )
 parser.add_argument("--output", type=Path, required=True)
+parser.add_argument(
+    "--rows",
+    type=int,
+    nargs="+",
+    choices=(64, 320, 640, 960, 1280),
+    default=[320, 64, 640],
+    help="Per-rank rows to benchmark, in sequence",
+)
 args = parser.parse_args()
+if len(set(args.rows)) != len(args.rows):
+    parser.error("Repeated row buckets would overwrite results")
 rails = args.rails.split(",")
 r = int(os.environ["RANK"])
 if (
@@ -427,16 +437,16 @@ def test(m):
         return cap, c[r].tolist()
 
     cap0, exp0 = contract(allids)
-    T = min(320, m)
-    G = T * 16
-    contracts = [contract(allids[:, j : j + T]) for j in range(0, m, T)]
+    tile = min(320, m)
+    contracts = [contract(allids[:, j : j + tile]) for j in range(0, m, tile)]
     say("capacity", m, cap0, [a for a, b in contracts])
     nativeN = t.empty(1, device=dev, dtype=t.int32)
 
     def empty(*s, d=t.int32):
         return t.empty(s, dtype=d, device=dev)
 
-    A = empty(T, 1600)
+    G = m * 16
+    A = empty(m, 1600)
     hit = empty(G)
     order = empty(G)
     cnt = empty(1)
@@ -444,7 +454,7 @@ def test(m):
     S = empty(G, 48)
     I = empty(G, 8)
     W = empty(G, 8)
-    Y = empty(2 * T, 6144, d=t.float32)
+    Y = empty(2 * m, 6144, d=t.float32)
     raw = DevicePointer(win.raw, t.int32)
     P = win.ptrs
 
@@ -481,6 +491,8 @@ def test(m):
             )
             out = buf.combine(z, h)[0]
         else:
+            T = tile if impl == "chunked" else m
+            G = 16 * T
             quant, scale = q
             ids = ix.int()
             w = ww
@@ -495,7 +507,7 @@ def test(m):
                     A,
                     num_warps=2,
                 )
-                B = wire.exchange(A.view(t.uint8).flatten(), 1).view(t.int32)
+                B = wire.exchange(A[:T].view(t.uint8).flatten(), 1).view(t.int32)
                 if check:
                     wire.assert_healthy()
                 a, b = (A, B) if node == 0 else (B, A)
@@ -504,9 +516,16 @@ def test(m):
                 select[(G,)](P, hit, r, T, num_warps=1)
                 prefix[(1,)](hit, order, cnt, G, triton.next_power_of_2(G), num_warps=4)
                 packed[(G, 3)](P, order, cnt, X, S, I, W, r, T, num_warps=4)
-                cap, exp = contracts[j // T]
+                cap, exp = contracts[j // T] if impl == "chunked" else (cap0, exp0)
                 Z = expert(
-                    X, S.view(t.float32), I, W.view(t.float32), cnt, cap, exp, check
+                    X[:G],
+                    S[:G].view(t.float32),
+                    I[:G],
+                    W[:G].view(t.float32),
+                    cnt,
+                    cap,
+                    exp,
+                    check,
                 )
                 relay[(G, 6)](P, order, cnt, Z.view(t.int32), r, T, OFF, num_warps=4)
                 fence()
@@ -559,6 +578,21 @@ def test(m):
         graphs[key] = (g1, v)
         refs[key] = refs["custom0"]
         calls[key] = g1.replay
+    if m > tile:
+        chunked = run("chunked", False, True)
+        wire.assert_healthy()
+        assert t.equal(chunked, refs["custom0"])
+        for ov in [False, True]:
+            key = "chunked" + str(int(ov))
+            old = u.MUSAGraph()
+            with u.graph(old, stream=u.current_stream(), capture_error_mode="relaxed"):
+                old_out = run("chunked", ov)
+            old.replay()
+            wire.assert_healthy()
+            assert t.equal(old_out, chunked)
+            graphs[key] = (old, old_out)
+            refs[key] = chunked
+            calls[key] = old.replay
     say("graph-ok", m)
 
     # Native variable receive length: keep dispatch/combine eager, capture dense work.
@@ -709,7 +743,9 @@ def test(m):
     dist.barrier()
 
 
-OFF = 2 * 320 * 1600
+rows = tuple(args.rows)
+max_rows = max(320, *rows)
+OFF = 2 * max_rows * 1600
 cfg = [B.get_dispatch_config(16), B.get_combine_config(16)]
 nvl, rdma = [
     max(getattr(c, "get_" + k + "_buffer_size_hint")(12288, 16) for c in cfg)
@@ -720,11 +756,17 @@ stream = u.Stream()
 stream.wait_stream(u.current_stream())
 with u.stream(stream):
     print("rank rail", r, os.getenv("FLAGCX_IB_HCA"), flush=True)
-    wire = FusedWire(r, 8, 320 * 6144 * 4, dev, bound=4194304)
-    win = IntraTeam(8, r % 8, node, dev, OFF * 4 + 16 * 320 * 6144 * 2)
-    wire.prepare([(T * s, p) for T in [64, 320] for s, p in [(6400, 1), (24576, 2)]])
+    wire = FusedWire(r, 8, max_rows * 6144 * 4, dev, bound=4194304)
+    win = IntraTeam(8, r % 8, node, dev, OFF * 4 + 16 * max_rows * 6144 * 2)
+    wire.prepare(
+        [
+            (T * s, p)
+            for T in sorted(set((320, *rows)))
+            for s, p in [(6400, 1), (24576, 2)]
+        ]
+    )
     say("prepared")
-    for m in [320, 64, 640]:
+    for m in rows:
         test(m)
     gd()
     win.close()

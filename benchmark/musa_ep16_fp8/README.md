@@ -54,8 +54,22 @@ launch it on a side stream and join before adding the outputs. Native
 and custom use eager execution. Split captures local work around native
 dynamic dispatch/combine and includes copies to the captured buffers.
 Graph captures the whole custom MoE. Use the same router, expert layout
-and input rows for all modes. At 640 rows the custom path processes
-two 320-row chunks. Capacity is derived from the measured routes.
+and input rows for all modes. For more than 320 rows per rank, chunked0 and chunked1
+also capture the earlier 320-row loop for a paired comparison. Each
+chunk uses its own expert counts and input extent. The wide path runs
+one dispatch, one grouped expert pass and one combine per MoE layer.
+
+Use `--rows 640 960 1280` to run all wide cases. The default is
+`--rows 320 64 640`. Frames including the 32-byte header that fit in
+2^20 64-bit words use a TLE vector store. Larger returns use the
+FlagCX device ABI's signaled PUT with a scalar byte count. This needs
+the `triton_void_flagcxDevNetPutS_RSigInc` adapter in the device bitcode.
+Both paths use the same credit, identity and completion checks.
+
+At 1,280 rows per rank the FP32 return payload is 30 MiB. Each endpoint
+reserves two registered buffers of this size plus headers, and a 255.625 MiB
+local exchange window. These figures exclude graph and expert workspaces.
+Capacity is derived from the measured routes.
 Do not replay against different requests without a new capacity check.
 
 Rank zero writes per-rank timing arrays in `moe{rows}.json`. Each sample
@@ -71,22 +85,18 @@ and recomputes routes and both expert branches on four rows per rank.
 Check the printed router agreement (64 samples per shape), relative L2,
 maximum absolute error, and final `done` before using timing results.
 
-## Example validation
+## Full FP8 MoE from rank-local input on two S5000 nodes
 
-One two-node run with the configuration above gave these medians in ms
-per MoE layer. The native baseline uses the fastest native variant here
-(serial eager). The custom Graph columns include both transport and graph
-effects. Side-stream overlap did not consistently improve the median.
+The [EP16 benchmark](https://github.com/flagos-ai/FlagGems-sglang/tree/codex/musa-tle-flagcx-credit/benchmark/musa_ep16_fp8) now handles 640, 960 and 1,280 rows per rank in one expert pass. Each paired rail sends one dispatch frame and one FP32 return frame per layer. Large returns use the FlagCX signaled PUT adapter with a scalar byte count. This removes repeated expert packing, grouped GEMM launches and communication rounds while preserving FP32 subtotals.
 
-| Rows per rank | Native | Custom eager serial | Custom Graph serial | Custom Graph overlap |
-| ---: | ---: | ---: | ---: | ---: |
-| 64 | 4.384 | 4.837 | 2.771 | 2.655 |
-| 320 | 6.376 | 5.516 | 4.670 | 4.702 |
-| 640 | 9.071 | 9.134 | 8.247 | 8.370 |
+Medians in ms per full layer on MUSA 5.3 beta with eight rails per node. The 320-row loop and the wide Graph both overlap the shared expert. The last column compares these two Graph variants. The fastest native DeepEP HT configuration here was serial eager.
 
-The FP64 reference matched all 192 sampled expert sets. At 320 rows
-per rank, native and custom relative L2 errors were 0.041262 and
-0.041246. The maximum absolute error was 0.199434 for both.
-The serial and side-stream variants reproduced their respective eager
-outputs on each checked group. This fixed-input experiment does not
-qualify arbitrary request shapes, capacity changes or serving behavior.
+| Rows/rank | Global rows | Native HT | Wide eager serial | Graph in 320-row chunks | Wide Graph serial | Wide Graph overlap | Reduction vs chunks |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 640 | 10,240 | 8.946 | 7.687 | 8.260 | 7.286 | 7.232 | 12.44% |
+| 960 | 15,360 | 11.813 | 10.956 | 12.232 | 10.266 | 10.195 | 16.65% |
+| 1,280 | 20,480 | 14.350 | 13.277 | 16.046 | 13.016 | 12.912 | 19.53% |
+
+Use `--rows 640 960 1280`. The timing covers routing, input quantization, dispatch, real FP8 grouped expert computation, combine and the shared expert with synthetic BF16 inputs. Each group averages eight executions. We alternate arm order, discard four warm-up groups and report the median of the 12 slowest-rank group times. With overlap enabled, the wide Graph won all 12 paired groups at each size. Relative to native, the Graph comparison also includes capture and scheduling effects.
+
+Wide and chunked outputs matched bitwise across ranks. All 192 sampled Top8 sets matched independent FP64 routing. Native / wide relative L2 errors were 0.041178 / 0.041148, 0.041283 / 0.041253 and 0.041062 / 0.041028 respectively. Maximum absolute errors were equal or lower for the wide path. At 1,280 rows, the two cross-host buffers total 60 MiB plus headers per rank and the local exchange window uses 255.625 MiB. This is a fixed-input, opt-in benchmark. Serving defaults are unchanged.
