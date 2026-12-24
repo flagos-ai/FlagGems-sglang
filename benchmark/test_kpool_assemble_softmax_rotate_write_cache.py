@@ -221,5 +221,8 @@ def test_perf_kpool_assemble_softmax_rotate_write_cache():
         more_shapes=MORE_SHAPES,
         shape_desc="(pools_per_request, first_tail_per_request, scattered)",
     )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame compiler segfaults on the baseline tl.gather; time gems latency only.
+        bench.metrics = ["latency"]
     bench.set_gems_from_module(flaggems_sglang)
     bench.run()

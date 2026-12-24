@@ -57,10 +57,14 @@ def _set_token_filter_kernel(
         ones = tl.full([TID_BLOCK], 1, tl.int8)
         tl.store(p_ptr + adj + slot, ones, mask=in_tile)
     tl.debug_barrier()
-    pf = tl.load(p_ptr + slot_base + slots).to(tl.int32)
-    p2 = tl.reshape(pf, (32, BLOCK))
-    shifts = tl.arange(0, 32)
-    wb = tl.sum(p2 << shifts[:, None], axis=0)
+    # 32-row tile loads reorder with the scatter at BLOCK=512; fold 8 rows.
+    wb = tl.zeros([BLOCK], tl.int32)
+    for c0 in tl.static_range(0, 32, 8):
+        cs = c0 * BLOCK + tl.arange(0, 8 * BLOCK)
+        pf = tl.load(p_ptr + slot_base + cs).to(tl.int32)
+        p2 = tl.reshape(pf, (8, BLOCK))
+        sh = tl.arange(0, 8) + c0
+        wb = wb | tl.sum(p2 << sh[:, None], axis=0)
     if IS_ALLOWED:
         if RESET:
             val = tl.full([BLOCK], RESET_VAL, tl.int32) | wb

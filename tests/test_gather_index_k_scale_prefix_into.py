@@ -197,7 +197,7 @@ def test_large_pool_int32_page_indices(version, aligned, monkeypatch):
         k_out,
         scale_out,
     )
-    torch.cuda.synchronize()
+    torch.get_device_module(device).synchronize()
     torch.testing.assert_close(
         k_out[:seq_len].cpu(), keys.reshape(-1, 128)[:seq_len], rtol=0, atol=0
     )

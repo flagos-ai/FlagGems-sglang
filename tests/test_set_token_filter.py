@@ -14,6 +14,8 @@
 
 """Correctness test for utility/set_token_filter."""
 
+import os
+
 import pytest
 import torch
 
@@ -63,7 +65,13 @@ def assert_close(actual, expected, *, dtype=None, **overrides):
 def _case(batch, vocab, num_tokens, is_allowed=True, reset=True, seed=0):
     if flaggems_sglang.vendor_name == "enflame":
         # enflame device RNG rejects the CPU generator returned by create_generator.
-        g = torch.Generator(device=cfg.device).manual_seed(seed)
+        gen_device = (
+            "cpu"
+            if "fallback_cpu"
+            in os.environ.get("ENFLAME_PT_OP_DEBUG_CONFIG", "")
+            else cfg.device
+        )
+        g = torch.Generator(device=gen_device).manual_seed(seed)
     else:
         g = create_generator(cfg.device, seed=seed)
     words = (vocab + 31) // 32

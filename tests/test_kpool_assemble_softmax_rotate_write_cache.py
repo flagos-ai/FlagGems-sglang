@@ -138,6 +138,11 @@ def _check(inputs, before, actual, expected):
 
 
 def _check_workload(inputs):
+    if flaggems_sglang.vendor_name == "enflame" and not cfg.TO_CPU:
+        pytest.skip(
+            "enflame device-side ATen advanced indexing in the reference "
+            "aborts; run with --ref cpu"
+        )
     before = _copy(inputs)
     reference = get_reference(OP)
     expected = reference(**before)
