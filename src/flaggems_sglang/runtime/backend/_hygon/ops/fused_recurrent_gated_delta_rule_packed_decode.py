@@ -72,7 +72,7 @@ def _gdn_decode_kernel(
     i_n = tl.program_id(2)
 
     slot = tl.load(idx_ptr + i_n)
-    valid = slot > 0
+    valid = slot >= 0
     slot_c = tl.where(valid, slot, 0)
 
     rows = i_v * BLOCK_V + tl.arange(0, BLOCK_V)
