@@ -59,7 +59,7 @@ y = flaggems_sglang.relu(x)
 
 ## Tests 与 Benchmark 快速使用
 
-各硬件平台的算子性能数据见仓库根目录的[算子性能测试结果（英文）](./FlagGems-sglang.md)。
+各硬件平台的算子性能数据见仓库根目录的[`FlagGems-sglang-performance.md`](./FlagGems-sglang-performance.md)（英文）。
 
 下面命令可用于安装后的快速检查。
 
