@@ -206,8 +206,9 @@ def _packed_decode_kernel(
 
     slot = tl.load(idx_ptr + i_n)
 
-    if slot <= 0:
-        # NULL_BLOCK_ID / PAD_SLOT_ID: zero `out`, leave the state untouched.
+    if slot < 0:
+        # PAD_SLOT_ID (< 0): zero `out`, leave the state untouched; slot 0 is
+        # a real state slot, as in SGLang's kernel.
         zval = tl.zeros([BV], dtype=tl.float32).to(out_ptr.dtype.element_ty)
         if EVEN_V:
             tl.store(out_base + v_idx, zval)

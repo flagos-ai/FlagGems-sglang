@@ -157,7 +157,7 @@ def _decode_k_kernel(
     )
 
     slot = tl.load(idx_ptr + pid_n)
-    if slot <= 0:
+    if slot < 0:
         tl.store(
             out_base,
             tl.zeros([BLOCK_V], dtype=out_ptr.dtype.element_ty),
@@ -260,7 +260,7 @@ def _decode_hv_kernel(
     )
 
     slot = tl.load(idx_ptr + pid_n)
-    if slot <= 0:
+    if slot < 0:
         tl.store(
             out_ptr + out_off,
             tl.zeros([BLOCK_V, BLOCK_HV], dtype=out_ptr.dtype.element_ty),
