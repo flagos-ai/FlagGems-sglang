@@ -92,11 +92,12 @@ def _case(
         torch.randn(num_slots, HV, V, K, device=cfg.device, generator=g) * 0.1
     )
     out = torch.zeros(B, 1, HV, V, device=cfg.device, dtype=torch.bfloat16)
-    # Slot 0 is the padding slot; map batch rows to distinct non-zero slots
-    # with the last row padded to exercise the slot <= 0 branch.
-    slots = list(range(1, B + 1))
+    # Only a negative slot (PAD_SLOT_ID) is padding; slot 0 is a real state
+    # slot, as in SGLang's kernel. Map batch rows to distinct slots starting
+    # at 0 and pad the last row with -1 to exercise the padding branch.
+    slots = list(range(0, B))
     if B >= 2:
-        slots[-1] = 0
+        slots[-1] = -1
     ssm_state_indices = torch.tensor(
         slots, device=cfg.device, dtype=torch.int32
     )

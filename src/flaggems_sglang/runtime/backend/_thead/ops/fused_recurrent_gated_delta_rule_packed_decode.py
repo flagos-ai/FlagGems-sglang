@@ -94,7 +94,7 @@ def _gdn_packed_decode_kernel(
 
     # ---- per-sequence slot (shared by every head of this CTA)
     slot = tl.load(idx_ptr + n)
-    valid = slot > 0
+    valid = slot >= 0
     slot_c = tl.minimum(tl.maximum(slot, 0), N_SLOTS - 1)
 
     # ---- normalization of q/k (epsilon inside the sqrt, as the reference does)
