@@ -19,6 +19,7 @@ import os
 import pytest
 import torch
 
+import flaggems_sglang
 from baseline import compute_position_triton as workload
 from flaggems_sglang.ops.compute_position_triton import (
     compute_position_triton as triton_baseline,
@@ -75,18 +76,39 @@ def _check(actual, expected):
 
 def _case(bs, max_len=128, with_prefix=True, seed=0):
     g = create_generator(cfg.device, seed=seed)
-    seq_lens = torch.randint(
-        1,
-        max_len + 1,
-        (bs,),
-        dtype=torch.int32,
-        device=cfg.device,
-        generator=g,
-    )
-    if with_prefix:
-        prefix = torch.randint(
-            0, 4096, (bs,), dtype=torch.int32, device=cfg.device, generator=g
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        seq_lens = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=g.device,
+            generator=g,
+        ).to(cfg.device)
+    else:
+        seq_lens = torch.randint(
+            1,
+            max_len + 1,
+            (bs,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=g,
         )
+    if with_prefix:
+        if flaggems_sglang.vendor_name == "enflame":
+            prefix = torch.randint(
+                0, 4096, (bs,), dtype=torch.int32, device=g.device, generator=g
+            ).to(cfg.device)
+        else:
+            prefix = torch.randint(
+                0,
+                4096,
+                (bs,),
+                dtype=torch.int32,
+                device=cfg.device,
+                generator=g,
+            )
     else:
         prefix = torch.empty(0, dtype=torch.int32, device=cfg.device)
     return dict(
@@ -343,7 +365,29 @@ def test_compute_position_triton_cases(case, version):
     ids=["C36", "C37", "C38", "C39", "C40"],
 )
 def test_compute_position_triton_native_workload(shape, version):
-    args = workload.build_case(shape, torch.int32, cfg.device)
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        generator = create_generator("cpu", seed=7)
+        num_requests, max_length = shape
+        seq_lens = torch.randint(
+            1,
+            max_length + 1,
+            (num_requests,),
+            dtype=torch.int32,
+            device=generator.device,
+            generator=generator,
+        ).to(cfg.device)
+        prefix = torch.randint(
+            0,
+            4096,
+            (num_requests,),
+            dtype=torch.int32,
+            device=generator.device,
+            generator=generator,
+        ).to(cfg.device)
+        args = (prefix, seq_lens, int(seq_lens.sum()))
+    else:
+        args = workload.build_case(shape, torch.int32, cfg.device)
     expected = reference_tensors(*args)
     for actual, target in zip(call(version, args), expected):
         torch.testing.assert_close(actual.cpu(), target, atol=0, rtol=0)

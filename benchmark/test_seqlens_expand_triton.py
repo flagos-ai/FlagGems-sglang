@@ -63,17 +63,36 @@ def _case_fn(shape, cur_dtype):
 def _input_fn(shape, cur_dtype, device):
     case = Case(*shape)
     rng = create_generator(device, seed=0)
-    q = torch.randint(
-        1,
-        case.max_q + 1,
-        (case.n,),
-        dtype=torch.int32,
-        device=device,
-        generator=rng,
-    )
-    kv = torch.randint(
-        1, 8192, (case.n,), dtype=torch.int32, device=device, generator=rng
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        q = torch.randint(
+            1,
+            case.max_q + 1,
+            (case.n,),
+            dtype=torch.int32,
+            device=rng.device,
+            generator=rng,
+        ).to(device)
+        kv = torch.randint(
+            1,
+            8192,
+            (case.n,),
+            dtype=torch.int32,
+            device=rng.device,
+            generator=rng,
+        ).to(device)
+    else:
+        q = torch.randint(
+            1,
+            case.max_q + 1,
+            (case.n,),
+            dtype=torch.int32,
+            device=device,
+            generator=rng,
+        )
+        kv = torch.randint(
+            1, 8192, (case.n,), dtype=torch.int32, device=device, generator=rng
+        )
     yield q, kv, int(q.sum().item()), int(q.max().item())
 
 

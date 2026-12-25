@@ -60,6 +60,22 @@ def _check_quantized_rows(actual_cache, torch_cache, cache_locations):
     assert actual_cache[untouched_slots].eq(FILL_BYTE).all()
 
 
+def _run_initial_store(cache, locations, keys_nope, keys_rope):
+    # GCU caps grid.x at 65535; split long token ranges.
+    if flaggems_sglang.vendor_name == "enflame" and locations.numel() > 65535:
+        token_count = locations.numel()
+        for start in range(0, token_count, 65535):
+            end = min(start + 65535, token_count)
+            triton_baseline(
+                cache,
+                locations[start:end],
+                keys_nope[start:end],
+                keys_rope[start:end],
+            )
+        return None
+    return triton_baseline(cache, locations, keys_nope, keys_rope)
+
+
 @pytest.mark.parametrize("case", CASES, ids=[case[0] for case in CASES])
 def test_quantize_k_cache_direct_store(case, monkeypatch):
     cache, locations, keys_nope, keys_rope, cache_storage = build_inputs(
@@ -78,7 +94,7 @@ def test_quantize_k_cache_direct_store(case, monkeypatch):
         return cache.cpu()
 
     expected_cache = run_and_read(TORCH_REFERENCE)
-    initial_cache = run_and_read(triton_baseline)
+    initial_cache = run_and_read(_run_initial_store)
     _check_quantized_rows(initial_cache, expected_cache, cache_locations)
 
     versions = (None,) if reference_mode_enabled() else ("v0", "v1", "v2")

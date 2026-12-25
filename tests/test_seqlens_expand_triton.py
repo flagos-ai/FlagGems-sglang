@@ -67,12 +67,31 @@ _BOUNDARY_CASES = [
 
 def _random_inputs(n, max_q, seed=0, short_kv=False):
     rng = create_generator(cfg.device, seed=seed)
-    q = torch.randint(
-        1, max_q + 1, (n,), dtype=torch.int32, device=cfg.device, generator=rng
-    )
-    kv = torch.randint(
-        1, 8192, (n,), dtype=torch.int32, device=cfg.device, generator=rng
-    )
+    if flaggems_sglang.vendor_name == "enflame":
+        # enflame device sampling rejects a CPU generator; draw on CPU then move.
+        q = torch.randint(
+            1,
+            max_q + 1,
+            (n,),
+            dtype=torch.int32,
+            device=rng.device,
+            generator=rng,
+        ).to(cfg.device)
+        kv = torch.randint(
+            1, 8192, (n,), dtype=torch.int32, device=rng.device, generator=rng
+        ).to(cfg.device)
+    else:
+        q = torch.randint(
+            1,
+            max_q + 1,
+            (n,),
+            dtype=torch.int32,
+            device=cfg.device,
+            generator=rng,
+        )
+        kv = torch.randint(
+            1, 8192, (n,), dtype=torch.int32, device=cfg.device, generator=rng
+        )
     if short_kv:
         kv[:: max(n // 4, 1)] = 0
     return q, kv

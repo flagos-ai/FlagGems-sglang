@@ -203,6 +203,11 @@ def _case_fn(shape, cur_dtype):
 
 @pytest.mark.kpool_write_tail_and_maybe_compress
 def test_perf_kpool_write_tail_and_maybe_compress():
+    if flaggems_sglang.vendor_name == "enflame":
+        pytest.skip(
+            "enflame GCU triton backend rejects tt.gather in the shared "
+            "baseline kernel, so the baseline leg cannot be timed"
+        )
     bench = OpBenchmark(
         op_name="kpool_write_tail_and_maybe_compress",
         torch_op=original,
