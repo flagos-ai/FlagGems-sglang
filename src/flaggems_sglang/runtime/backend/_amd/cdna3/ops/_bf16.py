@@ -50,3 +50,37 @@ def to_bf16(x):
 def round_to_bf16(x):
     """``to_bf16(x)`` widened back to fp32."""
     return (_biased(x) & 0xFFFF0000).to(tl.float32, bitcast=True)
+
+
+@triton.jit
+def fast_round(x):
+    """``round_to_bf16(x)`` in two packed instructions, for a limited range.
+
+    t = RN(65535 x) has its last place on the bf16 grid of x, so the exact
+    difference 65536 x - t is x moved by the rounding error of t, to the
+    nearest point of that grid; in a tie it has the parity of t, which is
+    even. (At the bottom of a binade t lies on a grid twice as fine, where the
+    nearest point is still the power of two.) On every fp32 x with
+    2^-126 <= |x| < 2^112 this equals round_to_bf16. Below, it is off by less
+    than 5e-41, and -0.0 becomes 0.0. Above, and for infinities, the result is
+    an infinity or a NaN: a caller must find those, for example in a sum, and
+    redo the work with round_to_bf16. NaNs stay NaNs.
+    """
+    return tl.math.fma(x, 65536.0, x * -65535.0)
+
+
+@triton.jit
+def fast_round_product(x, y):
+    """``fast_round(x * y)`` for x and y that hold bf16 values.
+
+    x * y, 65536 y and 65535 y are exact in fp32, and a program multiplies y
+    only once for all the rows that share it.
+    """
+    return tl.math.fma(x, y * 65536.0, x * (y * -65535.0))
+
+
+@triton.jit
+def high_half(x):
+    """The bf16 of an fp32 tensor that already holds bf16 values."""
+    u = x.to(tl.uint32, bitcast=True) >> 16
+    return u.to(tl.uint16).to(tl.bfloat16, bitcast=True)
