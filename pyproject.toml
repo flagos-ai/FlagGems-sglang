@@ -60,6 +60,7 @@ where = ["src"]
 "flaggems_sglang.runtime.backend._ascend.ops" = ["*.cpp"]
 "flaggems_sglang.runtime.backend._hygon.ops" = ["*.hip"]
 "flaggems_sglang.runtime" = ["*/**/*.yaml"]
+"flaggems_sglang" = ["ops/ocr_artifacts/*/*.mubin", "ops/ocr_artifacts/*/build.json"]
 
 [tool.scikit-build]
 build.verbose = true

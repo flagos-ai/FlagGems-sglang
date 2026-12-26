@@ -1,0 +1,32 @@
+{
+  "flagtree": "0.7.1a2+mthreads3.6",
+  "compiler": "/opt/flagtree/triton/backends/mthreads/compiler.py",
+  "compiler_sha256": "3d8e178b6a62365cae560ff52981b1e2cd2f01de41aa9b2fc32bb5e8527a6e3f",
+  "source_sha256": "b31c09aa4e295003a3b3966e1a147394ae54fa73667ca7ebfc9b615fefcfd406",
+  "target": {
+    "backend": "musa",
+    "arch": 31,
+    "warp_size": 32
+  },
+  "name": "ocr_op067_write_req_to_token",
+  "binary": "op067.mubin",
+  "sha256": "afb4cf2324c1eb4f978f59ebcae1cc0b963eaaf2e1f013cd666aa12e908aef83",
+  "threads": 128,
+  "shared": 0,
+  "signature": {
+    "req_to_token_ptr": "*i32",
+    "req_pool_indices": "*i64",
+    "prefix_tensors": "*u64",
+    "pre_lens": "*i64",
+    "seq_lens": "*i64",
+    "extend_lens": "*i64",
+    "out_cache_loc": "*i64",
+    "req_to_token_ptr_stride": "i64"
+  },
+  "triton": "3.6.0",
+  "num_stages": 1,
+  "compile_ms": 195.055,
+  "scratch_pointer_count": 2,
+  "global_scratch_size": 0,
+  "profile_scratch_size": 0
+}
