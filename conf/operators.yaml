@@ -1497,6 +1497,17 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_kda_verify
+    description: Fuse the short KDA Verify recurrence, lower-bound decay, and FP32 checkpoint writes.
+    for:
+      - glm53_kda_verify
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: glm53_mhc_pre_epilogue_norm
     description: Fuse mHC pre gates, Sinkhorn, residual mixing and RMS normalization from projected inputs.
     for:

@@ -43,6 +43,7 @@ LEGACY_NON_DNN_SHAPES = [(1024, shape) for shape in LEGACY_SHAPES]
 LEGACY_DNN_SHAPES = [(16, shape, shape, shape) for shape in LEGACY_SHAPES]
 
 # Default shapes settings
+KDA_SHORT_VERIFY_SHAPES = [(4, 4), (16, 4)]
 MHC_PRE_EPILOGUE_SHAPES = [(32,), (128,)]
 SWIGLU_ROUTE_FP8_SHAPES = [(128, 128), (1024, 128), (1024, 1024)]
 
