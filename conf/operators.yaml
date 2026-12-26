@@ -1497,6 +1497,17 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: glm53_mhc_post_projection
+    description: Fuse mHC post residual reconstruction with the next IEEE FP32 projection and squared sum.
+    for:
+      - glm53_mhc_post_projection
+    labels:
+      - fused
+      - sglang
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: glm53_mhc_pre_epilogue_norm
     description: Fuse mHC pre gates, Sinkhorn, residual mixing and RMS normalization from projected inputs.
     for:
