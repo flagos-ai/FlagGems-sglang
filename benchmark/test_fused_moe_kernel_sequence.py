@@ -27,15 +27,17 @@ from .op_benchmark import OpBenchmark
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
     if flaggems_sglang.vendor_name == "enflame":
-        result = workload.build_case(shape, cur_dtype, "cpu")
-        args, kwargs = result[:-1], result[-1]
-        moved = tuple(
-            t.to(device) if isinstance(t, __import__("torch").Tensor) else t
-            for t in args
+        import torch
+
+        *args, kwargs = workload.build_case(shape, cur_dtype, "cpu")
+        return (
+            *[
+                t.to(device) if isinstance(t, torch.Tensor) else t
+                for t in args
+            ],
+            kwargs,
         )
-        return (*moved, kwargs)
-    *args, kwargs = workload.build_case(shape, cur_dtype, device)
-    return tuple(args), kwargs
+    return workload.build_case(shape, cur_dtype, device)
 
 
 def _case_fn(shape, cur_dtype):
