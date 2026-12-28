@@ -891,7 +891,7 @@ ops:
       - fused
       - sglang
       - MoE
-      - quantization
+      - Quantization
     kind:
       - NeuralNetwork
     stages:
@@ -1851,7 +1851,7 @@ ops:
       - fused
       - sglang
       - Attention
-      - quantization
+      - Quantization
     kind:
       - NeuralNetwork
     stages:
@@ -2202,7 +2202,7 @@ ops:
     labels:
       - fused
       - sglang
-      - quantization
+      - Quantization
     kind:
       - NeuralNetwork
     stages:
@@ -2230,7 +2230,7 @@ ops:
     labels:
       - fused
       - sglang
-      - quantization
+      - Quantization
     kind:
       - NeuralNetwork
     stages:
@@ -3085,7 +3085,7 @@ ops:
     labels:
       - fused
       - sglang
-      - quantization
+      - Quantization
     kind:
       - NeuralNetwork
     stages:
