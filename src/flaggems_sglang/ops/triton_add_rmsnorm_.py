@@ -26,25 +26,25 @@ def _add_rmsnorm_kernel(
     input_ptr,
     residual_ptr,
     weight_ptr,
-    HIDDEN_SIZE: tl.constexpr,
+    hidden_size,
     EPS: tl.constexpr,
     BLOCK_COLS: tl.constexpr,
 ):
     row_index = tl.program_id(0)
     column_offsets = tl.arange(0, BLOCK_COLS)
-    mask = column_offsets < HIDDEN_SIZE
+    mask = column_offsets < hidden_size
     input_values = tl.load(
-        input_ptr + row_index * HIDDEN_SIZE + column_offsets,
+        input_ptr + row_index * hidden_size + column_offsets,
         mask=mask,
         other=0,
     ).to(tl.float32)
     residual = tl.load(
-        residual_ptr + row_index * HIDDEN_SIZE + column_offsets,
+        residual_ptr + row_index * hidden_size + column_offsets,
         mask=mask,
         other=0,
     ).to(tl.float32)
     residual_sum = input_values + residual
-    mean_square = tl.sum(residual_sum * residual_sum, axis=0) / HIDDEN_SIZE
+    mean_square = tl.sum(residual_sum * residual_sum, axis=0) / hidden_size
     normalized = residual_sum * tl.rsqrt(mean_square + EPS)
     weight = tl.load(weight_ptr + column_offsets, mask=mask, other=0).to(
         tl.float32
@@ -52,12 +52,12 @@ def _add_rmsnorm_kernel(
     output = normalized * weight
     # Casting on store must not round the sum used above for normalization.
     tl.store(
-        residual_ptr + row_index * HIDDEN_SIZE + column_offsets,
+        residual_ptr + row_index * hidden_size + column_offsets,
         residual_sum,
         mask=mask,
     )
     tl.store(
-        input_ptr + row_index * HIDDEN_SIZE + column_offsets, output, mask=mask
+        input_ptr + row_index * hidden_size + column_offsets, output, mask=mask
     )
 
 

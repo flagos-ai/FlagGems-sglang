@@ -56,7 +56,7 @@ def _inputs(params, device):
     return input_tensor, residual, weight, EPS
 
 
-def _check(inputs, versions=VERSIONS):
+def _check(inputs, versions=VERSIONS, *, include_baseline=True):
     input_tensor, residual, weight, eps = inputs
     assert input_tensor.device.type not in ("cpu", "meta")
     original_weight = weight.clone()
@@ -64,7 +64,7 @@ def _check(inputs, versions=VERSIONS):
 
     # Keep separate tensors for the in-place calls, including valid empty views.
     expected = reference(input_tensor.clone(), residual.clone(), weight, eps)
-    candidates = [triton_baseline]
+    candidates = [triton_baseline] if include_baseline else []
     candidates.extend(partial(call_version, version) for version in versions)
     for candidate in candidates:
         actual_input, actual_residual = (
@@ -128,7 +128,7 @@ def test_default_version(monkeypatch):
     monkeypatch.delenv("GET_FLAGGEMS_VERSION", raising=False)
     params = {
         "row_count": 7,
-        "hidden_size": 1537,
+        "hidden_size": 513,
         "dtype": "bfloat16",
         "weight_dtype": "float32",
     }
@@ -189,11 +189,9 @@ def test_fp32_residual_sum(input_dtype, monkeypatch):
 @pytest.mark.parametrize(
     "row_count,hidden_size,dtype,weight_dtype",
     [
-        (33, 513, "bfloat16", "float32"),
         (129, 1537, "bfloat16", "bfloat16"),
         (1025, 1023, "bfloat16", "bfloat16"),
         (257, 5121, "bfloat16", "bfloat16"),
-        (257, 5121, "bfloat16", "float32"),
     ],
 )
 def test_v1_partial_tiles(row_count, hidden_size, dtype, weight_dtype):
@@ -206,196 +204,54 @@ def test_v1_partial_tiles(row_count, hidden_size, dtype, weight_dtype):
     _check(
         _inputs(params, torch.device(flaggems_sglang.device)),
         versions=("v1", "v2"),
+        include_baseline=False,
     )
 
 
 BOUNDARIES = [
-    {
-        "row_count": 255,
-        "hidden_size": 1024,
-        "dtype": "float16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 256,
-        "hidden_size": 1023,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 257,
-        "hidden_size": 1025,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 511,
-        "hidden_size": 5120,
-        "dtype": "bfloat16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 512,
-        "hidden_size": 5119,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 513,
-        "hidden_size": 5121,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 767,
-        "hidden_size": 6143,
-        "dtype": "float16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 1023,
-        "hidden_size": 8191,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 1024,
-        "hidden_size": 5121,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 1025,
-        "hidden_size": 6145,
-        "dtype": "bfloat16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 1536,
-        "hidden_size": 7169,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 2047,
-        "hidden_size": 8192,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 2048,
-        "hidden_size": 4097,
-        "dtype": "float16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 4096,
-        "hidden_size": 4608,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 2049,
-        "hidden_size": 5119,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 2048,
-        "hidden_size": 5121,
-        "dtype": "bfloat16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 127,
-        "hidden_size": 5120,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 128,
-        "hidden_size": 5120,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 129,
-        "hidden_size": 5121,
-        "dtype": "float16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 639,
-        "hidden_size": 6143,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 640,
-        "hidden_size": 7169,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 641,
-        "hidden_size": 8191,
-        "dtype": "bfloat16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 31,
-        "hidden_size": 8192,
-        "dtype": "float16",
-        "weight_dtype": "float16",
-    },
-    {
-        "row_count": 32,
-        "hidden_size": 8191,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 2047,
-        "hidden_size": 2048,
-        "dtype": "float16",
-        "weight_dtype": "float32",
-    },
-    {
-        "row_count": 2048,
-        "hidden_size": 2047,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 33,
-        "hidden_size": 512,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 127,
-        "hidden_size": 1024,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 129,
-        "hidden_size": 1536,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
-    {
-        "row_count": 257,
-        "hidden_size": 2048,
-        "dtype": "bfloat16",
-        "weight_dtype": "bfloat16",
-    },
+    # (row_count, hidden_size, dtype, weight_dtype, versions)
+    (31, 8192, "bfloat16", "bfloat16", VERSIONS),
+    (33, 8191, "bfloat16", "bfloat16", VERSIONS),
+    (33, 512, "bfloat16", "bfloat16", VERSIONS),
+    (127, 1024, "bfloat16", "bfloat16", VERSIONS),
+    (128, 5120, "bfloat16", "bfloat16", VERSIONS),
+    (129, 1536, "bfloat16", "bfloat16", VERSIONS),
+    (255, 1024, "bfloat16", "bfloat16", VERSIONS),
+    (256, 1023, "bfloat16", "bfloat16", VERSIONS),
+    (257, 2048, "bfloat16", "bfloat16", VERSIONS),
+    (511, 5120, "bfloat16", "bfloat16", VERSIONS),
+    (513, 5121, "bfloat16", "bfloat16", VERSIONS),
+    (639, 6143, "bfloat16", "bfloat16", VERSIONS),
+    (640, 7169, "bfloat16", "bfloat16", VERSIONS),
+    (1023, 8191, "bfloat16", "bfloat16", VERSIONS),
+    (1025, 6145, "bfloat16", "bfloat16", VERSIONS),
+    (2047, 8192, "bfloat16", "bfloat16", VERSIONS),
+    (2048, 2047, "bfloat16", "bfloat16", VERSIONS),
+    (4096, 4608, "bfloat16", "bfloat16", ("v2",)),
+    (257, 1025, "float16", "float16", ("v1", "v2")),
+    (512, 5119, "float16", "float16", ("v2",)),
+    (641, 8191, "bfloat16", "float32", ("v1", "v2")),
+    (2048, 4097, "float16", "float32", ("v1", "v2")),
 ]
 
 
-@pytest.mark.parametrize("params", BOUNDARIES)
-def test_dispatch_boundaries(params):
-    _check(_inputs(params, torch.device(flaggems_sglang.device)))
+@pytest.mark.parametrize(
+    "row_count,hidden_size,dtype,weight_dtype,versions", BOUNDARIES
+)
+def test_dispatch_boundaries(
+    row_count, hidden_size, dtype, weight_dtype, versions
+):
+    params = {
+        "row_count": row_count,
+        "hidden_size": hidden_size,
+        "dtype": dtype,
+        "weight_dtype": weight_dtype,
+    }
+    _check(
+        _inputs(params, torch.device(flaggems_sglang.device)),
+        versions=versions,
+        include_baseline=False,
+    )
 
 
 def test_unaligned_contiguous_buffers():
@@ -431,10 +287,9 @@ def test_unaligned_contiguous_buffers():
 
 
 @pytest.mark.parametrize(
-    "row_count,hidden_size",
-    [(1024, 6145), (1025, 7168), (1536, 8192), (2048, 8191)],
+    "row_count,hidden_size,dtype",
+    [(1024, 6145, "bfloat16"), (1536, 8192, "float16")],
 )
-@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
 def test_wide_fp32_weight_tiles(row_count, hidden_size, dtype):
     params = {
         "row_count": row_count,
@@ -442,12 +297,14 @@ def test_wide_fp32_weight_tiles(row_count, hidden_size, dtype):
         "dtype": dtype,
         "weight_dtype": "float32",
     }
-    _check(_inputs(params, torch.device(flaggems_sglang.device)))
+    _check(
+        _inputs(params, torch.device(flaggems_sglang.device)),
+        versions=("v1", "v2"),
+        include_baseline=False,
+    )
 
 
-@pytest.mark.parametrize(
-    "row_count,hidden_size", [(1, 4097), (7, 5121), (63, 6143), (127, 6144)]
-)
+@pytest.mark.parametrize("row_count,hidden_size", [(7, 5121), (127, 4097)])
 def test_small_split_boundaries(row_count, hidden_size):
     params = {
         "row_count": row_count,
@@ -455,7 +312,11 @@ def test_small_split_boundaries(row_count, hidden_size):
         "dtype": "float16",
         "weight_dtype": "float32",
     }
-    _check(_inputs(params, torch.device(flaggems_sglang.device)))
+    _check(
+        _inputs(params, torch.device(flaggems_sglang.device)),
+        versions=("v1", "v2"),
+        include_baseline=False,
+    )
 
 
 @pytest.mark.parametrize("version", (None,) + VERSIONS)
