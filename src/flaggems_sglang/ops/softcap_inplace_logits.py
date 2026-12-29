@@ -15,6 +15,8 @@
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime import device
+
 
 @triton.jit
 def _softcap_rows(
@@ -63,6 +65,8 @@ def softcap_inplace_logits(full_logits, final_logit_softcapping):
     nrows = 1
     row_stride = n
     block = _block(ncols)
+    # Extra CUDA warps would reload logits another warp updates in place.
+    num_warps = min(8, block // 32) if device.vendor_name == "nvidia" else 8
     even = ncols % block == 0
     _softcap_rows[(triton.cdiv(ncols, block), nrows)](
         x,
@@ -71,7 +75,7 @@ def softcap_inplace_logits(full_logits, final_logit_softcapping):
         row_stride,
         BLOCK=block,
         EVEN=even,
-        num_warps=8,
+        num_warps=num_warps,
         num_stages=1,
     )
     if x is not full_logits:
