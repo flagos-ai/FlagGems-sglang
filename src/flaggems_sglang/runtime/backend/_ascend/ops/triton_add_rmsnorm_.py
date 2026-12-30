@@ -21,91 +21,49 @@ import triton
 import triton.experimental.tle.language as tle
 import triton.language as tl
 
-from flaggems_sglang.ops.triton_add_rmsnorm_ import _validate_inputs
 from flaggems_sglang.ops.triton_add_rmsnorm_ import (
-    triton_add_rmsnorm_ as triton_baseline,
+    _add_rmsnorm_kernel,
+    _validate_inputs,
 )
 
 __all__ = ["triton_add_rmsnorm_"]
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["row_count", "hidden_size", "program_count"])
 def _add_rmsnorm_persistent(
     input_ptr,
     residual_ptr,
     weight_ptr,
-    ROW_COUNT: tl.constexpr,
-    HIDDEN_SIZE: tl.constexpr,
+    row_count,
+    hidden_size,
     EPS: tl.constexpr,
     BLOCK_COLS: tl.constexpr,
-    PROGRAM_COUNT: tl.constexpr,
+    program_count,
 ):
     column_offsets = tl.arange(0, BLOCK_COLS)
     weight = tl.load(
-        weight_ptr + column_offsets, column_offsets < HIDDEN_SIZE, other=0
+        weight_ptr + column_offsets, column_offsets < hidden_size, other=0
     ).to(tl.float32)
-    for row_index in tl.range(tl.program_id(0), ROW_COUNT, PROGRAM_COUNT):
-        offsets = row_index * HIDDEN_SIZE + column_offsets
+    for row_index in tl.range(tl.program_id(0), row_count, program_count):
+        offsets = row_index * hidden_size + column_offsets
         input_values = tl.load(
-            input_ptr + offsets, column_offsets < HIDDEN_SIZE, other=0
+            input_ptr + offsets, column_offsets < hidden_size, other=0
         ).to(tl.float32)
         residual = tl.load(
-            residual_ptr + offsets, column_offsets < HIDDEN_SIZE, other=0
+            residual_ptr + offsets, column_offsets < hidden_size, other=0
         ).to(tl.float32)
         residual_sum = input_values + residual
         inverse_rms = tl.rsqrt(
-            tl.sum(residual_sum * residual_sum, 0) / HIDDEN_SIZE + EPS
+            tl.sum(residual_sum * residual_sum, 0) / hidden_size + EPS
         )
         tl.store(
-            residual_ptr + offsets, residual_sum, column_offsets < HIDDEN_SIZE
+            residual_ptr + offsets, residual_sum, column_offsets < hidden_size
         )
         tl.store(
             input_ptr + offsets,
             (residual_sum * inverse_rms) * weight,
-            column_offsets < HIDDEN_SIZE,
+            column_offsets < hidden_size,
         )
-
-
-@triton.jit
-def _rmsnorm_gpu_small(
-    input_ptr,
-    residual_ptr,
-    weight_ptr,
-    HIDDEN_SIZE: tl.constexpr,
-    EPS: tl.constexpr,
-    BLOCK_COLS: tl.constexpr,
-):
-    column_offsets = tl.arange(0, BLOCK_COLS)
-    row_index = tl.program_id(0)
-    input_values = tl.load(
-        input_ptr + row_index * HIDDEN_SIZE + column_offsets,
-        column_offsets < HIDDEN_SIZE,
-        other=0,
-    ).to(tl.float32)
-    residual_values = tl.load(
-        residual_ptr + row_index * HIDDEN_SIZE + column_offsets,
-        column_offsets < HIDDEN_SIZE,
-        other=0,
-    ).to(tl.float32)
-    residual_sum = input_values + residual_values
-    inverse_rms = tl.rsqrt(
-        tl.sum(residual_sum * residual_sum, 0) / HIDDEN_SIZE + EPS
-    )
-    normalized = residual_sum * inverse_rms
-    weight = tl.load(
-        weight_ptr + column_offsets, column_offsets < HIDDEN_SIZE, other=0
-    ).to(tl.float32)
-    output = normalized * weight
-    tl.store(
-        residual_ptr + row_index * HIDDEN_SIZE + column_offsets,
-        residual_sum,
-        column_offsets < HIDDEN_SIZE,
-    )
-    tl.store(
-        input_ptr + row_index * HIDDEN_SIZE + column_offsets,
-        output,
-        column_offsets < HIDDEN_SIZE,
-    )
 
 
 def _get_version(
@@ -118,152 +76,32 @@ def _get_version(
     return version
 
 
-@triton.jit
-def _rmsnorm_tle_dsa(
-    input_ptr,
-    residual_ptr,
-    weight_ptr,
-    row_count,
-    HIDDEN_SIZE: tl.constexpr,
-    EPS: tl.constexpr,
-    BLOCK_COLS: tl.constexpr,
-    PROGRAM_COUNT: tl.constexpr,
-):
-    column_offsets = tl.arange(0, BLOCK_COLS)
-    weight_buffer = tle.dsa.alloc(
-        [BLOCK_COLS], weight_ptr.dtype.element_ty, tle.dsa.ascend.UB
-    )
-    input_buffer = tle.dsa.alloc(
-        [BLOCK_COLS], input_ptr.dtype.element_ty, tle.dsa.ascend.UB
-    )
-    residual_buffer = tle.dsa.alloc(
-        [BLOCK_COLS], residual_ptr.dtype.element_ty, tle.dsa.ascend.UB
-    )
-    tle.dsa.copy(weight_ptr + column_offsets, weight_buffer, [HIDDEN_SIZE])
-    weight = tl.where(
-        column_offsets < HIDDEN_SIZE, tle.dsa.to_tensor(weight_buffer), 0
-    ).to(tl.float32)
-    for row_index in tl.range(tl.program_id(0), row_count, PROGRAM_COUNT):
-        tle.dsa.copy(
-            input_ptr + row_index * HIDDEN_SIZE + column_offsets,
-            input_buffer,
-            [HIDDEN_SIZE],
-        )
-        tle.dsa.copy(
-            residual_ptr + row_index * HIDDEN_SIZE + column_offsets,
-            residual_buffer,
-            [HIDDEN_SIZE],
-        )
-        input_values = tl.where(
-            column_offsets < HIDDEN_SIZE, tle.dsa.to_tensor(input_buffer), 0
-        ).to(tl.float32)
-        residual_values = tl.where(
-            column_offsets < HIDDEN_SIZE, tle.dsa.to_tensor(residual_buffer), 0
-        ).to(tl.float32)
-        residual_sum = input_values + residual_values
-        inverse_rms = tl.rsqrt(
-            tl.sum(residual_sum * residual_sum, 0) / HIDDEN_SIZE + EPS
-        )
-        tl.store(
-            residual_ptr + row_index * HIDDEN_SIZE + column_offsets,
-            residual_sum,
-            column_offsets < HIDDEN_SIZE,
-        )
-        tl.store(
-            input_ptr + row_index * HIDDEN_SIZE + column_offsets,
-            (residual_sum * inverse_rms) * weight,
-            column_offsets < HIDDEN_SIZE,
-        )
-
-
-@triton.jit
-def _rmsnorm_tle_dsa_rows(
-    input_ptr,
-    residual_ptr,
-    weight_ptr,
-    row_count,
-    HIDDEN_SIZE: tl.constexpr,
-    EPS: tl.constexpr,
-    BLOCK_ROWS: tl.constexpr,
-    BLOCK_COLS: tl.constexpr,
-    PROGRAM_COUNT: tl.constexpr,
-):
-    column_offsets = tl.arange(0, BLOCK_COLS)
-    tile_row_offsets = tl.arange(0, BLOCK_ROWS)
-    weight_buffer = tle.dsa.alloc(
-        [BLOCK_COLS], weight_ptr.dtype.element_ty, tle.dsa.ascend.UB
-    )
-    input_buffer = tle.dsa.alloc(
-        [BLOCK_ROWS, BLOCK_COLS], input_ptr.dtype.element_ty, tle.dsa.ascend.UB
-    )
-    residual_buffer = tle.dsa.alloc(
-        [BLOCK_ROWS, BLOCK_COLS],
-        residual_ptr.dtype.element_ty,
-        tle.dsa.ascend.UB,
-    )
-    tle.dsa.copy(weight_ptr + column_offsets, weight_buffer, [HIDDEN_SIZE])
-    weight = tl.where(
-        column_offsets < HIDDEN_SIZE, tle.dsa.to_tensor(weight_buffer), 0
-    ).to(tl.float32)
-    for first_row in tl.range(
-        tl.program_id(0) * BLOCK_ROWS, row_count, PROGRAM_COUNT * BLOCK_ROWS
-    ):
-        row_offsets = first_row + tile_row_offsets
-        offsets = row_offsets[:, None] * HIDDEN_SIZE + column_offsets[None, :]
-        valid_rows = tl.minimum(BLOCK_ROWS, row_count - first_row)
-        tle.dsa.copy(
-            input_ptr + offsets, input_buffer, [valid_rows, HIDDEN_SIZE]
-        )
-        tle.dsa.copy(
-            residual_ptr + offsets, residual_buffer, [valid_rows, HIDDEN_SIZE]
-        )
-        mask = (row_offsets[:, None] < row_count) & (
-            column_offsets[None, :] < HIDDEN_SIZE
-        )
-        input_values = tl.where(mask, tle.dsa.to_tensor(input_buffer), 0).to(
-            tl.float32
-        )
-        residual_values = tl.where(
-            mask, tle.dsa.to_tensor(residual_buffer), 0
-        ).to(tl.float32)
-        residual_sum = input_values + residual_values
-        inverse_rms = tl.rsqrt(
-            tl.sum(residual_sum * residual_sum, 1) / HIDDEN_SIZE + EPS
-        )
-        tl.store(residual_ptr + offsets, residual_sum, mask)
-        tl.store(
-            input_ptr + offsets,
-            (residual_sum * inverse_rms[:, None]) * weight[None, :],
-            mask,
-        )
-
-
-@triton.jit
+@triton.jit(do_not_specialize=["row_count", "hidden_size", "program_count"])
 def _rmsnorm_tle_dsa_compact(
     input_ptr,
     residual_ptr,
     weight_ptr,
     row_count,
-    HIDDEN_SIZE: tl.constexpr,
+    hidden_size,
     EPS: tl.constexpr,
     BLOCK_ROWS: tl.constexpr,
     BLOCK_COLS: tl.constexpr,
-    PROGRAM_COUNT: tl.constexpr,
+    program_count,
 ):
     column_offsets = tl.arange(0, BLOCK_COLS)
     tile_row_offsets = tl.arange(0, BLOCK_ROWS)
     weight_buffer = tle.dsa.alloc(
         [BLOCK_COLS], weight_ptr.dtype.element_ty, tle.dsa.ascend.UB
     )
-    tle.dsa.copy(weight_ptr + column_offsets, weight_buffer, [HIDDEN_SIZE])
+    tle.dsa.copy(weight_ptr + column_offsets, weight_buffer, [hidden_size])
     weight = tle.dsa.to_tensor(weight_buffer)
     for first_row in tl.range(
-        tl.program_id(0) * BLOCK_ROWS, row_count, PROGRAM_COUNT * BLOCK_ROWS
+        tl.program_id(0) * BLOCK_ROWS, row_count, program_count * BLOCK_ROWS
     ):
         row_offsets = first_row + tile_row_offsets
-        offsets = row_offsets[:, None] * HIDDEN_SIZE + column_offsets[None, :]
+        offsets = row_offsets[:, None] * hidden_size + column_offsets[None, :]
         mask = (row_offsets[:, None] < row_count) & (
-            column_offsets[None, :] < HIDDEN_SIZE
+            column_offsets[None, :] < hidden_size
         )
         input_values = tl.load(input_ptr + offsets, mask, other=0).to(
             tl.float32
@@ -273,7 +111,7 @@ def _rmsnorm_tle_dsa_compact(
         )
         residual_sum = input_values + residual_values
         inverse_rms = tl.rsqrt(
-            tl.sum(residual_sum * residual_sum, 1) / HIDDEN_SIZE + EPS
+            tl.sum(residual_sum * residual_sum, 1) / hidden_size + EPS
         )
         tl.store(residual_ptr + offsets, residual_sum, mask)
         tl.store(
@@ -283,18 +121,18 @@ def _rmsnorm_tle_dsa_compact(
         )
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["row_count", "hidden_size", "program_count"])
 def _rmsnorm_tle_dsa_split(
     input_ptr,
     residual_ptr,
     weight_ptr,
     row_count,
-    HIDDEN_SIZE: tl.constexpr,
+    hidden_size,
     EPS: tl.constexpr,
     BLOCK_ROWS: tl.constexpr,
     HEAD_COLS: tl.constexpr,
     TAIL_COLS: tl.constexpr,
-    PROGRAM_COUNT: tl.constexpr,
+    program_count,
 ):
     head_columns = tl.arange(0, HEAD_COLS)
     tail_columns = HEAD_COLS + tl.arange(0, TAIL_COLS)
@@ -309,22 +147,22 @@ def _rmsnorm_tle_dsa_split(
     tle.dsa.copy(
         weight_ptr + tail_columns,
         tail_weight_buffer,
-        [HIDDEN_SIZE - HEAD_COLS],
+        [hidden_size - HEAD_COLS],
     )
     head_weight = tle.dsa.to_tensor(head_weight_buffer)
     tail_weight = tle.dsa.to_tensor(tail_weight_buffer)
     for first_row in tl.range(
-        tl.program_id(0) * BLOCK_ROWS, row_count, PROGRAM_COUNT * BLOCK_ROWS
+        tl.program_id(0) * BLOCK_ROWS, row_count, program_count * BLOCK_ROWS
     ):
         row_offsets = first_row + tile_row_offsets
         head_offsets = (
-            row_offsets[:, None] * HIDDEN_SIZE + head_columns[None, :]
+            row_offsets[:, None] * hidden_size + head_columns[None, :]
         )
         tail_offsets = (
-            row_offsets[:, None] * HIDDEN_SIZE + tail_columns[None, :]
+            row_offsets[:, None] * hidden_size + tail_columns[None, :]
         )
         row_mask = row_offsets[:, None] < row_count
-        tail_mask = row_mask & (tail_columns[None, :] < HIDDEN_SIZE)
+        tail_mask = row_mask & (tail_columns[None, :] < hidden_size)
         head_input = tl.load(input_ptr + head_offsets, row_mask, other=0).to(
             tl.float32
         )
@@ -341,7 +179,7 @@ def _rmsnorm_tle_dsa_split(
         tail_sum = tail_input + tail_residual
         inverse_rms = tl.rsqrt(
             (tl.sum(head_sum * head_sum, 1) + tl.sum(tail_sum * tail_sum, 1))
-            / HIDDEN_SIZE
+            / hidden_size
             + EPS
         )
         tl.store(residual_ptr + head_offsets, head_sum, row_mask)
@@ -358,16 +196,16 @@ def _rmsnorm_tle_dsa_split(
         )
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["row_count", "hidden_size", "program_count"])
 def _rmsnorm_tle_dsa_three_segments(
     input_ptr,
     residual_ptr,
     weight_ptr,
     row_count,
-    HIDDEN_SIZE: tl.constexpr,
+    hidden_size,
     EPS: tl.constexpr,
     BLOCK_ROWS: tl.constexpr,
-    PROGRAM_COUNT: tl.constexpr,
+    program_count,
 ):
     first_columns = tl.arange(0, 2048)
     second_columns = first_columns + 2048
@@ -384,26 +222,26 @@ def _rmsnorm_tle_dsa_three_segments(
     tle.dsa.copy(weight_ptr + first_columns, first_weight_buffer, [2048])
     tle.dsa.copy(weight_ptr + second_columns, second_weight_buffer, [2048])
     tle.dsa.copy(
-        weight_ptr + third_columns, third_weight_buffer, [HIDDEN_SIZE - 4096]
+        weight_ptr + third_columns, third_weight_buffer, [hidden_size - 4096]
     )
     first_weight = tle.dsa.to_tensor(first_weight_buffer)
     second_weight = tle.dsa.to_tensor(second_weight_buffer)
     third_weight = tle.dsa.to_tensor(third_weight_buffer)
     tile_row_offsets = tl.arange(0, BLOCK_ROWS)
     for first_row in tl.range(
-        tl.program_id(0) * BLOCK_ROWS, row_count, PROGRAM_COUNT * BLOCK_ROWS
+        tl.program_id(0) * BLOCK_ROWS, row_count, program_count * BLOCK_ROWS
     ):
         row_offsets = first_row + tile_row_offsets
         row_mask = row_offsets[:, None] < row_count
-        third_mask = row_mask & (third_columns[None, :] < HIDDEN_SIZE)
+        third_mask = row_mask & (third_columns[None, :] < hidden_size)
         first_offsets = (
-            row_offsets[:, None] * HIDDEN_SIZE + first_columns[None, :]
+            row_offsets[:, None] * hidden_size + first_columns[None, :]
         )
         second_offsets = (
-            row_offsets[:, None] * HIDDEN_SIZE + second_columns[None, :]
+            row_offsets[:, None] * hidden_size + second_columns[None, :]
         )
         third_offsets = (
-            row_offsets[:, None] * HIDDEN_SIZE + third_columns[None, :]
+            row_offsets[:, None] * hidden_size + third_columns[None, :]
         )
         first_sum = tl.load(input_ptr + first_offsets, row_mask, 0).to(
             tl.float32
@@ -419,7 +257,7 @@ def _rmsnorm_tle_dsa_three_segments(
             + tl.sum(second_sum * second_sum, 1)
             + tl.sum(third_sum * third_sum, 1)
         )
-        inverse_rms = tl.rsqrt(sum_of_squares / HIDDEN_SIZE + EPS)
+        inverse_rms = tl.rsqrt(sum_of_squares / hidden_size + EPS)
         tl.store(residual_ptr + first_offsets, first_sum, row_mask)
         tl.store(residual_ptr + second_offsets, second_sum, row_mask)
         tl.store(residual_ptr + third_offsets, third_sum, third_mask)
@@ -438,6 +276,24 @@ def _rmsnorm_tle_dsa_three_segments(
             (third_sum * inverse_rms[:, None]) * third_weight[None, :],
             third_mask,
         )
+
+
+def _launch_persistent(
+    input_tensor, residual, weight, eps, row_count, hidden_size
+):
+    program_count = min(row_count, 40)
+    _add_rmsnorm_persistent[(program_count,)](
+        input_tensor,
+        residual,
+        weight,
+        row_count,
+        hidden_size,
+        eps,
+        BLOCK_COLS=max(1024, triton.next_power_of_2(hidden_size)),
+        program_count=program_count,
+        enable_fp_fusion=False,
+    )
+    return input_tensor, residual
 
 
 def _launch_tle(
@@ -469,7 +325,7 @@ def _launch_tle(
                 hidden_size,
                 eps,
                 BLOCK_ROWS=4,
-                PROGRAM_COUNT=program_count,
+                program_count=program_count,
                 enable_fp_fusion=False,
                 **v2_options,
             )
@@ -500,8 +356,8 @@ def _launch_tle(
             eps,
             BLOCK_ROWS=rows_per_program,
             HEAD_COLS=4096,
-            TAIL_COLS=triton.next_power_of_2(hidden_size - 4096),
-            PROGRAM_COUNT=program_count,
+            TAIL_COLS=max(512, triton.next_power_of_2(hidden_size - 4096)),
+            program_count=program_count,
             enable_fp_fusion=False,
             enable_reduce_sum_strength=(
                 is_v2
@@ -512,73 +368,38 @@ def _launch_tle(
             **compile_options,
         )
         return input_tensor, residual
-    if row_count >= 1024 or (
-        row_count >= 256
-        and hidden_size > 6144
-        and weight.dtype != torch.float32
+    if row_count < 256 or (
+        hidden_size > 6144 and weight.dtype == torch.float32
     ):
-        if row_count < 1024:
-            rows_per_program = 2 if hidden_size <= 7168 else 1
-            compile_options = (
-                {"multibuffer": False}
-                if version == "v2" and hidden_size > 7168
-                else {}
-            )
-        else:
-            rows_per_program = (
-                16
-                if hidden_size <= 1024
-                else (
-                    8
-                    if hidden_size <= 2048
-                    else 4 if hidden_size <= 4096 else 2
-                )
-            )
-            if hidden_size > 6144 and weight.dtype == torch.float32:
-                rows_per_program = 1
-            compile_options = {}
-        program_count = min(triton.cdiv(row_count, rows_per_program), 40)
-        _rmsnorm_tle_dsa_compact[(program_count,)](
-            input_tensor,
-            residual,
-            weight,
-            row_count,
-            hidden_size,
-            eps,
-            BLOCK_ROWS=rows_per_program,
-            BLOCK_COLS=triton.next_power_of_2(hidden_size),
-            PROGRAM_COUNT=program_count,
-            enable_fp_fusion=False,
-            **compile_options,
+        return _launch_persistent(
+            input_tensor, residual, weight, eps, row_count, hidden_size
         )
-        return input_tensor, residual
-    if row_count >= 32 and hidden_size <= 4096:
-        rows_per_program = 4 if hidden_size <= 2048 and row_count >= 128 else 2
-        program_count = min(triton.cdiv(row_count, rows_per_program), 40)
-        _rmsnorm_tle_dsa_rows[(program_count,)](
-            input_tensor,
-            residual,
-            weight,
-            row_count,
-            hidden_size,
-            eps,
-            BLOCK_ROWS=rows_per_program,
-            BLOCK_COLS=triton.next_power_of_2(hidden_size),
-            PROGRAM_COUNT=program_count,
-            enable_fp_fusion=False,
+    compile_options = {}
+    if row_count >= 1024 or hidden_size <= 4096:
+        rows_per_program = (
+            16
+            if hidden_size <= 1024
+            else (
+                8 if hidden_size <= 2048 else 4 if hidden_size <= 4096 else 2
+            )
         )
-        return input_tensor, residual
-    program_count = min(row_count, 40)
-    _rmsnorm_tle_dsa[(program_count,)](
+    else:
+        rows_per_program = 2 if hidden_size <= 7168 else 1
+        if version == "v2" and hidden_size > 7168:
+            compile_options["multibuffer"] = False
+    program_count = min(triton.cdiv(row_count, rows_per_program), 40)
+    _rmsnorm_tle_dsa_compact[(program_count,)](
         input_tensor,
         residual,
         weight,
         row_count,
         hidden_size,
         eps,
-        BLOCK_COLS=triton.next_power_of_2(hidden_size),
-        PROGRAM_COUNT=program_count,
+        BLOCK_ROWS=rows_per_program,
+        BLOCK_COLS=max(1024, triton.next_power_of_2(hidden_size)),
+        program_count=program_count,
         enable_fp_fusion=False,
+        **compile_options,
     )
     return input_tensor, residual
 
@@ -593,66 +414,21 @@ def triton_add_rmsnorm_(
     row_count, hidden_size = x.shape
     if not row_count:
         return x, residual
-    if row_count <= 2 and hidden_size <= 2048:
-        if version == "v2" and hidden_size >= 1024:
-            _rmsnorm_gpu_small[(row_count,)](
-                x,
-                residual,
-                weight,
-                hidden_size,
-                eps,
-                BLOCK_COLS=triton.next_power_of_2(hidden_size),
-                enable_fp_fusion=False,
-                enable_reduce_sum_strength=True,
-            )
-            return x, residual
-        return triton_baseline(x, residual, weight, eps)
-    if row_count <= 32 and 2048 < hidden_size <= 8192:
-        compile_options = (
-            {"multibuffer": False}
-            if version == "v2" and row_count <= 2
-            else {}
-        )
-        _rmsnorm_gpu_small[(row_count,)](
+    if row_count < 32 or (row_count == 32 and hidden_size > 2048):
+        block_columns = triton.next_power_of_2(hidden_size)
+        _add_rmsnorm_kernel[(row_count,)](
             x,
             residual,
             weight,
             hidden_size,
             eps,
-            BLOCK_COLS=triton.next_power_of_2(hidden_size),
+            BLOCK_COLS=block_columns,
+            num_warps=4 if block_columns <= 2048 else 8,
             enable_fp_fusion=False,
-            enable_reduce_sum_strength=(
-                version == "v2" and hidden_size > 6144
-            ),
-            **compile_options,
         )
         return x, residual
     if version != "v0":
         return _launch_tle(
             x, residual, weight, eps, row_count, hidden_size, version
         )
-    block_columns = triton.next_power_of_2(hidden_size)
-    if row_count >= 32:
-        program_count = min(row_count, 40)
-        _add_rmsnorm_persistent[(program_count,)](
-            x,
-            residual,
-            weight,
-            row_count,
-            hidden_size,
-            eps,
-            BLOCK_COLS=block_columns,
-            PROGRAM_COUNT=program_count,
-            enable_fp_fusion=False,
-        )
-    else:
-        _rmsnorm_gpu_small[(row_count,)](
-            x,
-            residual,
-            weight,
-            hidden_size,
-            eps,
-            BLOCK_COLS=block_columns,
-            enable_fp_fusion=False,
-        )
-    return x, residual
+    return _launch_persistent(x, residual, weight, eps, row_count, hidden_size)
