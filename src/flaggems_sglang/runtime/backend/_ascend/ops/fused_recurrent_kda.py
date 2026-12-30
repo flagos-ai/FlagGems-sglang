@@ -17,6 +17,8 @@ import triton
 import triton.language as tl
 from triton.language.extra.cann.extension import extract_slice
 
+from flaggems_sglang.runtime.backend._ascend import IS_ASCEND_910_TRITON_35
+
 
 @triton.jit
 def _dekker_add(a, al, b, bl):
@@ -111,6 +113,9 @@ def _sum_rows(x, RV: tl.constexpr, BK: tl.constexpr):
         if BK >= (1 << (level + 1)):
             a = extract_slice(x, (0, 0), (BK >> (level + 1), RV), (2, 1))
             b = extract_slice(x, (1, 0), (BK >> (level + 1), RV), (2, 1))
+            if IS_ASCEND_910_TRITON_35:
+                tl.compile_hint(a, "disable_bubble_up")
+                tl.compile_hint(b, "disable_bubble_up")
             x = a + b
     return tl.sum(x, 0)
 

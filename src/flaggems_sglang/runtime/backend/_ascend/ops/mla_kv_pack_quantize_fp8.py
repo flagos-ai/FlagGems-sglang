@@ -19,6 +19,8 @@ import triton
 import triton.language as tl
 from triton.language.extra.cann import extension as al
 
+from flaggems_sglang.runtime.backend._ascend import IS_ASCEND_910_TRITON_35
+
 
 @triton.jit
 def _encode(
@@ -189,6 +191,9 @@ def _pack_codes(code):
     if len(code.shape) == 1:
         lo = al.extract_slice(code, (0,), (code.shape[0] // 2,), (2,))
         hi = al.extract_slice(code, (1,), (code.shape[0] // 2,), (2,))
+        if IS_ASCEND_910_TRITON_35:
+            tl.compile_hint(lo, "disable_bubble_up")
+            tl.compile_hint(hi, "disable_bubble_up")
     else:
         lo = al.extract_slice(
             code, (0, 0), (code.shape[0], code.shape[1] // 2), (1, 2)
@@ -196,6 +201,9 @@ def _pack_codes(code):
         hi = al.extract_slice(
             code, (0, 1), (code.shape[0], code.shape[1] // 2), (1, 2)
         )
+        if IS_ASCEND_910_TRITON_35:
+            tl.compile_hint(lo, "disable_bubble_up")
+            tl.compile_hint(hi, "disable_bubble_up")
     return (lo & tl.full((), 255, tl.int16) | hi << 8).to(tl.uint16)
 
 
