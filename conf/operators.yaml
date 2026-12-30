@@ -432,6 +432,21 @@ ops:
       - NeuralNetwork
     stages:
       - stable: '1.0'
+  - id: commit_kda_replayssm_spec_all_layers
+    description: |
+      Replay each layer's accepted speculative token prefix into its persistent
+      KDA SSM checkpoint state in place, with optional intermediate tracking
+      snapshots.
+    for:
+      - commit_kda_replayssm_spec_all_layers
+    labels:
+      - fused
+      - sglang
+      - Attention
+    kind:
+      - NeuralNetwork
+    stages:
+      - stable: '1.0'
   - id: compute_position
     description: |
       Fused position and start-offset computation for extend (chunked-prefill) batches.
