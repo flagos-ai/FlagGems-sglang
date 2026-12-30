@@ -164,8 +164,8 @@ def _reduce(acc):
 
 
 @triton.jit
-def sum_row(row, T: tl.constexpr):
-    """Sums of the [L, rows, C] tiles of rows, as a [rows] tensor."""
+def fold_row(row, T: tl.constexpr):
+    """Sums of the [L, rows, C] tiles of rows in every lane: [L, rows, 1]."""
     K: tl.constexpr = T[2]
     C1: tl.constexpr = T[3]
     acc = row[0]
@@ -173,12 +173,32 @@ def sum_row(row, T: tl.constexpr):
         acc = acc + row[k]
     if K > 0 and C1 > 0:
         acc = _fold(acc, C1) + row[K]
-    return _reduce(acc)
+    return _fold(acc, 1)
 
 
 @triton.jit
-def sum_squares(row, T: tl.constexpr):
-    """sum_row of the squares, one fma for each product and its addition."""
+def sum_row(row, T: tl.constexpr):
+    """Sums of rows, as a [rows] tensor."""
+    return _reduce(fold_row(row, T))
+
+
+@triton.jit
+def total(part):
+    """The sum of all of a [L, rows, 1] tensor for a power of two of rows. They
+    are added inside the lanes first, so that only one value crosses these."""
+    L: tl.constexpr = part.shape[0]
+    N: tl.constexpr = part.shape[1]
+    if N == 1:
+        return tl.sum(_reduce(part))
+    else:
+        a, b = tl.split(tl.reshape(part, (L, N // 2, 1, 2)))
+        return total(a + b)
+
+
+@triton.jit
+def fold_squares(row, T: tl.constexpr):
+    """Sums of the squares inside the lanes, [L, rows, 1]: one fma for each
+    product and its addition."""
     K: tl.constexpr = T[2]
     C1: tl.constexpr = T[3]
     acc = row[0] * row[0]
@@ -186,7 +206,37 @@ def sum_squares(row, T: tl.constexpr):
         acc = tl.math.fma(row[k], row[k], acc)
     if K > 0 and C1 > 0:
         acc = tl.math.fma(row[K], row[K], _fold(acc, C1))
-    return _reduce(acc)
+    return _fold(acc, 1)
+
+
+@triton.jit
+def sum_squares(row, T: tl.constexpr):
+    """sum_row of the squares."""
+    return _reduce(fold_squares(row, T))
+
+
+@triton.jit
+def _halves(v):
+    """[N, 2 C] -> two [N, C]."""
+    N: tl.constexpr = v.shape[0]
+    C: tl.constexpr = v.shape[1] // 2
+    return tl.split(tl.permute(tl.reshape(v, (N, 2, C)), (0, 2, 1)))
+
+
+@triton.jit
+def sum_across(parts, R: tl.constexpr):
+    """Sums over the lanes of R (1 or 2) results of fold_squares, [rows, 1]
+    each. The lanes are crossed once for both."""
+    if R == 1:
+        v = parts[0]
+    else:
+        L: tl.constexpr = parts[0].shape[0]
+        N: tl.constexpr = parts[0].shape[1]
+        v = tl.reshape(tl.join(parts[0], parts[1]), (L, N, 2))
+    a, _b = _halves(tl.sum(_widen(v), 0))
+    c, _d = _halves(a)
+    p, q = _halves(c)
+    return p, q
 
 
 @triton.jit

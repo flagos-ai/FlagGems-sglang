@@ -33,6 +33,7 @@ fp16 or fp32 tensor input keep Triton's conversion.
 
 import triton
 import triton.language as tl
+from triton.language.extra import libdevice
 
 
 @triton.jit
@@ -84,3 +85,17 @@ def high_half(x):
     """The bf16 of an fp32 tensor that already holds bf16 values."""
     u = x.to(tl.uint32, bitcast=True) >> 16
     return u.to(tl.uint16).to(tl.bfloat16, bitcast=True)
+
+
+@triton.jit
+def sigmoid(s):
+    """An fp32 sigmoid of bf16 values with the bf16 of tl.sigmoid's result.
+
+    One hardware exponential and one hardware reciprocal instead of an
+    exponential that covers subnormals and a full division: 5 instructions
+    instead of about 20. The factor 9 / 32 keeps the reciprocal of every finite
+    exponential a normal number, and with it the rounded results agree for all
+    65536 values of s, which does not hold for every such factor.
+    """
+    e = libdevice.fast_expf(-s)
+    return libdevice.fast_dividef(0.28125, tl.math.fma(e, 0.28125, 0.28125))
