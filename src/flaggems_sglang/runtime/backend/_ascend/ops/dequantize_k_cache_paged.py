@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _load_rope(Q, index, mask):
@@ -221,6 +223,7 @@ def dequantize_k_cache_paged(
                 num_warps=4,
                 grid=(min(n, 40),),
                 warmup=False,
+                **DISABLE_AUTO_BLOCKIFY,
             )
         else:
             rope = cache.view(torch.bfloat16)
@@ -239,6 +242,7 @@ def dequantize_k_cache_paged(
                 num_warps=4,
                 grid=(min(n, 40),),
                 warmup=False,
+                **DISABLE_AUTO_BLOCKIFY,
             )
     return out
 

@@ -16,6 +16,8 @@ import triton
 import triton.language as tl
 from triton.runtime.jit import TensorWrapper
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 class _WordTensor(TensorWrapper):
 
@@ -150,6 +152,7 @@ def silu_mul_static_tensorwise_quant(
         enable_fp_fusion=False,
         grid=(programs,),
         warmup=False,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return output
 

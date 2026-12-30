@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _sgemm_lora_b_kernel(
@@ -266,6 +268,7 @@ def _launch_config(
         triton.cdiv(output_size, block_n),
     )
     permutation = batch_info.permutation
+    launch_options = DISABLE_AUTO_BLOCKIFY if permutation is not None else {}
     _sgemm_lora_b_kernel[grid](
         x,
         weights,
@@ -290,6 +293,7 @@ def _launch_config(
         block_k,
         num_warps=num_warps,
         num_stages=num_stages,
+        **launch_options,
     )
     return output
 
@@ -359,6 +363,7 @@ def _launch_serial_permuted(x, weights, batch_info, base_output):
         block_n,
         num_warps=4,
         num_stages=1,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return output
 

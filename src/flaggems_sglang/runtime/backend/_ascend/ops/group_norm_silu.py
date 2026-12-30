@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit(
     do_not_specialize=["X", "W", "B", "Y"],
@@ -164,7 +166,13 @@ def _contiguous(x):
     n = x.numel()
     if n:
         _copy_strided[(triton.cdiv(n, 1024),)](
-            x, out, tuple(x.shape), x.stride(), n, 1024
+            x,
+            out,
+            tuple(x.shape),
+            x.stride(),
+            n,
+            1024,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out
 
@@ -207,7 +215,7 @@ def group_norm_silu(x, weight, bias, num_groups, eps):
     bias = _contiguous(bias)
     out = torch.empty_like(x)
     programs, meta = _plan(tuple(x.shape), num_groups, eps)
-    _fused[(programs,)](x, weight, bias, out, meta)
+    _fused[(programs,)](x, weight, bias, out, meta, **DISABLE_AUTO_BLOCKIFY)
     return out
 
 

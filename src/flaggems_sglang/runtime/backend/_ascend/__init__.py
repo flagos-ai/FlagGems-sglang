@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
+
 from ..backend_utils import VendorDescriptor  # noqa: F402
+
+logger = logging.getLogger(__name__)
 
 
 def get_triton_extra_name():
@@ -26,6 +30,28 @@ def get_triton_extra_name():
             return "cann"
     except Exception:
         return "ascend"
+
+
+def _supports_per_kernel_auto_blockify() -> bool:
+    """Return whether on Ascend with FlagTree >= 0.7.2 (includes #1660)."""
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        import torch
+        from packaging.version import Version
+
+        if not hasattr(torch, "npu"):
+            import torch_npu  # noqa: F401
+        if not hasattr(torch, "npu"):
+            return False
+        return Version(version("flagtree")) >= Version("0.7.2")
+    except (ImportError, PackageNotFoundError):
+        return False
+    except Exception as exc:
+        logger.warning(
+            "Failed to check FlagTree auto-blockify support: %s", exc
+        )
+        return False
 
 
 def is_ascend_910_triton_35() -> bool:
@@ -42,12 +68,24 @@ def is_ascend_910_triton_35() -> bool:
         return False
 
 
+SUPPORTS_PER_KERNEL_AUTO_BLOCKIFY = _supports_per_kernel_auto_blockify()
+DISABLE_AUTO_BLOCKIFY = (
+    {"enable_auto_blockify": False}
+    if SUPPORTS_PER_KERNEL_AUTO_BLOCKIFY
+    else {}
+)
+
+_IS_ASCEND_910_TRITON_35 = is_ascend_910_triton_35()
 try:
     import triton.language as _tl
 
-    IS_ASCEND_910_TRITON_35 = _tl.constexpr(is_ascend_910_triton_35())
+    IS_ASCEND_910_TRITON_35 = _tl.constexpr(_IS_ASCEND_910_TRITON_35)
 except Exception:
     IS_ASCEND_910_TRITON_35 = False
+
+ENABLE_AUTO_BLOCKIFY_BY_DEFAULT = (
+    SUPPORTS_PER_KERNEL_AUTO_BLOCKIFY and _IS_ASCEND_910_TRITON_35
+)
 
 
 vendor_info = VendorDescriptor(

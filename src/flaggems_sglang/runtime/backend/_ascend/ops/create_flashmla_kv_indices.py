@@ -15,6 +15,8 @@
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _kv_indices_kernel(
@@ -149,6 +151,7 @@ def create_flashmla_kv_indices(
             stride_out,
             BLOCK_P=BLOCK_P,
             num_warps=W,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     else:
         _kv_indices_kernel[(bs, grid1)](
@@ -162,6 +165,7 @@ def create_flashmla_kv_indices(
             stride_out,
             BLOCK_P=BLOCK_P,
             num_warps=W,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return kv_indices
 

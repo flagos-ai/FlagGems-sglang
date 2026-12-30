@@ -23,6 +23,8 @@ import triton
 import triton.language as tl
 import triton.runtime.driver as driver
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 _selected_version = os.environ.get("GET_FLAGGEMS_VERSION", "v1")
 if _selected_version not in ("v0", "v1"):
     raise ValueError(
@@ -578,6 +580,7 @@ def _make_entrypoint(name, *, use_tle):
             SR=tail_score.stride(0),
             TSS=tss,
             BS=ape.stride(0),
+            **DISABLE_AUTO_BLOCKIFY,
         )
 
     write_tail.__name__ = write_tail.__qualname__ = name

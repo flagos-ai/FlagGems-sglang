@@ -16,6 +16,8 @@ import torch  # noqa: F401
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 __all__ = ["set_mla_kv_buffer"]
 
 
@@ -125,5 +127,6 @@ def set_mla_kv_buffer(kv_buffer, loc, cache_k_nope, cache_k_rope):
             grid=(programs,),
             warmup=False,
             enable_auto_bind_sub_block=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out

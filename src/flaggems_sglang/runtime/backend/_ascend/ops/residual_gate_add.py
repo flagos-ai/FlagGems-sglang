@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _group(
@@ -89,6 +91,7 @@ def residual_gate_add(residual, update, gate):
             n >= 2147483648,
             num_warps=4,
             enable_fp_fusion=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out
 

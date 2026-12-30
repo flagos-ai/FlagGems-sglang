@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _grouped(
@@ -77,6 +79,7 @@ def compute_position(extend_prefix_lens, extend_seq_lens, extend_seq_lens_sum):
             max(32, min(triton.next_power_of_2(n), 1024)),
             256,
             num_warps=1,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     elif n:
         _grouped[(n,)](
@@ -92,6 +95,7 @@ def compute_position(extend_prefix_lens, extend_seq_lens, extend_seq_lens_sum):
             max(32, min(triton.next_power_of_2(n), 1024)),
             256,
             num_warps=1,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return positions, start
 

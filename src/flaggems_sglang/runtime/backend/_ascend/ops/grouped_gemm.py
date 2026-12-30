@@ -17,6 +17,8 @@ import triton
 import triton.language as tl
 from triton.language import int32 as i32
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit(do_not_specialize=["OFFS", "SCHED"])
 def _gemm(A, B, C, OFFS: "*i32", SCHED: "*i32", META: tl.constexpr):
@@ -126,6 +128,7 @@ def grouped_gemm(
         num_stages=3,
         grid=(ns + 2, (n + 256 - 1) // 256),
         warmup=False,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return out
 

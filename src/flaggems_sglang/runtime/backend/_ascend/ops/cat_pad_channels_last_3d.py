@@ -16,6 +16,8 @@ import torch
 import triton as tr
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @tr.jit
 def _rows(
@@ -394,6 +396,7 @@ def cat_pad_channels_last_3d(x, cache_x, padding, keep_cache_t):
             blockz,
             grid=(min(work, 40),),
             warmup=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     else:
         n = nrow * ow * c
@@ -406,6 +409,7 @@ def cat_pad_channels_last_3d(x, cache_x, padding, keep_cache_t):
             x.stride(),
             cx.stride(),
             1024,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return (out, z) if keep_cache_t > 0 else out
 

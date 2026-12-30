@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _encode(value):
@@ -229,6 +231,7 @@ def per_token_group_quant_mla_masked_fp8(x, group_size, eps):
                 warmup=False,
                 num_warps=4,
                 enable_fp_fusion=False,
+                **DISABLE_AUTO_BLOCKIFY,
             )
         else:
             _quantize.run(
@@ -242,10 +245,17 @@ def per_token_group_quant_mla_masked_fp8(x, group_size, eps):
                 warmup=False,
                 num_warps=4,
                 enable_fp_fusion=False,
+                **DISABLE_AUTO_BLOCKIFY,
             )
     elif b:
         _fill_masked.run(
-            masked, m, b, 128, grid=((b + 127) // 128,), warmup=False
+            masked,
+            m,
+            b,
+            128,
+            grid=((b + 127) // 128,),
+            warmup=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return q.view(torch.float8_e4m3fn), s, masked, m, aligned_m
 

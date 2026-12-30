@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _offset(row, SH: tl.constexpr, ST: tl.constexpr):
@@ -566,6 +568,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                 num_warps=4,
                 num_stages=1,
                 enable_fp_fusion=False,
+                **DISABLE_AUTO_BLOCKIFY,
             )
             _wide_finish.run(
                 x,
@@ -588,6 +591,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                 num_warps=4,
                 num_stages=1,
                 enable_fp_fusion=False,
+                **DISABLE_AUTO_BLOCKIFY,
             )
         elif xc and sc:
             if 32 <= m < 1024 and m % 4 == 0 and (d in (1536, 2048, 4096)):
@@ -604,6 +608,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                         num_warps=4,
                         num_stages=1,
                         enable_fp_fusion=False,
+                        **DISABLE_AUTO_BLOCKIFY,
                     )
                 elif d == 1536:
                     _bf_tile_compact.run(
@@ -617,6 +622,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                         num_warps=4,
                         num_stages=1,
                         enable_fp_fusion=False,
+                        **DISABLE_AUTO_BLOCKIFY,
                     )
                 else:
                     _delayed_tile_compact.run(
@@ -630,6 +636,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                         num_warps=4,
                         num_stages=1,
                         enable_fp_fusion=False,
+                        **DISABLE_AUTO_BLOCKIFY,
                     )
             elif 1024 <= m < 8192 and m % 4 == 0 and (d == 2048):
                 _delayed_tile.run(
@@ -643,6 +650,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                     num_warps=4,
                     num_stages=1,
                     enable_fp_fusion=False,
+                    **DISABLE_AUTO_BLOCKIFY,
                 )
             elif 1024 <= m < 8192 and m % 2 == 0 and (d == 4096):
                 _delayed_tile.run(
@@ -656,6 +664,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                     num_warps=4,
                     num_stages=1,
                     enable_fp_fusion=False,
+                    **DISABLE_AUTO_BLOCKIFY,
                 )
             elif m >= 8192:
                 rows = 4 if d <= 2048 else 2
@@ -672,6 +681,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                     num_warps=4,
                     num_stages=1,
                     enable_fp_fusion=False,
+                    **DISABLE_AUTO_BLOCKIFY,
                 )
             else:
                 (_bf_small if m < 1024 else _lean).run(
@@ -685,6 +695,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                     num_warps=4,
                     num_stages=1,
                     enable_fp_fusion=False,
+                    **DISABLE_AUTO_BLOCKIFY,
                 )
         else:
             _row.run(
@@ -706,6 +717,7 @@ def rmsnorm_scale(x, weight, scale, eps):
                 num_warps=4,
                 num_stages=1,
                 enable_fp_fusion=False,
+                **DISABLE_AUTO_BLOCKIFY,
             )
     return y
 

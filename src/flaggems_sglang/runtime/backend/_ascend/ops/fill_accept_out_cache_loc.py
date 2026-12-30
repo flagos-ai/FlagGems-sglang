@@ -18,6 +18,8 @@
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _fill_accept_kernel(
@@ -90,6 +92,7 @@ def fill_accept_out_cache_loc(
         BLOCK=block,
         num_warps=warps,
         num_stages=stages,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return accept_out_cache_loc
 

@@ -49,6 +49,8 @@ PyTorch operator on the executed path.
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 __all__ = ["pad_draft_extend_query"]
 
 _MAX_NB = 8  # batches per program at large bs
@@ -125,5 +127,6 @@ def pad_draft_extend_query(q, padded_q, seq_lens_q, cu_seqlens_q):
         HD_T=hd_t,
         NB=nb,
         num_warps=num_warps,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return out

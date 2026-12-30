@@ -15,6 +15,8 @@
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 __all__ = ["build_trtllm_mha_page_table"]
 
 
@@ -122,6 +124,7 @@ def build_trtllm_mha_page_table(
             cache_seqlens,
             *tail,
             num_warps=1,
+            **DISABLE_AUTO_BLOCKIFY,
         )
         return page_table
     block = 1 << (max_pages - 1).bit_length()
@@ -140,5 +143,6 @@ def build_trtllm_mha_page_table(
         stride,
         page_table.stride(0),
         block,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return page_table
