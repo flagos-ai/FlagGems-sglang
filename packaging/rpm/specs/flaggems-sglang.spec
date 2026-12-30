@@ -28,7 +28,8 @@ Summary:        FlagGems-sglang - Triton operator library for SGLang
 
 License:        Apache-2.0
 URL:            https://github.com/flagos-ai/FlagGems-sglang
-Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/flaggems-sglang-%{version}.tar.gz
+%global upstream_tag %{lua:local v=rpm.expand('%{version}'); local r=rpm.expand('%{release}'); local p=r:match('^0[.](rc[0-9]+)'); print('v'..v..(p or ''))}
+Source0:        %{url}/archive/refs/tags/%{upstream_tag}.tar.gz#/flaggems-sglang-%{version}.tar.gz
 BuildArch:      noarch
 BuildRequires:  python3-devel
 BuildRequires:  python3-setuptools >= 64
@@ -56,6 +57,13 @@ runtime and are installed separately (see packaging/INSTALL.md).
 
 %prep
 %autosetup -n flaggems-sglang-%{version}
+# Ensure all vendor reference subdirectories are regular Python packages so
+# installed directory-completeness verification passes across all suites.
+if [ -d src/flaggems_sglang/reference/vendors ]; then
+    find src/flaggems_sglang/reference/vendors -type d | while read -r dir; do
+        [ -e "$dir/__init__.py" ] || touch "$dir/__init__.py"
+    done
+fi
 
 %build
 %if %{has_pyproject_macros}
@@ -95,6 +103,13 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 echo "OK: all package __init__.py files from src/ present in buildroot"
+missing_pkg_dirs="$(find "%{buildroot}%{python3_sitelib}/flaggems_sglang" -name '*.py' -exec dirname {} \; | sort -u | while read -r d; do [ -f "$d/__init__.py" ] || echo "$d"; done)"
+if [ -n "$missing_pkg_dirs" ]; then
+    echo "ERROR: installed Python directories missing __init__.py:"
+    echo "$missing_pkg_dirs"
+    exit 1
+fi
+echo "OK: every installed Python module directory carries __init__.py"
 
 %if %{has_pyproject_macros}
 %files -f %{pyproject_files}
@@ -103,7 +118,7 @@ echo "OK: all package __init__.py files from src/ present in buildroot"
 %files
 %license LICENSE
 %{python3_sitelib}/flaggems_sglang/
-%{python3_sitelib}/flaggems_sglang-%{version}.dist-info/
+%{python3_sitelib}/flaggems_sglang-*.dist-info/
 %endif
 
 %changelog
