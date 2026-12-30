@@ -178,3 +178,82 @@ def test_gemma_fused_add_rmsnorm(case_idx):
     # Restore check for reuse
     if check is not None:
         case["check"] = check
+
+
+# ---------------------------------------------------------------------------
+# Kunlunxin precision contract for the residual-add branch (#10819)
+# ---------------------------------------------------------------------------
+
+
+def _plugin_reference(x, residual, weight, eps):
+    """sglang-plugin-FL ``gemma_rms_norm_torch`` semantics: the residual add
+    happens in the input dtype before the fp32 normalization.  The residual
+    writeback must match bit-exactly; the normalized output may differ by at
+    most one bf16 ULP due to fp32 variance reduction ordering.
+    """
+    orig_dtype = x.dtype
+    s = x + residual
+    sf = s.to(torch.float32)
+    var = (sf * sf).mean(dim=-1, keepdim=True)
+    out = sf * torch.rsqrt(var + eps) * (1.0 + weight.to(torch.float32))
+    return out.to(orig_dtype), s
+
+
+@pytest.mark.skipif(
+    flaggems_sglang.vendor_name != "kunlunxin",
+    reason="Kunlunxin precision contract regression (#10819)",
+)
+@pytest.mark.gemma_fused_add_rmsnorm
+def test_gemma_fused_add_rmsnorm_precision_contract():
+    reference = get_reference("gemma_fused_add_rmsnorm")
+    candidate = get_candidate("gemma_fused_add_rmsnorm", reference=reference)
+    eps = 1e-6
+    dev = cfg.device
+
+    def _run(x, residual, weight):
+        out, res = candidate(x, residual, weight, eps)
+        ref_out, ref_res = _plugin_reference(x, residual, weight, eps)
+        # Residual writeback: BF16/FP16 add rounding must be ties-to-even and
+        # bit-exact against the reference.
+        assert torch.equal(
+            res, ref_res
+        ), "residual writeback differs from reference"
+        # Normalized output: allow at most the fp32 variance ULP difference
+        # (<= 1 low-precision ULP for the checked magnitudes).
+        ulp = torch.finfo(out.dtype).eps
+        torch.testing.assert_close(
+            out.to(torch.float32),
+            ref_out.to(torch.float32),
+            atol=ulp,
+            rtol=ulp,
+        )
+
+    x = torch.ones((1, 2048), device=dev, dtype=torch.bfloat16)
+    w0 = torch.zeros_like(x[0])
+    # 1) wide residual sum: 1 + 1/256 is a BF16 tie (RNE -> 1.0).
+    _run(
+        x,
+        x.new_tensor([1 / 256, 1 / 128]).repeat(1, 1024),
+        w0,
+    )
+    # 2) residual writeback on a BF16 tie value.
+    _run(
+        torch.full_like(x, -0.03369140625),
+        torch.full_like(x, -0.0091552734375),
+        w0,
+    )
+    # 3) zero residual on the issue's seed-0 row 2 input (variance precision).
+    g = torch.Generator().manual_seed(0)
+    rows = torch.randn(128, 2048, generator=g)
+    w = (0.5 * torch.randn(2048, generator=g)).bfloat16().to(dev)
+    a = rows[2:3].bfloat16().to(dev)
+    zero = torch.zeros_like(a)
+    out, res = candidate(a, zero, w, eps)
+    ref_out, ref_res = _plugin_reference(a, zero, w, eps)
+    assert torch.equal(res, ref_res)
+    torch.testing.assert_close(
+        out.to(torch.float32),
+        ref_out.to(torch.float32),
+        atol=torch.finfo(out.dtype).eps,
+        rtol=torch.finfo(out.dtype).eps,
+    )
