@@ -21,6 +21,7 @@ import time
 from contextlib import nullcontext
 from statistics import median
 from typing import Any, Callable, Collection, Generator, List, Optional, Tuple
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -131,6 +132,17 @@ def SkipVersion(module_name, skip_pattern):
         return (major, minor) > (M, N)
 
 
+def _cache_wipe_count() -> int:
+    """How often do_bench must write its 256 MB to evict pinned lines too.
+
+    Lines loaded with ``eviction_policy="evict_last"`` survive one write. On
+    an RTX 4050 they were gone after about 170 times the L2 size.
+    """
+    props = torch.cuda.get_device_properties(torch.cuda.current_device())
+    l2_size = getattr(props, "L2_cache_size", 0)  # missing in old PyTorch
+    return max(1, math.ceil(200 * l2_size / (256 * 1024**2)))
+
+
 def do_bench_latency(
     fn: Callable[[], Any],
     warmup: int,
@@ -155,13 +167,30 @@ def do_bench_latency(
         # warmup/repetition durations above do not apply here.
         return do_bench_npu(fn)
 
-    return triton.testing.do_bench(
-        fn,
-        warmup=warmup,
-        rep=rep,
-        return_mode="median",
-        grad_to_none=grad_to_none,
-    )
+    longer_wipe = nullcontext()
+    if vendor_name == "nvidia":
+        # The input is the same in every call. If it stays in L2, a kernel
+        # that loads it with evict_last looks faster than it is on new data.
+        driver = triton.runtime.driver.active
+        count, wipe = _cache_wipe_count(), driver.clear_cache
+
+        def clear_cache(cache):
+            for _ in range(count):
+                wipe(cache)
+
+        longer_wipe = patch.object(driver, "clear_cache", clear_cache)
+        # The wipe counts towards ``rep``. Allow up to 1 s, or a short kernel
+        # would get only a few samples.
+        rep = max(rep, min(rep * count, 1000))
+
+    with longer_wipe:
+        return triton.testing.do_bench(
+            fn,
+            warmup=warmup,
+            rep=rep,
+            return_mode="median",
+            grad_to_none=grad_to_none,
+        )
 
 
 class Benchmark:
