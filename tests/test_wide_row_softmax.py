@@ -95,6 +95,15 @@ def _case(bs, vocab, out_stride=None, temps=False, seed=0):
     )
 
 
+def _masked_case(vocab, allowed):
+    """Constrained decoding: every token outside ``allowed`` is -inf."""
+    case = _case(2, vocab)
+    keep = torch.zeros(vocab, dtype=torch.bool, device=cfg.device)
+    keep[allowed] = True
+    case["logits"] = case["logits"].masked_fill(~keep, float("-inf"))
+    return case
+
+
 def _check(actual, expected):
     assert_close(actual, expected, dtype=torch.float32, atol=1e-6, rtol=1e-5)
 
@@ -106,6 +115,8 @@ _CASE_FACTORIES = [
     lambda: _case(8, 32000, temps=True),
     # out row stride wider than the vocab.
     lambda: _case(2, 8192, out_stride=8448),
+    # Whole tiles of the vocab are masked to -inf.
+    lambda: _masked_case(32000, [5, 9000]),
 ]
 
 CORRECTNESS_CASES = list(range(len(_CASE_FACTORIES)))
