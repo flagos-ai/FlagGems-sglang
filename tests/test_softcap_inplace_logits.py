@@ -159,3 +159,24 @@ def test_softcap_inplace_logits(case_idx):
     # Restore check for reuse
     if check is not None:
         case["check"] = check
+
+
+@pytest.mark.softcap_inplace_logits
+@pytest.mark.parametrize(
+    "n, block, warps",
+    [(17, 64, 2), (64, 64, 2), (128, 128, 4), (255, 128, 4), (256, 256, 8)],
+)
+def test_softcap_cuda_launch(monkeypatch, n, block, warps):
+    from importlib import import_module
+    from unittest.mock import MagicMock
+
+    op = import_module("flaggems_sglang.ops.softcap_inplace_logits")
+    monkeypatch.setattr(op, "device", MagicMock(vendor_name="nvidia"))
+    kernel = MagicMock()
+    monkeypatch.setattr(op, "_softcap_rows", kernel)
+    x = torch.empty(n)
+    assert op.softcap_inplace_logits(x, 30.0) is x
+    launch = kernel.__getitem__.return_value.call_args.kwargs
+    assert launch["BLOCK"] == block
+    assert launch["num_warps"] == warps
+    assert launch["EVEN"] == (n % block == 0)
