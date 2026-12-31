@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: set up python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           # No `cache: pip`. It keys on pyproject.toml here (setup-python's
@@ -132,7 +132,7 @@ jobs:
       # tools/select_tests.py imports only argparse, shlex and pathlib, so
       # this job needs an interpreter rather than a prepared environment.
       - name: set up python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.11"
           # No `cache: pip`: this job installs nothing, so the cache would be
