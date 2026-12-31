@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Correctness test for triton_mrope_fused using a pure-torch reference.
+"""Correctness tests for triton_mrope_fused (SGLang v0.5.18 interface).
 
-The reference implementation is self-contained (no SGLang dependency) and
-follows the spec from kernel-comp-baseline/problems/rope/mrope_fused.
+Covers contiguous/interleaved/GLM axis selection, NeoX and adjacent even/odd
+pairing, in-place write-back (return None, storage preserved), partial-rotary
+tail preservation, row-padded Q/K/cache views and ``positions[:, :N]`` views.
+The pure-torch reference is self-contained (no SGLang dependency).
 """
 
 import pytest
@@ -28,6 +30,12 @@ from flaggems_sglang.utils.rng_utils import create_generator
 
 from . import conftest as cfg
 
+_TOLERANCES = {
+    torch.float32: dict(atol=1e-4, rtol=1e-4),
+    torch.bfloat16: dict(atol=1.5e-2, rtol=1.5e-2),
+    torch.float16: dict(atol=1e-2, rtol=1e-2),
+}
+
 
 def mrope_fused_ref(*args, **kwargs):
     # Resolved per call: get_reference() touches the runtime device, which
@@ -36,23 +44,181 @@ def mrope_fused_ref(*args, **kwargs):
 
 
 # ---------------------------------------------------------------------------
-# Test cases (from kernel-comp-baseline/problems/rope/mrope_fused/cases.py)
+# Test cases
 # ---------------------------------------------------------------------------
 
+_BASE_SHAPE = dict(
+    n_qh=6,
+    n_kh=2,
+    head_size=256,
+    rotary_dim=64,
+    mrope_section=[11, 11, 10],
+    max_pos=4096,
+)
+
+
+def _case(name, **overrides):
+    case = dict(
+        name=name,
+        tokens=17,
+        dtype=torch.bfloat16,
+        interleaved=False,
+        glm=False,
+        neox=True,
+        axis_map=None,
+        equal_axes=False,
+        q_pad=0,
+        k_pad=0,
+        cache_pad=0,
+        pos_pad=0,
+        **_BASE_SHAPE,
+    )
+    case.update(overrides)
+    return case
+
+
 CORRECTNESS_CASES = [
-    # (num_tokens, n_qh, n_kh, head_size, rotary_dim, mrope_section, max_pos)
-    (1, 4, 1, 64, 64, [8, 12, 12], 4096),
-    (37, 8, 2, 128, 128, [16, 24, 24], 4096),
-    (129, 16, 2, 128, 64, [8, 12, 12], 4096),
+    _case("noninterleaved_neox_bf16", tokens=1, axis_map=None),
+    _case(
+        "noninterleaved_non_neox_bf16",
+        tokens=13,
+        neox=False,
+        axis_map="dummy",
+    ),
+    _case("interleaved_neox_bf16", tokens=17, interleaved=True),
+    _case(
+        "interleaved_non_neox_bf16",
+        tokens=9,
+        interleaved=True,
+        neox=False,
+    ),
+    _case(
+        "glm_neox_bf16",
+        tokens=11,
+        interleaved=True,
+        glm=True,
+        axis_map="custom",
+    ),
+    _case(
+        "glm_non_neox_bf16",
+        tokens=7,
+        interleaved=True,
+        glm=True,
+        neox=False,
+        axis_map="custom",
+    ),
+    _case(
+        "equal_axes_interleaved_bf16",
+        tokens=17,
+        interleaved=True,
+        equal_axes=True,
+    ),
+    _case(
+        "strided_interleaved_neox_bf16",
+        tokens=13,
+        interleaved=True,
+        q_pad=16,
+        k_pad=8,
+        cache_pad=4,
+        pos_pad=5,
+    ),
+    _case(
+        "strided_noninterleaved_non_neox_bf16",
+        tokens=13,
+        neox=False,
+        q_pad=7,
+        k_pad=5,
+        cache_pad=3,
+        pos_pad=2,
+    ),
+    _case(
+        "interleaved_neox_fp16",
+        tokens=17,
+        dtype=torch.float16,
+        interleaved=True,
+    ),
+    _case(
+        "noninterleaved_neox_fp32",
+        tokens=17,
+        dtype=torch.float32,
+    ),
 ]
 
-BENCH_CASES = [
-    (t, 8, 2, 128, 128, [16, 24, 24], 4096) for t in (1, 128, 2048, 8192)
-]
+CASE_IDS = [case["name"] for case in CORRECTNESS_CASES]
 
-ALL_CASES = CORRECTNESS_CASES + BENCH_CASES
 
-CASE_IDS = [f"T{c[0]}_qh{c[1]}_kh{c[2]}_hd{c[3]}_rd{c[4]}" for c in ALL_CASES]
+# ---------------------------------------------------------------------------
+# Input construction
+# ---------------------------------------------------------------------------
+
+
+def _randn(shape, dtype, g, src, device):
+    value = torch.randn(*shape, generator=g, device=src, dtype=dtype)
+    return value.to(device) if src != device else value
+
+
+def _positions(case, g, src, device):
+    tokens = case["tokens"]
+    pos_pad = case["pos_pad"]
+    width = tokens + pos_pad
+    max_pos = case["max_pos"]
+    if case["equal_axes"]:
+        p = torch.randint(
+            0,
+            max_pos,
+            (width,),
+            generator=g,
+            device=src,
+            dtype=torch.int64,
+        )
+        full = torch.stack([p, p, p], dim=0)
+    else:
+        quarter = max_pos // 4
+        t = torch.randint(
+            0,
+            quarter,
+            (width,),
+            generator=g,
+            device=src,
+            dtype=torch.int64,
+        )
+        h = torch.randint(
+            quarter,
+            2 * quarter,
+            (width,),
+            generator=g,
+            device=src,
+            dtype=torch.int64,
+        )
+        w = torch.randint(
+            2 * quarter,
+            3 * quarter,
+            (width,),
+            generator=g,
+            device=src,
+            dtype=torch.int64,
+        )
+        full = torch.stack([t, h, w], dim=0)
+    if src != device:
+        full = full.to(device)
+    # Row-major slice: row stride is the padded width, token stride is 1.
+    return full[:, :tokens]
+
+
+def _axis_map(kind, half_rd, device):
+    if kind == "custom":
+        # Not the plain %3 pattern so a naive interleaved kernel mismatches.
+        values = [(i + 1) % 3 for i in range(half_rd)]
+        return torch.tensor(values, dtype=torch.int32).to(device)
+    if kind == "dummy":
+        return torch.zeros(1, dtype=torch.int32).to(device)
+    return None
+
+
+def _check_tails_unchanged(before_view, after_view, n_h, head_size, rd):
+    before = before_view.view(before_view.shape[0], n_h, head_size)[..., rd:]
+    after = after_view.view(after_view.shape[0], n_h, head_size)[..., rd:]
+    assert torch.equal(after, before)
 
 
 # ---------------------------------------------------------------------------
@@ -60,65 +226,104 @@ CASE_IDS = [f"T{c[0]}_qh{c[1]}_kh{c[2]}_hd{c[3]}_rd{c[4]}" for c in ALL_CASES]
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("case", ALL_CASES, ids=CASE_IDS)
+@pytest.mark.parametrize("case", CORRECTNESS_CASES, ids=CASE_IDS)
 @pytest.mark.triton_mrope_fused
 def test_triton_mrope_fused(case):
-    num_tokens, n_qh, n_kh, head_size, rotary_dim, mrope_section, max_pos = (
-        case
-    )
     device = cfg.device
-    dtype = torch.bfloat16
-    seed = 42
+    dtype = case["dtype"]
+    tokens = case["tokens"]
+    n_qh, n_kh = case["n_qh"], case["n_kh"]
+    head_size, rotary_dim = case["head_size"], case["rotary_dim"]
+    mrope_section = case["mrope_section"]
+    max_pos = case["max_pos"]
+    interleaved = case["interleaved"]
+    glm = case["glm"]
+    neox = case["neox"]
 
-    g = create_generator(device, seed=seed)
+    g = create_generator(device, seed=42)
     # enflame device RNG rejects a CPU generator; draw on CPU then move.
     src = "cpu" if flaggems_sglang.vendor_name == "enflame" else device
-    q = torch.randn(
-        num_tokens, n_qh * head_size, generator=g, device=src, dtype=dtype
-    )
-    k = torch.randn(
-        num_tokens, n_kh * head_size, generator=g, device=src, dtype=dtype
-    )
-    cos_sin_cache = torch.randn(
-        max_pos, rotary_dim, generator=g, device=src, dtype=dtype
-    )
-    positions = torch.randint(
-        0,
-        max_pos,
-        (3, num_tokens),
-        generator=g,
-        device=src,
-        dtype=torch.int64,
-    )
-    if src != device:
-        q = q.to(device)
-        k = k.to(device)
-        cos_sin_cache = cos_sin_cache.to(device)
-        positions = positions.to(device)
+    q_width = n_qh * head_size
+    k_width = n_kh * head_size
 
-    # Reference (pure torch)
-    q_ref, k_ref = mrope_fused_ref(
-        q,
-        k,
+    q_buf_ref = _randn(
+        (tokens, q_width + case["q_pad"]), dtype, g, src, device
+    )
+    k_buf_ref = _randn(
+        (tokens, k_width + case["k_pad"]), dtype, g, src, device
+    )
+    q_buf_cand = q_buf_ref.clone()
+    k_buf_cand = k_buf_ref.clone()
+    q_before = q_buf_cand.clone()
+    k_before = k_buf_cand.clone()
+
+    q_ref = q_buf_ref[:, :q_width]
+    k_ref = k_buf_ref[:, :k_width]
+    q_cand = q_buf_cand[:, :q_width]
+    k_cand = k_buf_cand[:, :k_width]
+    # Independent views of the candidate's storage, to observe in-place writes.
+    q_alias = q_buf_cand[:, :q_width]
+    k_alias = k_buf_cand[:, :k_width]
+
+    cache_buf = _randn(
+        (max_pos, rotary_dim + case["cache_pad"]), dtype, g, src, device
+    )
+    cos_sin_cache = cache_buf[:, :rotary_dim]
+    positions = _positions(case, g, src, device)
+    axis_map = _axis_map(case["axis_map"], rotary_dim // 2, device)
+
+    # Reference (pure torch).
+    ret_ref = mrope_fused_ref(
+        q_ref,
+        k_ref,
         cos_sin_cache,
         positions,
         mrope_section,
         head_size,
         rotary_dim,
+        interleaved,
+        glm,
+        neox,
+        axis_map,
     )
+    assert ret_ref is None
 
-    # Operator under test
+    # Operator under test: SGLang's 11 positional arguments.
     candidate = get_candidate("triton_mrope_fused", reference=mrope_fused_ref)
-    q_out, k_out = candidate(
-        q,
-        k,
+    q_ptr_before = q_cand.data_ptr()
+    k_ptr_before = k_cand.data_ptr()
+    ret = candidate(
+        q_cand,
+        k_cand,
         cos_sin_cache,
         positions,
         mrope_section,
         head_size,
         rotary_dim,
+        interleaved,
+        glm,
+        neox,
+        axis_map,
     )
 
-    atol, rtol = 1.5e-2, 1.5e-2
-    torch.testing.assert_close(q_out, q_ref, atol=atol, rtol=rtol)
-    torch.testing.assert_close(k_out, k_ref, atol=atol, rtol=rtol)
+    assert ret is None
+    assert q_cand.data_ptr() == q_ptr_before
+    assert k_cand.data_ptr() == k_ptr_before
+
+    tol = _TOLERANCES[dtype]
+    torch.testing.assert_close(
+        q_alias, q_ref, atol=tol["atol"], rtol=tol["rtol"]
+    )
+    torch.testing.assert_close(
+        k_alias, k_ref, atol=tol["atol"], rtol=tol["rtol"]
+    )
+
+    # Partial-rotary tail and row padding must be left untouched.
+    q_before_view = q_before[:, :q_width]
+    k_before_view = k_before[:, :k_width]
+    _check_tails_unchanged(q_before_view, q_alias, n_qh, head_size, rotary_dim)
+    _check_tails_unchanged(k_before_view, k_alias, n_kh, head_size, rotary_dim)
+    if case["q_pad"]:
+        assert torch.equal(q_buf_cand[:, q_width:], q_before[:, q_width:])
+    if case["k_pad"]:
+        assert torch.equal(k_buf_cand[:, k_width:], k_before[:, k_width:])

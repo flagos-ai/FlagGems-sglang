@@ -8,42 +8,48 @@
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
-# express or implied. See the License for the specific language governing
-# permissions and limitations under the License.
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
 """triton_mrope_fused — multimodal rotary position embedding for Q and K.
 
-Rotates the first ``rotary_dim`` channels of every head of q and k with the
-neox-style (non-interleaved) M-RoPE scheme: each half-rotary pair selects its
-position row from one of three axes (temporal / height / width) according to
-``mrope_section``. Channels beyond ``rotary_dim`` are copied through.
+Rotates the first ``rotary_dim`` channels of every head of q and k in place
+with the SGLang v0.5.18 M-RoPE interface. Every half-rotary pair selects its
+position axis from temporal / height / width according to:
 
-    q: [T, n_qh * head_size], k: [T, n_kh * head_size]
-    cos_sin_cache: [max_pos, rotary_dim]
-    positions: [3, T] int64
-    mrope_section: [t, h, w] with t + h + w == rotary_dim // 2
+* contiguous sections (default),
+* interleaved sections (``mrope_interleaved``),
+* a per-pair axis map (``mrope_interleaved_glm`` + ``axis_map``),
 
-Returns (q_out, k_out) with the same shapes as the inputs.
+and pairs channels either NeoX-style (``i`` with ``i + rotary_dim // 2``) or
+adjacent even/odd lanes (``is_neox_style=False``). Channels beyond
+``rotary_dim`` are never read or written, so partial-rotary tails and row
+padding are preserved. Q and K are updated in place and ``None`` is returned.
 
-Optimization strategy (v1, tuned for Ascend 910B4):
+Optimization strategy (v1, tuned for Ascend 910B4), extended for the full
+SGLang M-RoPE contract:
     A single kernel launch covers both q and k: each program handles a tile of
     BLOCK_TOKENS tokens, loads the three axis positions once, builds the
     [tokens, pairs] cos/sin tables and applies the rotation to the q heads
-    ([BLOCK_TOKENS, Q_HEADS, pairs]) and the k heads
-    ([BLOCK_TOKENS, K_HEADS, pairs]) in the same program. This halves the
-    position/cache traffic versus two per-token launches and removes one
-    dispatch. The tail (channels beyond rotary_dim) is copied in the same
-    kernel. BLOCK_TOKENS=16 with 8 warps fits the UB budget.
+    ([BLOCK_TOKENS, PAD_Q_HEADS, pairs]) and the k heads
+    ([BLOCK_TOKENS, PAD_K_HEADS, pairs]) in the same program. Head counts are
+    padded to powers of two with masks so non-power-of-two head counts work.
+    BLOCK_TOKENS=16 with 8 warps fits the UB budget.
 """
 
-import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.ops.triton_mrope_fused import (
+    _validate_mrope_inputs,
+)
 from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
 
 BLOCK_TOKENS = 16
+# The adjacent even/odd (non-NeoX) pairing keeps two strided offset vectors,
+# which overflows the UB budget at BLOCK_TOKENS=16 on 910B4.
+NON_NEOX_BLOCK_TOKENS = 8
 NUM_WARPS = 8
 
 
@@ -51,128 +57,155 @@ NUM_WARPS = 8
 def _mrope_fused_kernel(
     q_ptr,
     k_ptr,
-    q_out_ptr,
-    k_out_ptr,
     cos_sin_cache_ptr,
     positions_ptr,
-    q_num_tokens,
+    axis_map_ptr,
     q_stride,
     k_stride,
     cache_stride,
     position_axis_stride,
     position_token_stride,
+    num_tokens,
     Q_HEADS: tl.constexpr,
     K_HEADS: tl.constexpr,
+    PAD_Q_HEADS: tl.constexpr,
+    PAD_K_HEADS: tl.constexpr,
     HEAD_SIZE: tl.constexpr,
     ROTARY_DIM: tl.constexpr,
     HALF_ROTARY: tl.constexpr,
     BLOCK_PAIRS: tl.constexpr,
     SECTION_T: tl.constexpr,
     SECTION_H: tl.constexpr,
+    SECTION_W: tl.constexpr,
+    INTERLEAVED: tl.constexpr,
+    GLM: tl.constexpr,
+    NEOX: tl.constexpr,
     BLOCK_TOKENS: tl.constexpr,
 ):
     tile = tl.program_id(0)
     offs_t = tile * BLOCK_TOKENS + tl.arange(0, BLOCK_TOKENS)
-    mask_t = offs_t < q_num_tokens
+    mask_t = offs_t < num_tokens
 
+    pos_off = offs_t * position_token_stride
     temporal_position = tl.load(
-        positions_ptr + offs_t * position_token_stride, mask=mask_t, other=0
+        positions_ptr + pos_off, mask=mask_t, other=0
     ).to(tl.int32)
     height_position = tl.load(
-        positions_ptr + position_axis_stride + offs_t * position_token_stride,
+        positions_ptr + position_axis_stride + pos_off,
         mask=mask_t,
         other=0,
     ).to(tl.int32)
     width_position = tl.load(
-        positions_ptr
-        + 2 * position_axis_stride
-        + offs_t * position_token_stride,
+        positions_ptr + 2 * position_axis_stride + pos_off,
         mask=mask_t,
         other=0,
     ).to(tl.int32)
 
     pair = tl.arange(0, BLOCK_PAIRS)
-    pair_mask = mask_t[:, None] & (pair[None, :] < HALF_ROTARY)
+    pair_mask = pair < HALF_ROTARY
+
+    if INTERLEAVED:
+        if GLM:
+            axis = tl.load(axis_map_ptr + pair, mask=pair_mask, other=0)
+            axis_valid = (axis == 0) | (axis == 1) | (axis == 2)
+            load_mask = pair_mask & axis_valid
+        else:
+            h_mask = pair_mask & ((pair % 3) == 1) & (pair <= 3 * SECTION_H)
+            w_mask = pair_mask & ((pair % 3) == 2) & (pair <= 3 * SECTION_W)
+            axis = tl.where(h_mask, 1, tl.where(w_mask, 2, 0))
+            load_mask = pair_mask
+    else:
+        axis = tl.where(
+            pair < SECTION_T,
+            0,
+            tl.where(pair < SECTION_T + SECTION_H, 1, 2),
+        )
+        load_mask = pair_mask
+
     position = tl.where(
-        pair[None, :] < SECTION_T,
+        axis[None, :] == 0,
         temporal_position[:, None],
         tl.where(
-            pair[None, :] < SECTION_T + SECTION_H,
+            axis[None, :] == 1,
             height_position[:, None],
             width_position[:, None],
         ),
     )
     cache_base = cos_sin_cache_ptr + position * cache_stride
-    cos = tl.load(cache_base + pair[None, :], mask=pair_mask, other=0.0).to(
+    cache_mask = mask_t[:, None] & load_mask[None, :]
+    cos = tl.load(cache_base + pair[None, :], mask=cache_mask, other=0.0).to(
         tl.float32
     )
     sin = tl.load(
-        cache_base + HALF_ROTARY + pair[None, :], mask=pair_mask, other=0.0
+        cache_base + HALF_ROTARY + pair[None, :],
+        mask=cache_mask,
+        other=0.0,
     ).to(tl.float32)
     cos3 = cos[:, None, :]
     sin3 = sin[:, None, :]
 
+    if NEOX:
+        first_off = pair
+        second_off = HALF_ROTARY + pair
+    else:
+        first_off = 2 * pair
+        second_off = 2 * pair + 1
+
+    lane_mask = mask_t[:, None] & pair_mask[None, :]
+
     # ---- q heads ----
-    head_q = tl.arange(0, Q_HEADS)
+    head_q = tl.arange(0, PAD_Q_HEADS)
+    q_mask = lane_mask[:, None, :] & (head_q[None, :, None] < Q_HEADS)
     q_row = (
         offs_t[:, None, None] * q_stride + head_q[None, :, None] * HEAD_SIZE
     )
-    first_q = tl.load(
-        q_ptr + q_row + pair[None, None, :],
-        mask=mask_t[:, None, None],
+    q_first = tl.load(
+        q_ptr + q_row + first_off[None, None, :],
+        mask=q_mask,
         other=0.0,
     ).to(tl.float32)
-    second_q = tl.load(
-        q_ptr + q_row + HALF_ROTARY + pair[None, None, :],
-        mask=mask_t[:, None, None],
+    q_second = tl.load(
+        q_ptr + q_row + second_off[None, None, :],
+        mask=q_mask,
         other=0.0,
     ).to(tl.float32)
     tl.store(
-        q_out_ptr + q_row + pair[None, None, :],
-        first_q * cos3 - second_q * sin3,
-        mask=mask_t[:, None, None],
+        q_ptr + q_row + first_off[None, None, :],
+        q_first * cos3 - q_second * sin3,
+        mask=q_mask,
     )
     tl.store(
-        q_out_ptr + q_row + HALF_ROTARY + pair[None, None, :],
-        second_q * cos3 + first_q * sin3,
-        mask=mask_t[:, None, None],
+        q_ptr + q_row + second_off[None, None, :],
+        q_second * cos3 + q_first * sin3,
+        mask=q_mask,
     )
-    if HEAD_SIZE > ROTARY_DIM:
-        tail = tl.arange(0, HEAD_SIZE - ROTARY_DIM)
-        tail_off = q_row + ROTARY_DIM + tail[None, None, :]
-        tail_q = tl.load(q_ptr + tail_off, mask=mask_t[:, None, None])
-        tl.store(q_out_ptr + tail_off, tail_q, mask=mask_t[:, None, None])
 
     # ---- k heads ----
-    head_k = tl.arange(0, K_HEADS)
+    head_k = tl.arange(0, PAD_K_HEADS)
+    k_mask = lane_mask[:, None, :] & (head_k[None, :, None] < K_HEADS)
     k_row = (
         offs_t[:, None, None] * k_stride + head_k[None, :, None] * HEAD_SIZE
     )
-    first_k = tl.load(
-        k_ptr + k_row + pair[None, None, :],
-        mask=mask_t[:, None, None],
+    k_first = tl.load(
+        k_ptr + k_row + first_off[None, None, :],
+        mask=k_mask,
         other=0.0,
     ).to(tl.float32)
-    second_k = tl.load(
-        k_ptr + k_row + HALF_ROTARY + pair[None, None, :],
-        mask=mask_t[:, None, None],
+    k_second = tl.load(
+        k_ptr + k_row + second_off[None, None, :],
+        mask=k_mask,
         other=0.0,
     ).to(tl.float32)
     tl.store(
-        k_out_ptr + k_row + pair[None, None, :],
-        first_k * cos3 - second_k * sin3,
-        mask=mask_t[:, None, None],
+        k_ptr + k_row + first_off[None, None, :],
+        k_first * cos3 - k_second * sin3,
+        mask=k_mask,
     )
     tl.store(
-        k_out_ptr + k_row + HALF_ROTARY + pair[None, None, :],
-        second_k * cos3 + first_k * sin3,
-        mask=mask_t[:, None, None],
+        k_ptr + k_row + second_off[None, None, :],
+        k_second * cos3 + k_first * sin3,
+        mask=k_mask,
     )
-    if HEAD_SIZE > ROTARY_DIM:
-        tail = tl.arange(0, HEAD_SIZE - ROTARY_DIM)
-        tail_off = k_row + ROTARY_DIM + tail[None, None, :]
-        tail_k = tl.load(k_ptr + tail_off, mask=mask_t[:, None, None])
-        tl.store(k_out_ptr + tail_off, tail_k, mask=mask_t[:, None, None])
 
 
 def triton_mrope_fused(
@@ -183,46 +216,70 @@ def triton_mrope_fused(
     mrope_section,
     head_size,
     rotary_dim,
+    mrope_interleaved,
+    mrope_interleaved_glm,
+    is_neox_style,
+    axis_map=None,
 ):
-    q_num_tokens, q_width = q.shape
-    k_num_tokens, k_width = k.shape
-    num_heads_q = q_width // head_size
-    num_heads_k = k_width // head_size
-    q_out = torch.empty_like(q)
-    k_out = torch.empty_like(k)
+    _validate_mrope_inputs(
+        q,
+        k,
+        cos_sin_cache,
+        positions,
+        mrope_section,
+        head_size,
+        rotary_dim,
+        mrope_interleaved,
+        mrope_interleaved_glm,
+        is_neox_style,
+        axis_map,
+    )
+    num_tokens = q.shape[0]
+    num_heads_q = q.shape[1] // head_size
+    num_heads_k = k.shape[1] // head_size
+    if num_tokens == 0 or (num_heads_q == 0 and num_heads_k == 0):
+        return None
 
-    num_tokens = max(q_num_tokens, k_num_tokens)
-    if num_tokens == 0:
-        return q_out, k_out
-
-    block_pairs = triton.next_power_of_2(rotary_dim // 2)
-    grid = (triton.cdiv(num_tokens, BLOCK_TOKENS),)
+    half_rotary = rotary_dim // 2
+    block_pairs = max(1, triton.next_power_of_2(half_rotary))
+    pad_q_heads = max(1, triton.next_power_of_2(num_heads_q))
+    pad_k_heads = max(1, triton.next_power_of_2(num_heads_k))
+    axis_map_ptr = positions if axis_map is None else axis_map
+    block_tokens = (
+        BLOCK_TOKENS if bool(is_neox_style) else NON_NEOX_BLOCK_TOKENS
+    )
+    grid = (triton.cdiv(num_tokens, block_tokens),)
     _mrope_fused_kernel[grid](
         q,
         k,
-        q_out,
-        k_out,
         cos_sin_cache,
         positions,
-        q_num_tokens,
+        axis_map_ptr,
         q.stride(0),
         k.stride(0),
         cos_sin_cache.stride(0),
         positions.stride(0),
         positions.stride(1),
+        num_tokens,
         Q_HEADS=num_heads_q,
         K_HEADS=num_heads_k,
+        PAD_Q_HEADS=pad_q_heads,
+        PAD_K_HEADS=pad_k_heads,
         HEAD_SIZE=head_size,
         ROTARY_DIM=rotary_dim,
-        HALF_ROTARY=rotary_dim // 2,
+        HALF_ROTARY=half_rotary,
         BLOCK_PAIRS=block_pairs,
         SECTION_T=int(mrope_section[0]),
         SECTION_H=int(mrope_section[1]),
-        BLOCK_TOKENS=BLOCK_TOKENS,
+        SECTION_W=int(mrope_section[2]),
+        INTERLEAVED=bool(mrope_interleaved),
+        GLM=bool(mrope_interleaved_glm),
+        NEOX=bool(is_neox_style),
+        BLOCK_TOKENS=block_tokens,
         num_warps=NUM_WARPS,
         **DISABLE_AUTO_BLOCKIFY,
     )
-    return q_out, k_out
+    return None
 
 
 __all__ = ["triton_mrope_fused"]
