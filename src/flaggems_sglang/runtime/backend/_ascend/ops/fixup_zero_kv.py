@@ -15,6 +15,8 @@
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 _MAX_GRID = 24
 _CHUNK = 32
 _BLOCK_O = 8192
@@ -126,6 +128,7 @@ def fixup_zero_kv(out, lse, kv_lens, cum_seq_lens, max_seq_len):
                 block_l,
                 num_warps=1,
                 num_stages=1,
+                **DISABLE_AUTO_BLOCKIFY,
             )
             return out, lse
         block_d = triton.next_power_of_2(hd)
@@ -147,6 +150,7 @@ def fixup_zero_kv(out, lse, kv_lens, cum_seq_lens, max_seq_len):
             block_d,
             num_warps=4,
             num_stages=1,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out, lse
 

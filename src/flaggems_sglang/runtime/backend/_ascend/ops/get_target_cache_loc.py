@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _get_target_cache_loc_kernel(
@@ -124,6 +126,7 @@ def get_target_cache_loc(
         ROWS=rows,
         num_warps=num_warps,
         num_stages=1,
+        **DISABLE_AUTO_BLOCKIFY,
     )
 
     # ---- 一次 D2H 同步取回两个输出长度, narrow 出精确尺寸 ----

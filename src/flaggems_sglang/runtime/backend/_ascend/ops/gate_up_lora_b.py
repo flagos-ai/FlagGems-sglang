@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _gate_up_lora_b_kernel(
@@ -129,6 +131,7 @@ def _launch(
     blocks_n = triton.cdiv(output_dim, block_n)
     output = torch.empty_like(base_output)
     permutation = batch_info.permutation
+    launch_options = DISABLE_AUTO_BLOCKIFY if permutation is not None else {}
     _gate_up_lora_b_kernel[(batch_info.bs * blocks_m, 2 * blocks_n)](
         x,
         weights,
@@ -150,6 +153,7 @@ def _launch(
         use_dot=x.element_size() == 2,
         num_warps=num_warps,
         num_stages=num_stages,
+        **launch_options,
     )
     return output
 

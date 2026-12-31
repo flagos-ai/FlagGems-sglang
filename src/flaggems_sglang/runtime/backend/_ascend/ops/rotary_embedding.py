@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _rotary_npu_v4_br4(
@@ -232,6 +234,7 @@ def rotary_embedding(x, cos, sin, interleaved):
             exact,
             num_warps=4,
             num_stages=1,
+            **DISABLE_AUTO_BLOCKIFY,
         )
         return out
     pad_d = 1 << (head_size - 1).bit_length()
@@ -265,6 +268,7 @@ def rotary_embedding(x, cos, sin, interleaved):
         exact,
         num_warps=4,
         num_stages=1,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return out
 

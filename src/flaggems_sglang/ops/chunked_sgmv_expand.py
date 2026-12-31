@@ -16,6 +16,8 @@
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _chunked_sgmv_expand_kernel(
@@ -190,6 +192,7 @@ def chunked_sgmv_expand(
         BLOCK_K=block_k,
         num_warps=4,
         num_stages=3,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return output
 

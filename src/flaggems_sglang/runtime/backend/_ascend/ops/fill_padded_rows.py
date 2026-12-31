@@ -21,6 +21,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _fill_flat_kernel(
@@ -104,6 +106,7 @@ def fill_padded_rows(x, num_token_non_padded, fill_value):
             BLOCK=block,
             num_warps=num_warps,
             num_stages=1,
+            **DISABLE_AUTO_BLOCKIFY,
         )
         return out
     # Non-contiguous fallback: one program per row (row_size <= BLOCK needed).
@@ -121,6 +124,7 @@ def fill_padded_rows(x, num_token_non_padded, fill_value):
         BLOCK=triton.next_power_of_2(row_size),
         num_warps=1,
         num_stages=1,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return out
 

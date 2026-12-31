@@ -40,6 +40,8 @@ values never reach the output -- ``tl.where`` replaces them.
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _grouped(
@@ -165,6 +167,7 @@ def fused_append_shared_experts(
             triton.next_power_of_2(g * (k + s)),
             r,
             m % (g * r) == 0,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return (ids, weights)
 

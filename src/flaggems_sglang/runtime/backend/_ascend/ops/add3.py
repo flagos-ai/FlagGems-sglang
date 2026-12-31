@@ -37,6 +37,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _add3_persistent_kernel(
@@ -93,6 +95,7 @@ def add3(a, b, c):
         n_elements,
         BLOCK_SIZE=block_size,
         num_warps=1 if n_elements > 65536 else 4,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return out
 

@@ -41,6 +41,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 BLOCK_TOKENS = 16
 NUM_WARPS = 8
 
@@ -218,6 +220,7 @@ def triton_mrope_fused(
         SECTION_H=int(mrope_section[1]),
         BLOCK_TOKENS=BLOCK_TOKENS,
         num_warps=NUM_WARPS,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return q_out, k_out
 

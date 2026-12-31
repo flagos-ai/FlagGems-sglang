@@ -25,6 +25,7 @@ namespace, so callers use ``flaggems_sglang.<op>(...)`` regardless of the
 underlying vendor.
 """
 
+import os
 from typing import Callable, List, Optional
 
 from flaggems_sglang import runtime  # noqa: F401
@@ -33,6 +34,13 @@ from flaggems_sglang.runtime.op_registrar import OpRegistrar
 
 device = runtime.device.name
 vendor_name = runtime.device.vendor_name
+if vendor_name == "ascend":
+    from flaggems_sglang.runtime.backend._ascend import (
+        ENABLE_AUTO_BLOCKIFY_BY_DEFAULT,
+    )
+
+    if ENABLE_AUTO_BLOCKIFY_BY_DEFAULT:
+        os.environ.setdefault("TRITON_ALL_BLOCKS_PARALLEL", "1")
 
 _op_registrar = OpRegistrar()
 _op_registrar.apply(globals())

@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit(do_not_specialize=["row_off", "n_words"])
 def _stf_reset_kernel(
@@ -73,6 +75,7 @@ def set_token_filter(
             FILL=bool(is_allowed),
             BLOCK=_RESET_BLOCK,
             num_warps=8,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     n_tok = len(token_ids)
     if n_tok:
@@ -87,6 +90,7 @@ def set_token_filter(
             IS_ALLOW=bool(is_allowed),
             BLOCK=_BITS_BLOCK,
             num_warps=4,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out
 

@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _rot(
@@ -65,7 +67,20 @@ def ltx2_split_rotary(x, cos, sin):
         tb = (t + bt - 1) // bt
         nt = b * tb
         np = 40 if nt > 40 else nt
-        _rot[(np,)](x, cos, sin, out, nt, tb, t, h, d, BT=bt, NP=np)
+        _rot[(np,)](
+            x,
+            cos,
+            sin,
+            out,
+            nt,
+            tb,
+            t,
+            h,
+            d,
+            BT=bt,
+            NP=np,
+            **DISABLE_AUTO_BLOCKIFY,
+        )
     return out
 
 

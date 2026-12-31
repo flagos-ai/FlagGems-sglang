@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 def _requires_wide(
     kv, weight, freqs_cis, positions, packed=False, freq64=False
@@ -250,6 +252,7 @@ def _baseline(kv, weight, eps, freqs_cis, positions):
             warmup=False,
             num_warps=4,
             enable_fp_fusion=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     else:
         br = (
@@ -270,6 +273,7 @@ def _baseline(kv, weight, eps, freqs_cis, positions):
             warmup=False,
             num_warps=4,
             enable_fp_fusion=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out
 
@@ -457,6 +461,7 @@ def fused_norm_rope_inplace(kv, weight, eps, freqs_cis, positions):
             warmup=False,
             num_warps=4,
             enable_fp_fusion=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     elif positions is not None and positions.dtype == torch.int64:
         _typed_rms_p64.run(
@@ -480,6 +485,7 @@ def fused_norm_rope_inplace(kv, weight, eps, freqs_cis, positions):
             warmup=False,
             num_warps=4,
             enable_fp_fusion=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     else:
         _typed_rms.run(
@@ -503,6 +509,7 @@ def fused_norm_rope_inplace(kv, weight, eps, freqs_cis, positions):
             warmup=False,
             num_warps=4,
             enable_fp_fusion=False,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out
 

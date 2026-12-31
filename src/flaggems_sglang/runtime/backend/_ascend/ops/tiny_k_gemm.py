@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _tiny_k_dot(
@@ -79,6 +81,7 @@ def tiny_k_gemm(x: torch.Tensor, w: torch.Tensor, out_dtype: torch.dtype):
         BLOCK_K=128,
         num_warps=8,
         num_stages=2,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return out
 

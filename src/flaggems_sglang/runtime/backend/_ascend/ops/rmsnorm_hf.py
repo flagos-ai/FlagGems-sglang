@@ -19,6 +19,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit(do_not_specialize=["hidden", "stride_m"])
 def _rmsnorm_hf_kernel(
@@ -177,6 +179,7 @@ def rmsnorm_hf(input, weight, eps):
             R=r,
             EVEN=num_tokens % r == 0,
             num_warps=nw,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     elif r > 1:
         _rmsnorm_hf_rows_kernel[((num_tokens + r - 1) // r,)](
@@ -191,6 +194,7 @@ def rmsnorm_hf(input, weight, eps):
             R=r,
             EVEN=num_tokens % r == 0,
             num_warps=nw,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     else:
         _rmsnorm_hf_kernel[(num_tokens,)](
@@ -202,6 +206,7 @@ def rmsnorm_hf(input, weight, eps):
             input.stride(0),
             BLOCK=block,
             num_warps=nw,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out
 

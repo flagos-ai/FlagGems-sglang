@@ -67,6 +67,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 __all__ = ["add_constant"]
 
 _BLOCK = 8192
@@ -147,6 +149,7 @@ def add_constant(src, constant):
                 BLOCK=block,
                 ROWS=1,
                 num_warps=8,
+                **DISABLE_AUTO_BLOCKIFY,
             )
         if rem:
             n_tail = min(-(-rem // _TAIL_BLOCK), _MAX_GRID_X)
@@ -158,6 +161,7 @@ def add_constant(src, constant):
                 c,
                 BLOCK=_TAIL_BLOCK,
                 num_warps=4,
+                **DISABLE_AUTO_BLOCKIFY,
             )
         return out
 
@@ -173,6 +177,7 @@ def add_constant(src, constant):
             BLOCK=_BLOCK,
             ROWS=rows,
             num_warps=8,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     if rem:
         n_tail = min(-(-rem // _TAIL_BLOCK), _MAX_GRID_X)
@@ -184,5 +189,6 @@ def add_constant(src, constant):
             c,
             BLOCK=_TAIL_BLOCK,
             num_warps=4,
+            **DISABLE_AUTO_BLOCKIFY,
         )
     return out

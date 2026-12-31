@@ -18,6 +18,8 @@ import torch
 import triton
 import triton.language as tl
 
+from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
+
 
 @triton.jit
 def _dcp_lse_combine_kernel(
@@ -161,6 +163,7 @@ def dcp_lse_combine(recv_output, recv_lse, is_lse_base_on_e, return_lse):
         block_d,
         d_pow2,
         r,
+        **DISABLE_AUTO_BLOCKIFY,
     )
     return out, (lse_out if return_lse else None)
 
