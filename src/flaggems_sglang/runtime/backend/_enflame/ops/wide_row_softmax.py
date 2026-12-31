@@ -97,12 +97,14 @@ def _wsr_partial_1d(
             if K >= 2:
                 x1 = x1 * inv_t
         lm0 = tl.max(x0)
-        e0 = tl.exp(x0 - lm0)
+        # A tile that is all -inf (masked logits) has no mass. Shift it by 0:
+        # -inf - (-inf) is NaN, and the merge would spread it to the whole row.
+        e0 = tl.exp(x0 - tl.where(lm0 == NEG_INF, 0.0, lm0))
         tl.store(pmax_ptr + base + cb0c, lm0)
         tl.store(psum_ptr + base + cb0c, tl.sum(e0))
         if K >= 2:
             lm1 = tl.max(x1)
-            e1 = tl.exp(x1 - lm1)
+            e1 = tl.exp(x1 - tl.where(lm1 == NEG_INF, 0.0, lm1))
             tl.store(pmax_ptr + base + cb1c, lm1)
             tl.store(psum_ptr + base + cb1c, tl.sum(e1))
     else:
@@ -124,14 +126,16 @@ def _wsr_partial_1d(
                 x1 = x1 * inv_t
         x0 = tl.where(cm0, x0, NEG_INF)
         lm0 = tl.max(x0)
-        e0 = tl.exp(x0 - lm0)
+        # A tile that is all -inf (masked logits) has no mass. Shift it by 0:
+        # -inf - (-inf) is NaN, and the merge would spread it to the whole row.
+        e0 = tl.exp(x0 - tl.where(lm0 == NEG_INF, 0.0, lm0))
         e0 = tl.where(cm0, e0, 0.0)
         tl.store(pmax_ptr + base + cb0c, lm0)
         tl.store(psum_ptr + base + cb0c, tl.sum(e0))
         if K >= 2:
             x1 = tl.where(cm1, x1, NEG_INF)
             lm1 = tl.max(x1)
-            e1 = tl.exp(x1 - lm1)
+            e1 = tl.exp(x1 - tl.where(lm1 == NEG_INF, 0.0, lm1))
             e1 = tl.where(cm1, e1, 0.0)
             tl.store(pmax_ptr + base + cb1c, lm1)
             tl.store(psum_ptr + base + cb1c, tl.sum(e1))
@@ -242,7 +246,9 @@ def _wsr_partial_2d(
             inv_t = (1.0 / tl.load(temp_ptr + rows))[:, None]
             x = x * inv_t
         lm = tl.max(x, axis=1)
-        e = tl.exp(x - lm[:, None])
+        # A tile that is all -inf (masked logits) has no mass. Shift it by 0:
+        # -inf - (-inf) is NaN, and the merge would spread it to the whole row.
+        e = tl.exp(x - tl.where(lm == NEG_INF, 0.0, lm)[:, None])
         lse = tl.sum(e, axis=1)
         tl.store(pmax_ptr + rows * C + cb, lm)
         tl.store(psum_ptr + rows * C + cb, lse)
@@ -264,7 +270,9 @@ def _wsr_partial_2d(
             x = x * inv_t
         x = tl.where(lmask, x, NEG_INF)
         lm = tl.max(x, axis=1)
-        e = tl.exp(x - lm[:, None])
+        # A tile that is all -inf (masked logits) has no mass. Shift it by 0:
+        # -inf - (-inf) is NaN, and the merge would spread it to the whole row.
+        e = tl.exp(x - tl.where(lm == NEG_INF, 0.0, lm)[:, None])
         e = tl.where(lmask, e, 0.0)
         lse = tl.sum(e, axis=1)
         tl.store(pmax_ptr + rows * C + cb, lm, mask=rmask)

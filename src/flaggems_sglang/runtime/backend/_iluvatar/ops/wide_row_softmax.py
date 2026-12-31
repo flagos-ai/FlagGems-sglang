@@ -50,7 +50,9 @@ def _wsr_partial(
         x = x / tl.load(temp_ptr + b)
     x = tl.where(cm, x, NEG_INF)
     lm = tl.max(x)
-    e = tl.exp(x - lm)
+    # A tile that is all -inf (masked logits) has no mass. Shift it by 0:
+    # -inf - (-inf) is NaN, and the merge would spread it to the whole row.
+    e = tl.exp(x - tl.where(lm == NEG_INF, 0.0, lm))
     e = tl.where(cm, e, 0.0)
     lse = tl.sum(e)
     tl.store(pmax_ptr + b * C + cb, lm)
