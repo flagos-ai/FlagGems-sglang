@@ -25,8 +25,7 @@ readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.8.0"
 license = { text = "Apache Software License" }
 authors = [
-    { name = "Hongyu Liu", email = "liuhyscc@gmail.com" },
-    { name = "flagos", email = "contact@flagos.io" },
+    { name = "The FlagOS contributors" },
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
