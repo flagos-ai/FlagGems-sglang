@@ -41,9 +41,7 @@ SGLang M-RoPE contract:
 import triton
 import triton.language as tl
 
-from flaggems_sglang.ops.triton_mrope_fused import (
-    _validate_mrope_inputs,
-)
+from flaggems_sglang.ops.triton_mrope_fused import _validate_mrope_inputs
 from flaggems_sglang.runtime.backend._ascend import DISABLE_AUTO_BLOCKIFY
 
 BLOCK_TOKENS = 16

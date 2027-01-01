@@ -23,9 +23,7 @@ pairing covers NeoX (rotate-half) and adjacent even/odd lanes. Returns None.
 import triton
 import triton.language as tl
 
-from flaggems_sglang.ops.triton_mrope_fused import (
-    _validate_mrope_inputs,
-)
+from flaggems_sglang.ops.triton_mrope_fused import _validate_mrope_inputs
 
 
 @triton.jit
