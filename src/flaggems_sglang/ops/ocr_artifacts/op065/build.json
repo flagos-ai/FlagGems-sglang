@@ -1,0 +1,48 @@
+{
+  "flagtree": "0.7.1a2+mthreads3.6",
+  "compiler": "/opt/flagtree/triton/backends/mthreads/compiler.py",
+  "compiler_sha256": "3d8e178b6a62365cae560ff52981b1e2cd2f01de41aa9b2fc32bb5e8527a6e3f",
+  "kernel_source_sha256": "13f9e5e64046abb0d8a9821cad9d0f07f87cc24507805607fac123484597c54b",
+  "target": {
+    "backend": "musa",
+    "arch": 31,
+    "warp_size": 32
+  },
+  "kernels": {
+    "40": {
+      "binary": "grid40.mubin",
+      "sha256": "89743a08344736572594be82dbe618b9f1c7b1008175290bca42a5a85326f2ab",
+      "name": "ocr_op065_sam_relpos",
+      "grid": [
+        50,
+        192,
+        1
+      ],
+      "threads": 128,
+      "shared": 24576,
+      "num_stages": 1,
+      "compile_ms": 4912.334,
+      "scratch_pointer_count": 2,
+      "global_scratch_size": 0,
+      "profile_scratch_size": 0
+    },
+    "64": {
+      "binary": "grid64.mubin",
+      "sha256": "b7d076c3e2904a31413bd98f2823ce60b142d766835e36f6b5bd4c55d0e0faee",
+      "name": "ocr_op065_sam_relpos",
+      "grid": [
+        128,
+        12,
+        1
+      ],
+      "threads": 128,
+      "shared": 24576,
+      "num_stages": 1,
+      "compile_ms": 410.474,
+      "scratch_pointer_count": 2,
+      "global_scratch_size": 0,
+      "profile_scratch_size": 0
+    }
+  },
+  "triton": "3.6.0"
+}
