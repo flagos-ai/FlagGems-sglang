@@ -150,6 +150,18 @@ def configure_reference_candidate(config):
     config.pluginmanager.register(plugin, "flaggems-sglang-ref-as-candidate")
 
 
+_BENCHMARK_ROOTS = ("benchmark", "flaggems_sglang_benchmark")
+
+
+def _in_benchmark_package(item):
+    module = getattr(item, "module", None)
+    package = getattr(module, "__package__", "") or ""
+    if package.split(".", 1)[0] in _BENCHMARK_ROOTS:
+        return True
+    path = Path(item.nodeid.split("::", 1)[0])
+    return bool(path.parts) and path.parts[0] in _BENCHMARK_ROOTS
+
+
 class _ReferenceCandidatePlugin:
     """Shared pytest lifecycle; correctness and benchmark keep their runners."""
 
@@ -159,7 +171,7 @@ class _ReferenceCandidatePlugin:
 
     @staticmethod
     def _accuracy(item):
-        return Path(item.nodeid.split("::", 1)[0]).parts[0] != "benchmark"
+        return not _in_benchmark_package(item)
 
     def pytest_collection_finish(self, session):
         for item in session.items:

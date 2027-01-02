@@ -410,6 +410,12 @@ class Benchmark:
             "../src/flaggems_sglang/runtime/backend/"
             f"_{vendor_name}/core_shapes.yaml",
         )
+        if not os.path.isfile(vendor_shape_file):
+            vendor_shape_file = os.path.join(
+                os.path.dirname(flaggems_sglang.__file__),
+                "runtime/backend/",
+                f"_{vendor_name}/core_shapes.yaml",
+            )
         if os.path.isfile(vendor_shape_file):
             Config.shape_file = vendor_shape_file
         self.set_shapes(Config.shape_file)

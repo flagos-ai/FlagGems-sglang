@@ -59,6 +59,11 @@ pytest -q benchmark --collect-only
 pytest -q benchmark/test_silu_and_mul.py --level core --iter 1 --warmup 1
 ```
 
+The wheel also installs the shared suite harness as `flaggems_sglang_tests`
+and `flaggems_sglang_benchmark`. Operator test files (`tests/test_*.py` and
+`benchmark/test_*.py`) are not included in the wheel; run them from the
+source checkout with the commands above.
+
 ### Cross-machine performance
 
 See [`FlagGems-sglang-performance.md`](./FlagGems-sglang-performance.md) in the repository root for operator benchmark results.
