@@ -159,7 +159,7 @@ def test_inplace_test_retains_its_one_explicit_input_copy(
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_mrope_keeps_positional_inputs_and_both_output_checks(
+def test_mrope_uses_independent_inplace_copies_and_none_return(
     enabled, monkeypatch
 ):
     module = importlib.import_module("tests.test_triton_mrope_fused")
@@ -182,12 +182,18 @@ def test_mrope_keeps_positional_inputs_and_both_output_checks(
     with reference_test_mode(enabled) as state:
         module.test_triton_mrope_fused(module.CORRECTNESS_CASES[0])
     assert calls == ["reference", "reference" if enabled else "candidate"]
-    assert all(a is b for a, b in zip(received[0], received[1]))
+    assert len(received[0]) == len(received[1]) == 11
+    # Q/K are mutated, so reference and candidate must run on independent
+    # copies; the remaining arguments (cache, positions, config) are shared.
+    assert received[0][0] is not received[1][0]
+    assert received[0][1] is not received[1][1]
+    assert all(a is b for a, b in zip(received[0][2:], received[1][2:]))
     assert state.candidate_calls == int(enabled)
 
     def incorrect(*inputs):
-        q, k = original_reference(*inputs)
-        return q, k + 100
+        ret = original_reference(*inputs)
+        inputs[0].add_(100)
+        return ret
 
     monkeypatch.setattr(flaggems_sglang, "triton_mrope_fused", incorrect)
     with pytest.raises(AssertionError):

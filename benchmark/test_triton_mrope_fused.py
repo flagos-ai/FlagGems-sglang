@@ -28,7 +28,19 @@ from .op_benchmark import OpBenchmark
 
 def _build_inputs(plan, cur_dtype, device):
     (shape,) = plan.builder_args
-    return workload.build_case(shape, cur_dtype, device)
+    num_tokens, n_qh, n_kh, head_size, rotary_dim = shape
+    args, kwargs = workload.build_inputs(
+        {
+            "num_tokens": num_tokens,
+            "n_qh": n_qh,
+            "n_kh": n_kh,
+            "head_size": head_size,
+            "rotary_dim": rotary_dim,
+        },
+        cur_dtype,
+        device,
+    )
+    return (*args, kwargs) if kwargs else args
 
 
 def _case_fn(shape, cur_dtype):
