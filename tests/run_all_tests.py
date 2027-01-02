@@ -92,7 +92,7 @@ TARGET_OPERATORS = [
     "conv2d",
 ]
 
-TEST_DIR = "tests"  # 测试文件所在目录
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))  # 测试文件所在目录
 LOG_DIR = "test_logs"  # 单个测试日志的存放目录
 REPORT_FILE = "test_summary.json"  # 最终汇总报告的文件名
 

@@ -25,6 +25,20 @@ from pathlib import Path
 
 import pytest
 
+_BENCHMARK_ROOTS = ("benchmark", "flaggems_sglang_benchmark")
+
+
+def _benchmark_config():
+    """Return the active benchmark conftest module from either layout."""
+    try:
+        from benchmark import conftest
+
+        return conftest
+    except ImportError:
+        from flaggems_sglang_benchmark import conftest
+
+        return conftest
+
 
 class DummyReached(RuntimeError):
     """Private signal; exception text is not evidence of a hit."""
@@ -209,8 +223,16 @@ class CandidateProbe:
 
     @staticmethod
     def _phase(item):
+        module = getattr(item, "module", None)
+        package = getattr(module, "__package__", "") or ""
+        if package.split(".", 1)[0] in _BENCHMARK_ROOTS:
+            return "benchmark"
         path = Path(item.nodeid.split("::", 1)[0])
-        return "benchmark" if path.parts[0] == "benchmark" else "accuracy"
+        return (
+            "benchmark"
+            if path.parts and path.parts[0] in _BENCHMARK_ROOTS
+            else "accuracy"
+        )
 
     def pytest_collection_finish(self, session):
         for item in session.items:
@@ -323,14 +345,14 @@ class CandidateProbe:
 
     def run_benchmark(self, benchmark, case_ids):
         """Traverse real inputs one case at a time without entering timers."""
-        from benchmark.conftest import Config
+        Config = _benchmark_config().Config
 
         key, _ = self._record(Config.current_nodeid, "benchmark")
         with self._observe(key, "benchmark preparation"):
             return self._run_benchmark(benchmark, case_ids)
 
     def _run_benchmark(self, benchmark, case_ids):
-        from benchmark.conftest import Config
+        Config = _benchmark_config().Config
 
         nodeid = Config.current_nodeid
         self.benchmark_nodes.add(nodeid)

@@ -761,13 +761,20 @@ def pytest_sessionfinish(session, exitstatus):
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+def _is_correctness_item(item):
+    module = getattr(item, "module", None)
+    package = getattr(module, "__package__", "") or ""
+    if package.split(".", 1)[0] in {"tests", "flaggems_sglang_tests"}:
+        return True
+    roots = Path(__file__).resolve().parents[1]
+    correctness_roots = (roots / "tests", roots / "flaggems_sglang_tests")
+    path = Path(item.path).resolve()
+    return any(path.is_relative_to(root) for root in correctness_roots)
+
+
 def pytest_collection_modifyitems(session, config, items):
     if Config is not None and Config.reference_only:
-        correctness_root = Path(__file__).resolve().parents[1] / "tests"
-        if any(
-            Path(item.path).resolve().is_relative_to(correctness_root)
-            for item in items
-        ):
+        if any(_is_correctness_item(item) for item in items):
             raise pytest.UsageError(
                 "--reference-only is for benchmark only; run correctness "
                 "pytest separately"

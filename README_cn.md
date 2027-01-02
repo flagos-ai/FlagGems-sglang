@@ -79,6 +79,11 @@ pytest -q benchmark --collect-only
 pytest -q benchmark/test_silu_and_mul.py --level core --iter 1 --warmup 1
 ```
 
+安装的 wheel 也会安装测试和 benchmark 的共享支撑模块，分别位于
+`flaggems_sglang_tests` 和 `flaggems_sglang_benchmark`。算子测试文件
+（`tests/test_*.py` 和 `benchmark/test_*.py`）不会打进 wheel，请在源码目录
+中使用上面的命令运行。
+
 ### 跨机性能对比
 
 使用 [FlagOS optest](https://github.com/flagos-ai/optest) 在 H800 采集

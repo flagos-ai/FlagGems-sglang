@@ -92,7 +92,7 @@ TARGET_OPERATORS = [
     "conv2d",
 ]
 
-TEST_DIR = "benchmark"  # 性能测试文件所在目录
+TEST_DIR = os.path.dirname(os.path.abspath(__file__))  # 性能测试文件所在目录
 LOG_DIR = "perf_logs"  # 单个测试日志的存放目录
 
 # 运行状态汇总，例如 total / passed / failed / details

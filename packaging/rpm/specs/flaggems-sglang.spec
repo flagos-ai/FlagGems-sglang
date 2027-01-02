@@ -75,7 +75,7 @@ fi
 %install
 %if %{has_pyproject_macros}
 %pyproject_install
-%pyproject_save_files flaggems_sglang
+%pyproject_save_files flaggems_sglang flaggems_sglang_tests flaggems_sglang_benchmark
 %else
 %{__python3} -m pip install --no-deps --no-index --no-warn-script-location \
     --root %{buildroot} --prefix /usr dist/*.whl
@@ -118,6 +118,8 @@ echo "OK: every installed Python module directory carries __init__.py"
 %files
 %license LICENSE
 %{python3_sitelib}/flaggems_sglang/
+%{python3_sitelib}/flaggems_sglang_tests/
+%{python3_sitelib}/flaggems_sglang_benchmark/
 %{python3_sitelib}/flaggems_sglang-*.dist-info/
 %endif
 

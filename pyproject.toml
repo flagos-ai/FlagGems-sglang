@@ -49,16 +49,20 @@ test = [
 [project.urls]
 Homepage = "https://github.com/flagos-ai/FlagGems-sglang"
 
-[tool.setuptools]
-package-dir = { "" = "src" }
-
-[tool.setuptools.packages.find]
-where = ["src"]
+# Package discovery, including shipping the tests/ and benchmark/ support
+# harness as flaggems_sglang_tests and flaggems_sglang_benchmark, is defined
+# in setup.py; declaring `packages` here too would conflict with it.
 
 [tool.setuptools.package-data]
 "flaggems_sglang.runtime.backend._ascend.ops" = ["*.cpp"]
 "flaggems_sglang.runtime.backend._hygon.ops" = ["*.hip"]
 "flaggems_sglang.runtime" = ["*/**/*.yaml"]
+"flaggems_sglang_tests" = ["*.sh"]
+"flaggems_sglang_benchmark" = ["core_shapes.yaml"]
+"flaggems_sglang_benchmark._baseline" = [
+    "README.md",
+    "optest-v1.json",
+]
 
 [tool.scikit-build]
 build.verbose = true
